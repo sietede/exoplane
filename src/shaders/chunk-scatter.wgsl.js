@@ -1,7 +1,7 @@
 // Compute Pass 4: GPU Variable-Rule Prop & Ambient Life Scattering.
 // Uses only 5 storage buffers (strictly within WebGPU's guaranteed 8-per-stage default limit).
 
-import { COMMON_WGSL } from './common.wgsl.js';
+import { COMMON_WGSL, BIOME_EVAL_WGSL } from './common.wgsl.js';
 
 export const CHUNK_SCATTER_WGSL = /* wgsl */ `
 ${COMMON_WGSL}
@@ -26,6 +26,8 @@ struct SlotCounters {
 @group(0) @binding(4) var<storage, read_write> slotCounters: array<SlotCounters>;
 @group(0) @binding(5) var<storage, read_write> slotInstances: array<InstanceGpuData>;
 
+${BIOME_EVAL_WGSL}
+
 @compute @workgroup_size(64)
 fn scatterProps(@builtin(global_invocation_id) gid: vec3<u32>) {
   let slot = u32(buildParams.chunkCoord.w);
@@ -42,29 +44,43 @@ fn scatterProps(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 
   let nrm = v.normalAndBiome.xyz;
-  let packed = bitcast<u32>(v.normalAndBiome.w);
-  let b0 = packed & 0xFFu;
-  if (b0 >= buildParams.extra.y) {
+  let seed = buildParams.extra.x;
+  let biomeCount = buildParams.extra.y;
+  if (biomeCount == 0u) {
     return;
   }
 
-  let seed = buildParams.extra.x;
   let densityScale = buildParams.scatter.x;
   let vx = buildParams.chunkCoord.x * i32(CHUNK_VOXELS) + i32(floor(pos.x / VOXEL_SIZE));
   let vy = buildParams.chunkCoord.y * i32(CHUNK_VOXELS) + i32(floor(pos.y / VOXEL_SIZE));
   let vz = buildParams.chunkCoord.z * i32(CHUNK_VOXELS) + i32(floor(pos.z / VOXEL_SIZE));
 
-  // World-space coordinates for clumping & sea-level habitat filtering
-  let wxM = f32(vx) * VOXEL_SIZE;
+  // World-space coordinates for clumping, biome blending & sea-level habitat filtering
+  let wxM = f32(buildParams.chunkCoord.x) * CHUNK_WORLD_SIZE + pos.x;
   let wyM = f32(buildParams.chunkCoord.y) * CHUNK_WORLD_SIZE + pos.y;
-  let wzM = f32(vz) * VOXEL_SIZE;
+  let wzM = f32(buildParams.chunkCoord.z) * CHUNK_WORLD_SIZE + pos.z;
   let groveRaw = fbm2D(wxM * 0.026, wzM * 0.026, seed ^ 0x8F3A1123u, 2);
   let groveMask = smoothstep(-0.18, 0.52, groveRaw);
   let clumpMult = 0.08 + groveMask * 1.65;
 
+  // Probabilistic 4-way biome pick lets flora & ambient life intermingle organically across biome borders
+  let bl = evalBiomeBlend(wxM, wzM, seed, biomeCount);
+  let bRoll = hashToFloat01(hash3i(vx, vy, vz, seed ^ 0x6C8E9CF5u));
+  var chosenB = bl.b0;
+  if (bRoll > bl.w0) {
+    if (bRoll <= bl.w0 + bl.w1) {
+      chosenB = bl.b1;
+    } else if (bRoll <= bl.w0 + bl.w1 + bl.w2) {
+      chosenB = bl.b2;
+    } else {
+      chosenB = bl.b3;
+    }
+  }
+  chosenB = min(chosenB, biomeCount - 1u);
+
   let h0 = hash3i(vx, vy, vz, seed ^ 0x5A17C3E9u);
   let r0 = hashToFloat01(h0);
-  let bio = biomes[b0];
+  let bio = biomes[chosenB];
 
   // 1. Surface props (ground, ceiling, submerged reef, or coastal shore) from biome's variable-length slice
   let propStart = bio.meta0.y;

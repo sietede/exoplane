@@ -1,9 +1,11 @@
 // Main 3D Surface Nets Terrain Render Shader:
-// Multi-scale 3D triplanar bump mapping (strata, cliff fractures, mineral grit),
-// localized crevice/cave bioluminescent veins (no uniform contour spaghetti),
-// PCF 3x3 player-following shadow map, hemisphere sky/ground bounce, voxel AO, and aerial fog.
+// Smooth 4-way per-vertex biome material blending (zero flat-shaded triangle sawtooth borders),
+// multi-scale 3D triplanar bump mapping (strata, cliff fractures, mineral grit),
+// wet tidal shoreline, underwater caustics & coral shimmer, multi-sun/moon lighting,
+// localized deep-cave mineral flecks, PCF 3x3 directional shadows, hemisphere bounce,
+// voxel AO, sky-matched horizon dissolve, and smooth Bayer spawn fade-in.
 
-import { COMMON_WGSL } from './common.wgsl.js';
+import { COMMON_WGSL, BIOME_EVAL_WGSL } from './common.wgsl.js';
 
 export const TERRAIN_WGSL = /* wgsl */ `
 ${COMMON_WGSL}
@@ -21,6 +23,8 @@ struct ChunkDrawUniform {
 
 @group(1) @binding(0) var<uniform> chunkDraw: ChunkDrawUniform;
 
+${BIOME_EVAL_WGSL}
+
 struct VSIn {
   @location(0) posAndAO: vec4<f32>,
   @location(1) normalAndBiome: vec4<f32>,
@@ -28,24 +32,44 @@ struct VSIn {
 
 struct VSOut {
   @builtin(position) clipPos: vec4<f32>,
-  @location(0) relPos: vec3<f32>,
-  @location(1) normal: vec3<f32>,
-  @location(2) matPos: vec3<f32>,
-  @location(3) aoAndCave: vec2<f32>,
-  @location(4) @interpolate(flat) biomeIds: vec2<u32>,
-  @location(5) biomeW0: f32,
-  @location(6) worldY: f32,
-  @location(7) @interpolate(flat) chunkFade: f32,
+  @location(0) relPosAndAo: vec4<f32>,
+  @location(1) normalAndCave: vec4<f32>,
+  @location(2) matPosAndWorldY: vec4<f32>,
+  @location(3) rockPrimaryAndRough: vec4<f32>,
+  @location(4) rockSecondaryAndEmStr: vec4<f32>,
+  @location(5) creviceAndStrata: vec4<f32>,
+  @location(6) topCoverAndFade: vec4<f32>,
+  @location(7) emissiveColor: vec3<f32>,
 };
 
 @vertex
 fn vs_main(v: VSIn) -> VSOut {
   let relPos = v.posAndAO.xyz + chunkDraw.offsetRel.xyz;
   let packed = bitcast<u32>(v.normalAndBiome.w);
-  let b0 = min(packed & 0xFFu, max(u.worldParams.y, 1u) - 1u);
-  let b1 = min((packed >> 8u) & 0xFFu, max(u.worldParams.y, 1u) - 1u);
-  let w0 = f32((packed >> 16u) & 0xFFu) / 255.0;
   let cave = f32((packed >> 24u) & 0xFFu) / 255.0;
+
+  // Evaluate smooth C1 4-way biome blend per vertex and interpolate blended materials smoothly across triangles
+  // (completely eliminates 1.5 m flat-shaded triangle sawtooth edges & multi-biome border jumps!)
+  let worldX = f32(chunkDraw.worldChunk.x) * CHUNK_WORLD_SIZE + v.posAndAO.x;
+  let worldZ = f32(chunkDraw.worldChunk.z) * CHUNK_WORLD_SIZE + v.posAndAO.z;
+  let bl = evalBiomeBlend(worldX, worldZ, u.worldParams.x, u.worldParams.y);
+  let B0 = biomes[bl.b0];
+  let B1 = biomes[bl.b1];
+  let B2 = biomes[bl.b2];
+  let B3 = biomes[bl.b3];
+
+  let rockPrimaryAndRough =
+    B0.rockPrimary * bl.w0 + B1.rockPrimary * bl.w1 + B2.rockPrimary * bl.w2 + B3.rockPrimary * bl.w3;
+  let rockSecondaryAndEmStr =
+    B0.rockSecondary * bl.w0 + B1.rockSecondary * bl.w1 + B2.rockSecondary * bl.w2 + B3.rockSecondary * bl.w3;
+  let creviceRGB =
+    B0.creviceColor.rgb * bl.w0 + B1.creviceColor.rgb * bl.w1 + B2.creviceColor.rgb * bl.w2 + B3.creviceColor.rgb * bl.w3;
+  let strataScale =
+    B0.sculpt1.w * bl.w0 + B1.sculpt1.w * bl.w1 + B2.sculpt1.w * bl.w2 + B3.sculpt1.w * bl.w3;
+  let topCoverRGB =
+    B0.topCoverColor.rgb * bl.w0 + B1.topCoverColor.rgb * bl.w1 + B2.topCoverColor.rgb * bl.w2 + B3.topCoverColor.rgb * bl.w3;
+  let emissiveRGB =
+    B0.emissiveColor.rgb * bl.w0 + B1.emissiveColor.rgb * bl.w1 + B2.emissiveColor.rgb * bl.w2 + B3.emissiveColor.rgb * bl.w3;
 
   // Wrapped periodic material coords keep rock detail razor-sharp even millions of km away
   let wrapChunk = vec3<f32>(
@@ -55,17 +79,18 @@ fn vs_main(v: VSIn) -> VSOut {
   );
   let matPos = v.posAndAO.xyz + wrapChunk * CHUNK_WORLD_SIZE;
   let worldY = v.posAndAO.y + chunkDraw.offsetRel.w;
+  let chunkFade = clamp(f32(chunkDraw.worldChunk.w) * 0.001, 0.0, 1.0);
 
   var out: VSOut;
   out.clipPos = u.viewProj * vec4<f32>(relPos, 1.0);
-  out.relPos = relPos;
-  out.normal = v.normalAndBiome.xyz;
-  out.matPos = matPos;
-  out.aoAndCave = vec2<f32>(v.posAndAO.w, cave);
-  out.biomeIds = vec2<u32>(b0, b1);
-  out.biomeW0 = w0;
-  out.worldY = worldY;
-  out.chunkFade = clamp(f32(chunkDraw.worldChunk.w) * 0.001, 0.0, 1.0);
+  out.relPosAndAo = vec4<f32>(relPos, v.posAndAO.w);
+  out.normalAndCave = vec4<f32>(v.normalAndBiome.xyz, cave);
+  out.matPosAndWorldY = vec4<f32>(matPos, worldY);
+  out.rockPrimaryAndRough = rockPrimaryAndRough;
+  out.rockSecondaryAndEmStr = rockSecondaryAndEmStr;
+  out.creviceAndStrata = vec4<f32>(creviceRGB, strataScale);
+  out.topCoverAndFade = vec4<f32>(topCoverRGB, chunkFade);
+  out.emissiveColor = emissiveRGB;
   return out;
 }
 
@@ -127,44 +152,43 @@ fn rockReliefHeight(p: vec3<f32>, strataScale: f32) -> f32 {
 
 @fragment
 fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
-  let toCam = u.cameraLocal.xyz - in.relPos;
+  let relPos = in.relPosAndAo.xyz;
+  let toCam = u.cameraLocal.xyz - relPos;
   let dist = length(toCam);
 
   // Smooth per-chunk spawn fade-in + outer sky-dissolve prevents sudden pop-in or cloud/planet occlusion snaps
+  let chunkFade = in.topCoverAndFade.w;
   let distFade = 1.0 - smoothstep(u.fogParams.y - 6.0, u.fogParams.y + 14.0, dist);
-  let visAlpha = in.chunkFade * distFade;
+  let visAlpha = chunkFade * distFade;
   if (visAlpha < 0.999) {
     if (visAlpha <= bayer4x4(vec2<u32>(in.clipPos.xy))) {
       discard;
     }
   }
 
-  let nrm = normalize(in.normal);
+  let nrm = normalize(in.normalAndCave.xyz);
   let viewDir = -toCam / max(dist, 0.001);
+  let matPos = in.matPosAndWorldY.xyz;
+  let worldY = in.matPosAndWorldY.w;
 
-  let B0 = biomes[in.biomeIds.x];
-  let B1 = biomes[in.biomeIds.y];
-  let w0 = in.biomeW0;
-  let w1 = 1.0 - w0;
-
-  let rockPrimary   = B0.rockPrimary.rgb * w0 + B1.rockPrimary.rgb * w1;
-  let rockSecondary = B0.rockSecondary.rgb * w0 + B1.rockSecondary.rgb * w1;
-  let creviceColor  = B0.creviceColor.rgb * w0 + B1.creviceColor.rgb * w1;
-  let topCoverColor = B0.topCoverColor.rgb * w0 + B1.topCoverColor.rgb * w1;
-  let emissiveColor = B0.emissiveColor.rgb * w0 + B1.emissiveColor.rgb * w1;
-  let roughness     = B0.rockPrimary.w * w0 + B1.rockPrimary.w * w1;
-  let emissiveStr   = B0.rockSecondary.w * w0 + B1.rockSecondary.w * w1;
-  let strataScale   = B0.sculpt1.w * w0 + B1.sculpt1.w * w1;
+  let rockPrimary   = in.rockPrimaryAndRough.rgb;
+  let roughness     = in.rockPrimaryAndRough.w;
+  let rockSecondary = in.rockSecondaryAndEmStr.rgb;
+  let emissiveStr   = in.rockSecondaryAndEmStr.w;
+  let creviceColor  = in.creviceAndStrata.rgb;
+  let strataScale   = in.creviceAndStrata.w;
+  let topCoverColor = in.topCoverAndFade.rgb;
+  let emissiveColor = in.emissiveColor;
 
   // 3D Procedural Bump Mapping via 3-tap forward finite difference (fades gracefully with distance)
   let bumpFade = 1.0 - smoothstep(55.0, 240.0, dist);
-  let h0 = rockReliefHeight(in.matPos, strataScale);
+  let h0 = rockReliefHeight(matPos, strataScale);
   var bumpGrad = vec3<f32>(0.0);
   if (bumpFade > 0.01) {
     let eps: f32 = 0.22;
-    let hx = rockReliefHeight(in.matPos + vec3<f32>(eps, 0.0, 0.0), strataScale);
-    let hy = rockReliefHeight(in.matPos + vec3<f32>(0.0, eps, 0.0), strataScale);
-    let hz = rockReliefHeight(in.matPos + vec3<f32>(0.0, 0.0, eps), strataScale);
+    let hx = rockReliefHeight(matPos + vec3<f32>(eps, 0.0, 0.0), strataScale);
+    let hy = rockReliefHeight(matPos + vec3<f32>(0.0, eps, 0.0), strataScale);
+    let hz = rockReliefHeight(matPos + vec3<f32>(0.0, 0.0, eps), strataScale);
     let rawG = vec3<f32>(hx - h0, hy - h0, hz - h0) / eps;
     // Project gradient onto surface tangent plane so normals stay physically grounded
     bumpGrad = rawG - nrm * dot(rawG, nrm);
@@ -172,10 +196,10 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
   let bumpN = normalize(nrm - bumpGrad * (0.42 * bumpFade));
 
   // Layered irregular geological albedo + fractured crevice contrast
-  let warp = noise3D(in.matPos.x * 0.028, in.matPos.y * 0.018, in.matPos.z * 0.028, 5197u) * 4.8;
-  let sy = (in.matPos.y + warp) * strataScale * 6.28318;
+  let warp = noise3D(matPos.x * 0.028, matPos.y * 0.018, matPos.z * 0.028, 5197u) * 4.8;
+  let sy = (matPos.y + warp) * strataScale * 6.28318;
   let strataRaw = sin(sy) * 0.50 + sin(sy * 2.37 + 1.4) * 0.25 + sin(sy * 0.43 - 0.8) * 0.30;
-  let macroVar = noise3D(in.matPos.x * 0.055, in.matPos.y * 0.075, in.matPos.z * 0.055, 6131u);
+  let macroVar = noise3D(matPos.x * 0.055, matPos.y * 0.075, matPos.z * 0.055, 6131u);
   let cragCavity = smoothstep(-0.35, 0.95, h0);
 
   let strataMix = clamp(0.5 + strataRaw * 0.34 + macroVar * 0.36, 0.0, 1.0);
@@ -183,19 +207,19 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
   albedo = mix(creviceColor, albedo, 0.36 + 0.64 * cragCavity);
 
   // Upward-facing alien moss/dust/crust cover (broken up by fine rocky patches; absent in deep caves)
-  let cave = in.aoAndCave.y;
+  let cave = in.normalAndCave.w;
   let upMask = smoothstep(0.46, 0.82, bumpN.y + macroVar * 0.24) * (1.0 - cave * 0.80);
   albedo = mix(albedo, topCoverColor, upMask * 0.84);
 
   // Wet tidal shoreline band (dark glossy wet rock from SEA_LEVEL up to +2.4 m)
-  let wetT = 1.0 - smoothstep(SEA_LEVEL - 0.4, SEA_LEVEL + 2.4, in.worldY);
+  let wetT = 1.0 - smoothstep(SEA_LEVEL - 0.4, SEA_LEVEL + 2.4, worldY);
   albedo = albedo * mix(1.0, 0.56, wetT);
   let effRoughness = mix(roughness, 0.16, wetT * 0.85);
 
   // Dominant shadowed directional light (sun by day, moon by night, zero on moonless nights)
   let sunDir = u.sunDir.xyz;
   let ndl = max(0.0, dot(bumpN, sunDir));
-  let shadow = sampleShadow(in.relPos, nrm);
+  let shadow = sampleShadow(relPos, nrm);
   let caveSunMask = 1.0 - smoothstep(0.55, 0.95, cave) * 0.88;
   let sunVis = shadow * caveSunMask;
   var directLight = u.sunTint.rgb * (ndl * 2.45 * sunVis);
@@ -237,7 +261,7 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
   }
 
   // Hemisphere Sky + Ground Bounce Light (natural shadows outdoors, moody dark interiors in caves)
-  let ao = in.aoAndCave.x;
+  let ao = in.relPosAndAo.w;
   let hemiT = bumpN.y * 0.5 + 0.5;
   let skyAmbient = mix(u.ambientGround.rgb, u.ambientSky.rgb, hemiT);
   let caveDim = mix(1.0, 0.14, cave);
@@ -252,32 +276,32 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
   let caveGate = smoothstep(0.45, 0.90, cave);
   var emissive = vec3<f32>(0.0);
   if (caveGate > 0.005) {
-    let nFleck = max(0.0, noise3D(in.matPos.x * 0.42, in.matPos.y * 0.42, in.matPos.z * 0.42, 7717u));
+    let nFleck = max(0.0, noise3D(matPos.x * 0.42, matPos.y * 0.42, matPos.z * 0.42, 7717u));
     let fleck = pow(nFleck, 4.5);
-    let patchMask = smoothstep(0.10, 0.55, noise3D(in.matPos.x * 0.055, in.matPos.y * 0.065, in.matPos.z * 0.055, 3191u));
-    let pulse = 0.84 + 0.16 * sin(u.cameraLocal.w * 1.2 + in.matPos.x * 0.06 + in.matPos.z * 0.06);
+    let patchMask = smoothstep(0.10, 0.55, noise3D(matPos.x * 0.055, matPos.y * 0.065, matPos.z * 0.055, 3191u));
+    let pulse = 0.84 + 0.16 * sin(u.cameraLocal.w * 1.2 + matPos.x * 0.06 + matPos.z * 0.06);
     emissive = emissiveColor * (fleck * patchMask * caveGate * emissiveStr * 1.35 * pulse);
   }
 
   // Animated sunlit underwater caustics + bioluminescent coral-shelf shimmer on submerged seafloor
-  let subDepth = SEA_LEVEL - in.worldY;
+  let subDepth = SEA_LEVEL - worldY;
   if (subDepth > 0.02 && subDepth < 20.0) {
     let depthAtten = smoothstep(0.02, 0.75, subDepth) * exp(-subDepth * 0.13);
     let t = u.cameraLocal.w;
-    let c1 = sin(in.matPos.x * 0.52 + t * 1.35 + sin(in.matPos.z * 0.44 - t * 0.95) * 1.6);
-    let c2 = sin(in.matPos.z * 0.58 - t * 1.15 + sin(in.matPos.x * 0.48 + t * 1.05) * 1.5);
+    let c1 = sin(matPos.x * 0.52 + t * 1.35 + sin(matPos.z * 0.44 - t * 0.95) * 1.6);
+    let c2 = sin(matPos.z * 0.58 - t * 1.15 + sin(matPos.x * 0.48 + t * 1.05) * 1.5);
     let caustic = pow(clamp(0.5 + 0.5 * (c1 * c2), 0.0, 1.0), 4.2);
     directLight = directLight + u.sunTint.rgb * (caustic * depthAtten * max(0.2, bumpN.y) * 1.65 * sunVis);
 
     // Subtle bioluminescent seabed coral patches visible through shallow water (especially vibrant at dusk/night)
-    let reefPatch = smoothstep(0.18, 0.68, noise3D(in.matPos.x * 0.09, in.matPos.y * 0.12, in.matPos.z * 0.09, 4903u));
+    let reefPatch = smoothstep(0.18, 0.68, noise3D(matPos.x * 0.09, matPos.y * 0.12, matPos.z * 0.09, 4903u));
     let shelfMask = smoothstep(0.25, 1.4, subDepth) * (1.0 - smoothstep(7.0, 15.0, subDepth)) * max(0.0, bumpN.y);
-    let reefPulse = 0.80 + 0.20 * sin(t * 1.1 + in.matPos.x * 0.08 - in.matPos.z * 0.07);
+    let reefPulse = 0.80 + 0.20 * sin(t * 1.1 + matPos.x * 0.08 - matPos.z * 0.07);
     emissive = emissive + emissiveColor * (reefPatch * shelfMask * (0.26 + cel.env.z * 0.34) * emissiveStr * reefPulse);
   }
 
   var color = albedo * (directLight + ambientLight) + specLight + rimLight + emissive;
-  color = applyAerialFog(color, dist, viewDir, in.worldY, u, cel);
+  color = applyAerialFog(color, dist, viewDir, worldY, u, cel);
 
   return vec4<f32>(color, 1.0);
 }

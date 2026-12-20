@@ -19,18 +19,19 @@ export function blendTerrainParams(blend) {
   const t0 = REGISTERED_BIOMES[blend.b0].terrain;
   const t1 = REGISTERED_BIOMES[blend.b1].terrain;
   const t2 = REGISTERED_BIOMES[blend.b2].terrain;
-  const w0 = blend.w0, w1 = blend.w1, w2 = blend.w2;
+  const t3 = REGISTERED_BIOMES[blend.b3].terrain;
+  const w0 = blend.w0, w1 = blend.w1, w2 = blend.w2, w3 = blend.w3;
   return {
-    baseHeight:       t0.baseHeight * w0 + t1.baseHeight * w1 + t2.baseHeight * w2,
-    hillAmp:          t0.hillAmp * w0 + t1.hillAmp * w1 + t2.hillAmp * w2,
-    hillFreq:         t0.hillFreq * w0 + t1.hillFreq * w1 + t2.hillFreq * w2,
-    ridgeWeight:      t0.ridgeWeight * w0 + t1.ridgeWeight * w1 + t2.ridgeWeight * w2,
-    terraceStrength:  t0.terraceStrength * w0 + t1.terraceStrength * w1 + t2.terraceStrength * w2,
-    spireStrength:    t0.spireStrength * w0 + t1.spireStrength * w1 + t2.spireStrength * w2,
-    overhangStrength: t0.overhangStrength * w0 + t1.overhangStrength * w1 + t2.overhangStrength * w2,
-    archStrength:     t0.archStrength * w0 + t1.archStrength * w1 + t2.archStrength * w2,
-    caveDensity:      t0.caveDensity * w0 + t1.caveDensity * w1 + t2.caveDensity * w2,
-    warpAmp:          t0.warpAmp * w0 + t1.warpAmp * w1 + t2.warpAmp * w2,
+    baseHeight:       t0.baseHeight * w0 + t1.baseHeight * w1 + t2.baseHeight * w2 + t3.baseHeight * w3,
+    hillAmp:          t0.hillAmp * w0 + t1.hillAmp * w1 + t2.hillAmp * w2 + t3.hillAmp * w3,
+    hillFreq:         t0.hillFreq * w0 + t1.hillFreq * w1 + t2.hillFreq * w2 + t3.hillFreq * w3,
+    ridgeWeight:      t0.ridgeWeight * w0 + t1.ridgeWeight * w1 + t2.ridgeWeight * w2 + t3.ridgeWeight * w3,
+    terraceStrength:  t0.terraceStrength * w0 + t1.terraceStrength * w1 + t2.terraceStrength * w2 + t3.terraceStrength * w3,
+    spireStrength:    t0.spireStrength * w0 + t1.spireStrength * w1 + t2.spireStrength * w2 + t3.spireStrength * w3,
+    overhangStrength: t0.overhangStrength * w0 + t1.overhangStrength * w1 + t2.overhangStrength * w2 + t3.overhangStrength * w3,
+    archStrength:     t0.archStrength * w0 + t1.archStrength * w1 + t2.archStrength * w2 + t3.archStrength * w3,
+    caveDensity:      t0.caveDensity * w0 + t1.caveDensity * w1 + t2.caveDensity * w2 + t3.caveDensity * w3,
+    warpAmp:          t0.warpAmp * w0 + t1.warpAmp * w1 + t2.warpAmp * w2 + t3.warpAmp * w3,
   };
 }
 

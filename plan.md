@@ -262,9 +262,9 @@ export default {
 3. **Per-Cell Site, Rendezvous Pick & Variable Power Radius:**
    * Jittered site center inside `[0.15, 0.85]` of each cell.
    * **Rendezvous Hashing (Highest Random Weight):** Pick the biome `b` maximizing `hashToFloat01(hash3i(rx, rz, biome[b].idHash, worldSeed)) * biome[b].rarity`. Adding a new biome later preserves ~`(N / (N + 1))` of existing seeds' explored landscapes while organically integrating the new biome across the rest.
-   * Skewed **power radius** `r = pow(randR, 1.35) * 0.65 * BIOME_CELL_SIZE` yields wildly variable biome sizes (~150 m pockets to 2+ km expanses), with adjacent same-biome cells fusing seamlessly.
-4. **3×3 Power Distance & Smooth 3-Way Blending:**
-   * Power score `dot(p - site_i) - r_i²`; keep top 3 scores `(s0 <= s1 <= s2)`, convert score gaps to normalized exponential blend weights (`blendScale = 75.0 * BIOME_CELL_SIZE`), merge duplicate biome IDs, and blend all terrain, material, atmosphere, and audio properties smoothly (`C¹`).
+   * Skewed **power radius** `r = pow(randR, 1.35) * 0.58 * BIOME_CELL_SIZE` yields wildly variable biome sizes (~150 m pockets to 2+ km expanses), with adjacent same-biome cells fusing seamlessly.
+4. **4×4 Power Distance & Discontinuity-Free 4-Way Blending:**
+   * Evaluates all 16 neighbors (`dx, dz ∈ [-1, 2]`) with power score `dot(p - site_i) - r_i²` and a compact `C¹` smoothstep kernel (`blendWidth = 240 * BIOME_CELL_SIZE`, ~115 m transition strip) that reaches strictly `0` before cells leave the 4×4 window, accumulating deduplicated top-4 biome weights (`b0..b3, w0..w3`). Terrain shaders blend all 4 biomes smoothly per-vertex (no flat-shaded triangle sawtooth edges), and `chunk-scatter.wgsl.js` selects props/ambient life probabilistically by weight so flora intermingles organically across borders.
 
 ---
 

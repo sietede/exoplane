@@ -224,9 +224,11 @@ struct BiomeBlend {
   b0: u32,
   b1: u32,
   b2: u32,
+  b3: u32,
   w0: f32,
   w1: f32,
   w2: f32,
+  w3: f32,
 };
 
 struct BlendedTerrain {
@@ -336,15 +338,13 @@ fn evalBiomeBlend(wx: f32, wz: f32, seed: u32, biomeCount: u32) -> BiomeBlend {
   let gx = i32(floor(px / BIOME_CELL_SIZE));
   let gz = i32(floor(pz / BIOME_CELL_SIZE));
 
-  var s0: f32 = 1e30;
-  var s1: f32 = 1e30;
-  var s2: f32 = 1e30;
-  var b0: u32 = 0u;
-  var b1: u32 = 0u;
-  var b2: u32 = 0u;
+  var scores: array<f32, 16>;
+  var bids: array<u32, 16>;
+  var sMin: f32 = 1e30;
+  var k: u32 = 0u;
 
-  for (var dz: i32 = -1; dz <= 1; dz = dz + 1) {
-    for (var dx: i32 = -1; dx <= 1; dx = dx + 1) {
+  for (var dz: i32 = -1; dz <= 2; dz = dz + 1) {
+    for (var dx: i32 = -1; dx <= 2; dx = dx + 1) {
       let cx = gx + dx;
       let cz = gz + dz;
       let hA = hash2i(cx, cz, seed ^ 0x13579BDFu);
@@ -353,58 +353,81 @@ fn evalBiomeBlend(wx: f32, wz: f32, seed: u32, biomeCount: u32) -> BiomeBlend {
 
       let sx = (f32(cx) + 0.15 + 0.70 * hashToFloat01(hA)) * BIOME_CELL_SIZE;
       let sz = (f32(cz) + 0.15 + 0.70 * hashToFloat01(hB)) * BIOME_CELL_SIZE;
-      let rr = pow(hashToFloat01(hR), 1.35) * 0.65 * BIOME_CELL_SIZE;
+      let rr = pow(hashToFloat01(hR), 1.35) * 0.58 * BIOME_CELL_SIZE;
 
       let ddx = px - sx;
       let ddz = pz - sz;
-      let score = ddx * ddx + ddz * ddz - rr * rr;
-      let bIdx = pickCellBiome(cx, cz, seed, biomeCount);
+      let sc = ddx * ddx + ddz * ddz - rr * rr;
+      scores[k] = sc;
+      bids[k] = pickCellBiome(cx, cz, seed, biomeCount);
+      if (sc < sMin) { sMin = sc; }
+      k = k + 1u;
+    }
+  }
 
-      if (score < s0) {
-        s2 = s1; b2 = b1;
-        s1 = s0; b1 = b0;
-        s0 = score; b0 = bIdx;
-      } else if (score < s1) {
-        s2 = s1; b2 = b1;
-        s1 = score; b1 = bIdx;
-      } else if (score < s2) {
-        s2 = score; b2 = bIdx;
+  // Compact C1 smoothstep kernel (~115 m wide transition strip; strictly 0 before cells leave 4x4 window)
+  let blendWidth: f32 = 240.0 * BIOME_CELL_SIZE;
+  var ids = array<u32, 4>(0u, 0u, 0u, 0u);
+  var ws = array<f32, 4>(0.0, 0.0, 0.0, 0.0);
+  var used: u32 = 0u;
+
+  for (var i: u32 = 0u; i < 16u; i = i + 1u) {
+    let t = max(0.0, 1.0 - (scores[i] - sMin) / blendWidth);
+    if (t <= 0.0) { continue; }
+    let wi = t * t * (3.0 - 2.0 * t);
+    let bi = bids[i];
+
+    var found: i32 = -1;
+    for (var j: u32 = 0u; j < used; j = j + 1u) {
+      if (ids[j] == bi) {
+        found = i32(j);
+        break;
+      }
+    }
+    if (found >= 0) {
+      ws[u32(found)] = ws[u32(found)] + wi;
+    } else if (used < 4u) {
+      ids[used] = bi;
+      ws[used] = wi;
+      used = used + 1u;
+    } else {
+      var minIdx: u32 = 0u;
+      for (var j: u32 = 1u; j < 4u; j = j + 1u) {
+        if (ws[j] < ws[minIdx]) { minIdx = j; }
+      }
+      if (wi > ws[minIdx]) {
+        ids[minIdx] = bi;
+        ws[minIdx] = wi;
       }
     }
   }
 
-  let blendScale: f32 = 75.0 * BIOME_CELL_SIZE;
-  var w0: f32 = 1.0;
-  var w1: f32 = exp(-max(0.0, s1 - s0) / blendScale);
-  var w2: f32 = exp(-max(0.0, s2 - s0) / blendScale);
-  let invSum = 1.0 / (w0 + w1 + w2);
-  w0 = w0 * invSum;
-  w1 = w1 * invSum;
-  w2 = w2 * invSum;
-
-  if (b1 == b0) { w0 = w0 + w1; w1 = 0.0; }
-  if (b2 == b0) { w0 = w0 + w2; w2 = 0.0; }
-  else if (b2 == b1) { w1 = w1 + w2; w2 = 0.0; }
-
-  if (w1 > w0) {
-    let tb = b0; b0 = b1; b1 = tb;
-    let tw = w0; w0 = w1; w1 = tw;
-  }
-  if (w2 > w0) {
-    let tb = b0; b0 = b2; b2 = tb;
-    let tw = w0; w0 = w2; w2 = tw;
+  // Sort top-4 unique biomes descending by weight
+  for (var i: u32 = 0u; i < 3u; i = i + 1u) {
+    for (var j: u32 = i + 1u; j < 4u; j = j + 1u) {
+      if (ws[j] > ws[i]) {
+        let tb = ids[i]; ids[i] = ids[j]; ids[j] = tb;
+        let tw = ws[i]; ws[i] = ws[j]; ws[j] = tw;
+      }
+    }
   }
 
-  return BiomeBlend(b0, b1, b2, w0, w1, w2);
+  let sum = ws[0] + ws[1] + ws[2] + ws[3];
+  let invSum = select(1.0, 1.0 / sum, sum > 0.0);
+  return BiomeBlend(
+    ids[0], ids[1], ids[2], ids[3],
+    ws[0] * invSum, ws[1] * invSum, ws[2] * invSum, ws[3] * invSum
+  );
 }
 
 fn blendTerrain(bl: BiomeBlend) -> BlendedTerrain {
   let B0 = biomes[bl.b0];
   let B1 = biomes[bl.b1];
   let B2 = biomes[bl.b2];
-  let m1 = B0.meta1 * bl.w0 + B1.meta1 * bl.w1 + B2.meta1 * bl.w2;
-  let sc0 = B0.sculpt0 * bl.w0 + B1.sculpt0 * bl.w1 + B2.sculpt0 * bl.w2;
-  let sc1 = B0.sculpt1 * bl.w0 + B1.sculpt1 * bl.w1 + B2.sculpt1 * bl.w2;
+  let B3 = biomes[bl.b3];
+  let m1 = B0.meta1 * bl.w0 + B1.meta1 * bl.w1 + B2.meta1 * bl.w2 + B3.meta1 * bl.w3;
+  let sc0 = B0.sculpt0 * bl.w0 + B1.sculpt0 * bl.w1 + B2.sculpt0 * bl.w2 + B3.sculpt0 * bl.w3;
+  let sc1 = B0.sculpt1 * bl.w0 + B1.sculpt1 * bl.w1 + B2.sculpt1 * bl.w2 + B3.sculpt1 * bl.w3;
   return BlendedTerrain(
     m1.y, m1.z, m1.w,
     sc0.x, sc0.y, sc0.z, sc0.w,

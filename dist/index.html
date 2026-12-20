@@ -319,6 +319,7 @@ const MAX_INSTANCES_PER_SLOT = 512;
 const MAX_VISIBLE_PER_MESH = 6144;
 
 // Terrain & biome macro geometry
+const SEA_LEVEL = 0.0;           // global ocean surface altitude (m)
 const BIOME_CELL_SIZE = 520.0; // meters (before variable power-radius & domain warping)
 const STRUCTURE_CELL_SIZE = 220.0; // sparse deterministic POI grid spacing (m)
 const PLAYER_RADIUS = 2.2; // meters (SDF collision sphere)
@@ -410,7 +411,7 @@ const MAX_SUNS = 1;
 const MAX_MOONS = 1;
 const DAY_CYCLE_DEFAULT_SECONDS = 2400.0; // baseline ~40-min alien day at 1x (10x = ~4-min cycle)
 
-__exp.CHUNK_VOXELS = CHUNK_VOXELS; __exp.DENSITY_GRID = DENSITY_GRID; __exp.CELL_GRID = CELL_GRID; __exp.VOXEL_SIZE = VOXEL_SIZE; __exp.CHUNK_WORLD_SIZE = CHUNK_WORLD_SIZE; __exp.MIN_CHUNK_Y = MIN_CHUNK_Y; __exp.MAX_CHUNK_Y = MAX_CHUNK_Y; __exp.MAX_VERTS_PER_SLOT = MAX_VERTS_PER_SLOT; __exp.MAX_INDICES_PER_SLOT = MAX_INDICES_PER_SLOT; __exp.MAX_INSTANCES_PER_SLOT = MAX_INSTANCES_PER_SLOT; __exp.MAX_VISIBLE_PER_MESH = MAX_VISIBLE_PER_MESH; __exp.BIOME_CELL_SIZE = BIOME_CELL_SIZE; __exp.STRUCTURE_CELL_SIZE = STRUCTURE_CELL_SIZE; __exp.PLAYER_RADIUS = PLAYER_RADIUS; __exp.MAX_FLIGHT_SPEED = MAX_FLIGHT_SPEED; __exp.MIN_FLIGHT_SPEED = MIN_FLIGHT_SPEED; __exp.DEFAULT_CRUISE_SPEED = DEFAULT_CRUISE_SPEED; __exp.MAX_YAW_RATE = MAX_YAW_RATE; __exp.MAX_PITCH_RATE = MAX_PITCH_RATE; __exp.ALTITUDE_LIMITS = ALTITUDE_LIMITS; __exp.VIEW_DISTANCES = VIEW_DISTANCES; __exp.QUALITY_PRESETS = QUALITY_PRESETS; __exp.MAX_SUNS = MAX_SUNS; __exp.MAX_MOONS = MAX_MOONS; __exp.DAY_CYCLE_DEFAULT_SECONDS = DAY_CYCLE_DEFAULT_SECONDS;
+__exp.CHUNK_VOXELS = CHUNK_VOXELS; __exp.DENSITY_GRID = DENSITY_GRID; __exp.CELL_GRID = CELL_GRID; __exp.VOXEL_SIZE = VOXEL_SIZE; __exp.CHUNK_WORLD_SIZE = CHUNK_WORLD_SIZE; __exp.MIN_CHUNK_Y = MIN_CHUNK_Y; __exp.MAX_CHUNK_Y = MAX_CHUNK_Y; __exp.MAX_VERTS_PER_SLOT = MAX_VERTS_PER_SLOT; __exp.MAX_INDICES_PER_SLOT = MAX_INDICES_PER_SLOT; __exp.MAX_INSTANCES_PER_SLOT = MAX_INSTANCES_PER_SLOT; __exp.MAX_VISIBLE_PER_MESH = MAX_VISIBLE_PER_MESH; __exp.SEA_LEVEL = SEA_LEVEL; __exp.BIOME_CELL_SIZE = BIOME_CELL_SIZE; __exp.STRUCTURE_CELL_SIZE = STRUCTURE_CELL_SIZE; __exp.PLAYER_RADIUS = PLAYER_RADIUS; __exp.MAX_FLIGHT_SPEED = MAX_FLIGHT_SPEED; __exp.MIN_FLIGHT_SPEED = MIN_FLIGHT_SPEED; __exp.DEFAULT_CRUISE_SPEED = DEFAULT_CRUISE_SPEED; __exp.MAX_YAW_RATE = MAX_YAW_RATE; __exp.MAX_PITCH_RATE = MAX_PITCH_RATE; __exp.ALTITUDE_LIMITS = ALTITUDE_LIMITS; __exp.VIEW_DISTANCES = VIEW_DISTANCES; __exp.QUALITY_PRESETS = QUALITY_PRESETS; __exp.MAX_SUNS = MAX_SUNS; __exp.MAX_MOONS = MAX_MOONS; __exp.DAY_CYCLE_DEFAULT_SECONDS = DAY_CYCLE_DEFAULT_SECONDS;
 },
 /* src/seed.js */
 1: (__req, __exp) => {
@@ -1376,8 +1377,8 @@ __exp.default = {
   rarity: 1.05,
 
   terrain: {
-    baseHeight: 10.0,
-    hillAmp: 30.0,
+    baseHeight: 18.0,
+    hillAmp: 28.0,
     hillFreq: 0.0048,
     ridgeWeight: 0.28,
     terraceStrength: 0.14,
@@ -1452,8 +1453,8 @@ __exp.default = {
   rarity: 0.95,
 
   terrain: {
-    baseHeight: 16.0,
-    hillAmp: 38.0,
+    baseHeight: 24.0,
+    hillAmp: 36.0,
     hillFreq: 0.0044,
     ridgeWeight: 0.66,
     terraceStrength: 0.30,
@@ -1527,8 +1528,8 @@ __exp.default = {
   rarity: 1.05,
 
   terrain: {
-    baseHeight: 14.0,
-    hillAmp: 36.0,
+    baseHeight: 22.0,
+    hillAmp: 34.0,
     hillFreq: 0.0042,
     ridgeWeight: 0.52,
     terraceStrength: 0.68,
@@ -1601,8 +1602,8 @@ __exp.default = {
   rarity: 1.0,
 
   terrain: {
-    baseHeight: 12.0,
-    hillAmp: 34.0,
+    baseHeight: 20.0,
+    hillAmp: 32.0,
     hillFreq: 0.0044,
     ridgeWeight: 0.38,
     terraceStrength: 0.42,
@@ -1665,14 +1666,99 @@ __exp.default = {
 
 
 },
-/* src/biomes/index.js */
+/* src/biomes/abyssal-ocean.js */
 7: (__req, __exp) => {
+// Biome 4: Abyssal Archipelago
+// Bioluminescent sapphire/teal ocean, glowing shallow coral shelves, towering basalt sea stacks,
+// natural coastal rock arches, wave-skimming tide-gliders, and luminous reef swimmers.
+__exp.default = {
+  id: 'abyssal-ocean',
+  name: 'Abyssal Archipelago',
+  accentColor: '#22d0ff',
+  rarity: 0.87, // ~11% world coverage via Rendezvous Hashing against 4 land biomes
+
+  terrain: {
+    baseHeight: -16.5,
+    hillAmp: 12.5,
+    hillFreq: 0.0056,
+    ridgeWeight: 0.44,
+    terraceStrength: 0.24,
+    spireStrength: 1.15,     // Towering anchored basalt sea stacks & archipelago islets
+    overhangStrength: 0.56,  // Sea-carved cliff overhangs
+    archStrength: 0.86,      // Natural coastal sea arches spanning headlands & stacks
+    caveDensity: 0.14,       // Occasional sea grottos without hollowing deep seafloor
+    warpAmp: 15.5,
+  },
+
+  material: {
+    rockPrimary:   [0.06, 0.10, 0.16], // Dark wet marine basalt
+    rockSecondary: [0.09, 0.21, 0.27], // Blue-slate sea cliff strata
+    creviceColor:  [0.02, 0.04, 0.08], // Deep abyssal rock fissures
+    topCoverColor: [0.08, 0.36, 0.42], // Sea-spray teal lichen / shallow coral crust
+    emissiveColor: [0.12, 0.86, 1.00], // Bioluminescent cyan seabed & grotto veins
+    emissiveStrength: 1.75,
+    roughness: 0.48,
+    strataScale: 0.20,
+  },
+
+  atmosphere: {
+    skyZenith:     [0.02, 0.11, 0.28],
+    skyHorizon:    [0.14, 0.44, 0.56],
+    fogColor:      [0.08, 0.28, 0.40],
+    fogDensity:    0.00082,
+    sunTint:       [0.92, 0.98, 1.00],
+    ambientSky:    [0.18, 0.40, 0.52],
+    ambientGround: [0.04, 0.14, 0.22],
+  },
+
+  // Underwater coral/kelp visible through translucent shallows + coastal sea-stack flora
+  props: [
+    { id: 'giantKelp',      placement: 'submerged', density: 0.36, scaleMin: 1.4, scaleMax: 3.4, colorA: [0.04, 0.42, 0.46], colorB: [0.14, 0.94, 0.86], glow: 1.45 },
+    { id: 'coralFan',       placement: 'submerged', density: 0.42, scaleMin: 1.0, scaleMax: 2.8, colorA: [0.10, 0.82, 0.98], colorB: [0.88, 0.26, 0.92], glow: 1.85 },
+    { id: 'abyssalVent',    placement: 'submerged', density: 0.12, scaleMin: 1.1, scaleMax: 2.5, colorA: [0.06, 0.14, 0.22], colorB: [0.16, 0.95, 1.00], glow: 1.95 },
+    { id: 'coralFan',       placement: 'shore',     density: 0.24, scaleMin: 0.8, scaleMax: 2.1, colorA: [0.08, 0.72, 0.86], colorB: [0.58, 0.32, 0.96], glow: 1.45 },
+    { id: 'alienFrond',     placement: 'shore',     density: 0.22, scaleMin: 1.0, scaleMax: 2.6, colorA: [0.04, 0.30, 0.34], colorB: [0.14, 0.78, 0.72], glow: 0.45 },
+    { id: 'hangingTendril', placement: 'ceiling',   density: 0.26, scaleMin: 1.2, scaleMax: 3.6, colorA: [0.12, 0.84, 1.00], colorB: [0.36, 0.96, 0.82], glow: 1.65 },
+  ],
+
+  // Surface sea-spray motes, wave-skimming gliders, and submerged glowing reef swimmers
+  ambientEntities: [
+    { id: 'reefSwimmer', habitat: 'water', density: 0.085, scaleMin: 0.65, scaleMax: 1.45, colorA: [0.14, 0.92, 1.00], colorB: [0.78, 0.36, 1.00], glow: 2.35, speed: 0.85, orbitRadius: 12.0 },
+    { id: 'tideGlider',  habitat: 'air',   density: 0.032, scaleMin: 0.95, scaleMax: 1.65, colorA: [0.08, 0.38, 0.56], colorB: [0.24, 0.92, 1.00], glow: 1.45, speed: 0.90, orbitRadius: 26.0 },
+    { id: 'sporeMote',   habitat: 'air',   density: 0.12,  scaleMin: 0.10, scaleMax: 0.22, colorA: [0.32, 0.94, 1.00], colorB: [0.70, 0.98, 1.00], glow: 2.20, speed: 0.50, orbitRadius: 6.5 },
+  ],
+
+  statefulEntities: [
+    { id: 'tideGlider',  weight: 1.0,  colorA: [0.10, 0.48, 0.72], colorB: [0.28, 0.96, 1.00], glow: 1.65 },
+    { id: 'reefSwimmer', weight: 0.85, colorA: [0.16, 0.88, 1.00], colorB: [0.84, 0.38, 1.00], glow: 2.40 },
+    { id: 'jellyFloater',weight: 0.25, colorA: [0.18, 0.86, 1.00], colorB: [0.64, 0.32, 1.00], glow: 2.25 },
+  ],
+
+  structures: [
+    { id: 'seaBeacon',    weight: 1.0, colorA: [0.08, 0.14, 0.22], colorB: [0.20, 0.96, 1.00], glow: 2.5 },
+    { id: 'tidalArchway', weight: 0.7, colorA: [0.08, 0.16, 0.24], colorB: [0.34, 0.92, 0.98], glow: 2.0 },
+  ],
+
+  audio: {
+    baseFreq: 58.27, // Bb1 — deep maritime harmonic drone
+    chordRatios: [1.0, 1.5, 1.875, 2.25],
+    windCutoff: 360,
+    chimeRate: 0.32,
+    surfStrength: 1.0, // Drives gentle rhythmic ocean swell/surf audio layer
+  },
+};
+
+
+},
+/* src/biomes/index.js */
+8: (__req, __exp) => {
 // Modular Biome Registry, Rendezvous Power-Voronoi Evaluator, and GPU Buffer Packer.
 // To add a new biome: create src/biomes/<your-biome>.js and add it to REGISTERED_BIOMES below.
 const fungalBasin = __req(3).default;
 const crystalShatter = __req(4).default;
 const ochreArches = __req(5).default;
 const veridianMist = __req(6).default;
+const abyssalOcean = __req(7).default;
 const { BIOME_CELL_SIZE } = __req(0);
 const { fnv1a32, hash2i, hash3i, hashToFloat01, fbm2D } = __req(1);
 
@@ -1682,6 +1768,7 @@ const REGISTERED_BIOMES = [
   crystalShatter,
   ochreArches,
   veridianMist,
+  abyssalOcean,
 ].map((b, index) => ({
   ...b,
   index,
@@ -1691,7 +1778,7 @@ const REGISTERED_BIOMES = [
 const BIOME_GPU_STRIDE_FLOATS = 48; // 192 bytes (12 x vec4)
 const RULE_GPU_STRIDE_FLOATS = 16;  // 64 bytes (4 x vec4)
 
-const PLACEMENT_MAP = { ground: 0, ceiling: 1, air: 2 };
+const PLACEMENT_MAP = { ground: 0, ceiling: 1, air: 2, submerged: 3, shore: 4 };
 
 // Pack all registered biomes + variable-length prop/ambient rule slices for GPU storage buffers.
 function packBiomesForGpu(meshRegistry) {
@@ -1729,11 +1816,12 @@ function packBiomesForGpu(meshRegistry) {
     for (const a of (b.ambientEntities || [])) {
       const handle = meshRegistry.get(a.id);
       if (!handle) continue;
+      const isWater = a.habitat === 'water';
       rules.push({
         meshId: handle.meshId,
-        placementMode: 2, // air
+        placementMode: 2, // air or water ambient
         animMode: handle.animMode,
-        flags: 1,
+        flags: isWater ? 2 : 1,
         density: a.density ?? 0.05,
         scaleMin: a.scaleMin ?? 0.5,
         scaleMax: a.scaleMax ?? 1.5,
@@ -1874,8 +1962,8 @@ function pickCellBiome(rx, rz, seed) {
   return bestIdx;
 }
 
-// Domain-Warped Power Diagram (Laguerre-Voronoi) biome blend evaluator (exact CPU mirror of WGSL).
-// Returns top-3 biome indices + normalized weights (w0 + w1 + w2 == 1).
+// Domain-Warped 4x4 Power Diagram (Laguerre-Voronoi) biome blend evaluator (exact CPU mirror of WGSL).
+// Compact C1 smoothstep kernel over 16 neighbors + 4-way deduplicated sorting => ZERO boundary discontinuities.
 function evalBiomeBlend(wx, wz, seed) {
   const warpFreq = 0.00072;
   const warpAmp = 185.0;
@@ -1885,11 +1973,13 @@ function evalBiomeBlend(wx, wz, seed) {
   const gx = Math.floor(px / BIOME_CELL_SIZE);
   const gz = Math.floor(pz / BIOME_CELL_SIZE);
 
-  let s0 = 1e30, s1 = 1e30, s2 = 1e30;
-  let b0 = 0, b1 = 0, b2 = 0;
+  const scores = new Float64Array(16);
+  const bids = new Int32Array(16);
+  let sMin = 1e30;
+  let k = 0;
 
-  for (let dz = -1; dz <= 1; dz++) {
-    for (let dx = -1; dx <= 1; dx++) {
+  for (let dz = -1; dz <= 2; dz++) {
+    for (let dx = -1; dx <= 2; dx++) {
       const cx = gx + dx;
       const cz = gz + dz;
       const hA = hash2i(cx, cz, (seed ^ 0x13579BDF) >>> 0);
@@ -1900,62 +1990,77 @@ function evalBiomeBlend(wx, wz, seed) {
       const sz = (cz + 0.15 + 0.70 * hashToFloat01(hB)) * BIOME_CELL_SIZE;
 
       // Skewed power radius creates highly variable biome areas (~150 m pockets to 2+ km expanses)
-      const rr = Math.pow(hashToFloat01(hR), 1.35) * 0.65 * BIOME_CELL_SIZE;
+      const rr = Math.pow(hashToFloat01(hR), 1.35) * 0.58 * BIOME_CELL_SIZE;
       const ddx = px - sx;
       const ddz = pz - sz;
-      const score = ddx * ddx + ddz * ddz - rr * rr;
-      const bIdx = pickCellBiome(cx, cz, seed);
+      const sc = ddx * ddx + ddz * ddz - rr * rr;
+      scores[k] = sc;
+      bids[k] = pickCellBiome(cx, cz, seed);
+      if (sc < sMin) sMin = sc;
+      k++;
+    }
+  }
 
-      if (score < s0) {
-        s2 = s1; b2 = b1;
-        s1 = s0; b1 = b0;
-        s0 = score; b0 = bIdx;
-      } else if (score < s1) {
-        s2 = s1; b2 = b1;
-        s1 = score; b1 = bIdx;
-      } else if (score < s2) {
-        s2 = score; b2 = bIdx;
+  // Compact C1 smoothstep kernel (~115 m wide transition strip; strictly 0 before cells leave 4x4 window)
+  const blendWidth = 240.0 * BIOME_CELL_SIZE;
+  const ids = [0, 0, 0, 0];
+  const ws = [0.0, 0.0, 0.0, 0.0];
+  let used = 0;
+
+  for (let i = 0; i < 16; i++) {
+    const t = Math.max(0.0, 1.0 - (scores[i] - sMin) / blendWidth);
+    if (t <= 0.0) continue;
+    const wi = t * t * (3.0 - 2.0 * t);
+    const bi = bids[i];
+
+    let found = -1;
+    for (let j = 0; j < used; j++) {
+      if (ids[j] === bi) { found = j; break; }
+    }
+    if (found >= 0) {
+      ws[found] += wi;
+    } else if (used < 4) {
+      ids[used] = bi;
+      ws[used] = wi;
+      used++;
+    } else {
+      let minIdx = 0;
+      for (let j = 1; j < 4; j++) if (ws[j] < ws[minIdx]) minIdx = j;
+      if (wi > ws[minIdx]) {
+        ids[minIdx] = bi;
+        ws[minIdx] = wi;
       }
     }
   }
 
-  // Smooth exponential weights across transition strip
-  const blendScale = 75.0 * BIOME_CELL_SIZE;
-  let w0 = 1.0;
-  let w1 = Math.exp(-Math.max(0.0, s1 - s0) / blendScale);
-  let w2 = Math.exp(-Math.max(0.0, s2 - s0) / blendScale);
-  const invSum = 1.0 / (w0 + w1 + w2);
-  w0 *= invSum;
-  w1 *= invSum;
-  w2 *= invSum;
-
-  // Merge duplicate biome IDs so adjacent same-biome cells form unified mega-regions
-  if (b1 === b0) { w0 += w1; w1 = 0; }
-  if (b2 === b0) { w0 += w2; w2 = 0; }
-  else if (b2 === b1) { w1 += w2; w2 = 0; }
-
-  // Ensure b0 is always the dominant biome
-  if (w1 > w0) {
-    const tb = b0; b0 = b1; b1 = tb;
-    const tw = w0; w0 = w1; w1 = tw;
-  }
-  if (w2 > w0) {
-    const tb = b0; b0 = b2; b2 = tb;
-    const tw = w0; w0 = w2; w2 = tw;
+  // Sort top-4 unique biomes descending by weight
+  for (let i = 0; i < 3; i++) {
+    for (let j = i + 1; j < 4; j++) {
+      if (ws[j] > ws[i]) {
+        const tb = ids[i]; ids[i] = ids[j]; ids[j] = tb;
+        const tw = ws[i]; ws[i] = ws[j]; ws[j] = tw;
+      }
+    }
   }
 
-  return { b0, b1, b2, w0, w1, w2 };
+  const sum = ws[0] + ws[1] + ws[2] + ws[3];
+  const invSum = sum > 0.0 ? (1.0 / sum) : 1.0;
+  return {
+    b0: ids[0], b1: ids[1], b2: ids[2], b3: ids[3],
+    w0: ws[0] * invSum, w1: ws[1] * invSum, w2: ws[2] * invSum, w3: ws[3] * invSum,
+  };
 }
 
-// Blend any numeric atmosphere/audio/terrain property smoothly using biome blend weights.
+// Blend any numeric atmosphere/audio/terrain property smoothly using 4-way biome blend weights.
 function blendAtmosphere(blend) {
   const a0 = REGISTERED_BIOMES[blend.b0].atmosphere;
   const a1 = REGISTERED_BIOMES[blend.b1].atmosphere;
   const a2 = REGISTERED_BIOMES[blend.b2].atmosphere;
+  const a3 = REGISTERED_BIOMES[blend.b3].atmosphere;
   const mix3 = (k) => [
-    a0[k][0] * blend.w0 + a1[k][0] * blend.w1 + a2[k][0] * blend.w2,
-    a0[k][1] * blend.w0 + a1[k][1] * blend.w1 + a2[k][1] * blend.w2,
-    a0[k][2] * blend.w0 + a1[k][2] * blend.w1 + a2[k][2] * blend.w2,
+    a0[k][0] * blend.w0 + a1[k][0] * blend.w1 + a2[k][0] * blend.w2 + a3[k][0] * blend.w3,
+    a0[k][1] * blend.w0 + a1[k][1] * blend.w1 + a2[k][1] * blend.w2 + a3[k][1] * blend.w3,
+    a0[k][2] * blend.w0 + a1[k][2] * blend.w1 + a2[k][2] * blend.w2 + a3[k][2] * blend.w3,
   ];
   return {
     skyZenith: mix3('skyZenith'),
@@ -1964,14 +2069,14 @@ function blendAtmosphere(blend) {
     sunTint: mix3('sunTint'),
     ambientSky: mix3('ambientSky'),
     ambientGround: mix3('ambientGround'),
-    fogDensity: a0.fogDensity * blend.w0 + a1.fogDensity * blend.w1 + a2.fogDensity * blend.w2,
+    fogDensity: a0.fogDensity * blend.w0 + a1.fogDensity * blend.w1 + a2.fogDensity * blend.w2 + a3.fogDensity * blend.w3,
   };
 }
 
 __exp.REGISTERED_BIOMES = REGISTERED_BIOMES; __exp.BIOME_GPU_STRIDE_FLOATS = BIOME_GPU_STRIDE_FLOATS; __exp.RULE_GPU_STRIDE_FLOATS = RULE_GPU_STRIDE_FLOATS; __exp.packBiomesForGpu = packBiomesForGpu; __exp.pickCellBiome = pickCellBiome; __exp.evalBiomeBlend = evalBiomeBlend; __exp.blendAtmosphere = blendAtmosphere;
 },
 /* src/world/mesh-handle.js */
-8: (__req, __exp) => {
+9: (__req, __exp) => {
 // Standard MeshHandle abstraction & procedural geometry builder.
 // Any prop, creature, structure, or future glTF/GLB loader produces a MeshHandle
 // with identical GPU vertex/index buffers: [px, py, pz, nx, ny, nz, u, v] (32 bytes/vert).
@@ -1984,6 +2089,8 @@ const ANIM_MODE = {
   SPORE_DRIFT: 5,
   STATEFUL_WING: 6,
   STATEFUL_FLOAT: 7,
+  SWIM_ORBIT: 8,
+  STATEFUL_SWIM: 9,
 };
 class MeshBuilder {
   constructor() {
@@ -2127,11 +2234,11 @@ class MeshRegistry {
 __exp.ANIM_MODE = ANIM_MODE; __exp.MeshBuilder = MeshBuilder; __exp.MeshRegistry = MeshRegistry;
 },
 /* src/props/index.js */
-9: (__req, __exp) => {
+10: (__req, __exp) => {
 // Isolated Procedural Prop & Flora Plugin Registry.
 // Meshes encode rich base-to-tip glow masks & 3D rib curvature so flora and crystals
 // preserve deep 3D shading and vibrant saturated glowing accents instead of flat white clipping.
-const { MeshBuilder, ANIM_MODE } = __req(8);
+const { MeshBuilder, ANIM_MODE } = __req(9);
 
 function buildGlowFungus() {
   const m = new MeshBuilder();
@@ -2231,21 +2338,114 @@ function buildSporeVent() {
   ], 8);
   return m.build();
 }
+
+function buildGiantKelp() {
+  const m = new MeshBuilder();
+  // 3 tall swaying alien kelp ribbons rising from reef bed with bioluminescent gas-bladders along stalks
+  for (let k = 0; k < 3; k++) {
+    const ang = (k / 3) * Math.PI * 2 + 0.35;
+    const baseOx = Math.cos(ang) * 0.26;
+    const baseOz = Math.sin(ang) * 0.26;
+    const ca = Math.cos(ang), sa = Math.sin(ang);
+    const tx = -sa, tz = ca;
+    const height = 2.6 + (k % 2) * 0.85 + k * 0.22;
+    const segs = 7;
+
+    let prevL = -1, prevM = -1, prevR = -1;
+    for (let s = 0; s <= segs; s++) {
+      const t = s / segs;
+      const y = -0.15 + t * height;
+      const swayX = Math.sin(t * 4.5 + k * 1.9) * 0.22 * t;
+      const swayZ = Math.cos(t * 3.8 + k * 2.3) * 0.22 * t;
+      const cx = baseOx + swayX;
+      const cz = baseOz + swayZ;
+      const w = (0.14 + 0.16 * Math.sin(t * Math.PI)) * (1.0 - t * 0.32);
+      const glow = t > 0.55 ? 0.25 + ((t - 0.55) / 0.45) * 0.72 : 0.06;
+      const anim = t * t * 1.15;
+
+      const iL = m.addVertex(cx - tx * w, y, cz - tz * w, -tx * 0.4 + ca * 0.6, 0.45, -tz * 0.4 + sa * 0.6, glow, anim);
+      const iM = m.addVertex(cx,          y, cz,          ca * 0.85,          0.52,  sa * 0.85,          glow * 0.7, anim);
+      const iR = m.addVertex(cx + tx * w, y, cz + tz * w,  tx * 0.4 + ca * 0.6, 0.45,  tz * 0.4 + sa * 0.6, glow, anim);
+      if (s > 0) {
+        m.addQuad(prevL, prevM, iM, iL);
+        m.addQuad(prevM, prevR, iR, iM);
+      }
+      prevL = iL; prevM = iM; prevR = iR;
+    }
+
+    // Glowing lantern bladder near the crown of each kelp stalk
+    const topT = 0.86;
+    const bx = baseOx + Math.sin(topT * 4.5 + k * 1.9) * 0.22 * topT;
+    const bz = baseOz + Math.cos(topT * 3.8 + k * 2.3) * 0.22 * topT;
+    const by = -0.15 + topT * height;
+    m.addLathe([
+      { y: by - 0.16, r: 0.03, ox: bx, oz: bz, glow: 0.45, anim: 0.80 },
+      { y: by,        r: 0.16, ox: bx, oz: bz, glow: 1.00, anim: 0.88 },
+      { y: by + 0.18, r: 0.03, ox: bx, oz: bz, glow: 0.85, anim: 0.94 },
+    ], 6);
+  }
+  return m.build();
+}
+
+function buildCoralFan() {
+  const m = new MeshBuilder();
+  // Layered sculpted bioluminescent reef coral chalices / sea-fans with dark rocky base and glowing rims
+  const discs = [
+    { ox:  0.00, oy: 0.00, oz:  0.00, h: 1.15, r: 0.95, tiltX:  0.08, tiltZ:  0.04 },
+    { ox:  0.52, oy: 0.00, oz:  0.28, h: 0.78, r: 0.68, tiltX:  0.22, tiltZ:  0.14 },
+    { ox: -0.46, oy: 0.00, oz:  0.34, h: 0.68, r: 0.60, tiltX: -0.20, tiltZ:  0.16 },
+    { ox: -0.18, oy: 0.00, oz: -0.48, h: 0.88, r: 0.72, tiltX: -0.10, tiltZ: -0.24 },
+  ];
+  for (const d of discs) {
+    m.addLathe([
+      { y: d.oy - 0.18,        r: d.r * 0.26, ox: d.ox,                 oz: d.oz,                 glow: 0.00, anim: 0.0 },
+      { y: d.oy + d.h * 0.35,  r: d.r * 0.20, ox: d.ox + d.tiltX * 0.3, oz: d.oz + d.tiltZ * 0.3, glow: 0.10, anim: 0.0 },
+      { y: d.oy + d.h * 0.72,  r: d.r * 0.68, ox: d.ox + d.tiltX * 0.7, oz: d.oz + d.tiltZ * 0.7, glow: 0.45, anim: 0.0 },
+      { y: d.oy + d.h * 0.96,  r: d.r * 1.00, ox: d.ox + d.tiltX,       oz: d.oz + d.tiltZ,       glow: 1.00, anim: 0.0 },
+      { y: d.oy + d.h * 0.84,  r: d.r * 0.62, ox: d.ox + d.tiltX,       oz: d.oz + d.tiltZ,       glow: 0.72, anim: 0.0 },
+      { y: d.oy + d.h * 0.62,  r: d.r * 0.10, ox: d.ox + d.tiltX * 0.8, oz: d.oz + d.tiltZ * 0.8, glow: 0.35, anim: 0.0 },
+    ], 9);
+  }
+  return m.build();
+}
+
+function buildAbyssalVent() {
+  const m = new MeshBuilder();
+  // Cluster of dark hydrothermal marine basalt chimneys with luminous turquoise mineral throats
+  const tubes = [
+    { ox:  0.00, oz:  0.00, h: 2.15, r: 0.44 },
+    { ox:  0.46, oz:  0.22, h: 1.48, r: 0.30 },
+    { ox: -0.38, oz: -0.26, h: 1.24, r: 0.26 },
+  ];
+  for (const t of tubes) {
+    m.addLathe([
+      { y: -0.25,       r: t.r * 1.35, ox: t.ox, oz: t.oz, glow: 0.00, anim: 0.0 },
+      { y: t.h * 0.40,  r: t.r * 0.92, ox: t.ox, oz: t.oz, glow: 0.04, anim: 0.0 },
+      { y: t.h * 0.82,  r: t.r * 0.68, ox: t.ox, oz: t.oz, glow: 0.30, anim: 0.0 },
+      { y: t.h,         r: t.r * 0.76, ox: t.ox, oz: t.oz, glow: 1.00, anim: 0.0 },
+      { y: t.h * 0.86,  r: t.r * 0.32, ox: t.ox, oz: t.oz, glow: 0.95, anim: 0.0 },
+    ], 7);
+  }
+  return m.build();
+}
 function registerAllProps(meshRegistry) {
   meshRegistry.register('glowFungus',     ANIM_MODE.WIND_SWAY,    buildGlowFungus);
   meshRegistry.register('alienFrond',     ANIM_MODE.WIND_SWAY,    buildAlienFrond);
   meshRegistry.register('crystalCluster', ANIM_MODE.STATIC,       buildCrystalCluster);
   meshRegistry.register('hangingTendril', ANIM_MODE.CEILING_SWAY, buildHangingTendril);
   meshRegistry.register('sporeVent',      ANIM_MODE.STATIC,       buildSporeVent);
+  meshRegistry.register('giantKelp',      ANIM_MODE.WIND_SWAY,    buildGiantKelp);
+  meshRegistry.register('coralFan',       ANIM_MODE.STATIC,       buildCoralFan);
+  meshRegistry.register('abyssalVent',    ANIM_MODE.STATIC,       buildAbyssalVent);
 }
 
 __exp.registerAllProps = registerAllProps;
 },
 /* src/entities/jelly-floater.js */
-10: (__req, __exp) => {
+11: (__req, __exp) => {
 // Entity Plugin: Bioluminescent Jelly-Floater
 // Translucent pulsing bell dome with hanging filaments; hovers peacefully in basins and caves.
-const { MeshBuilder, ANIM_MODE } = __req(8);
+const { MeshBuilder, ANIM_MODE } = __req(9);
 __exp.default = {
   id: 'jellyFloater',
   ambientAnimMode: ANIM_MODE.HOVER_PULSE,
@@ -2322,10 +2522,10 @@ __exp.default = {
 
 },
 /* src/entities/sky-ray.js */
-11: (__req, __exp) => {
+12: (__req, __exp) => {
 // Entity Plugin: Gliding Alien Sky-Ray
 // Sleek diamond-wing manta creature that banks and glides above canyons and arches.
-const { MeshBuilder, ANIM_MODE } = __req(8);
+const { MeshBuilder, ANIM_MODE } = __req(9);
 __exp.default = {
   id: 'skyRay',
   ambientAnimMode: ANIM_MODE.ORBIT_FLAP,
@@ -2432,10 +2632,10 @@ __exp.default = {
 
 },
 /* src/entities/crystal-moth.js */
-12: (__req, __exp) => {
+13: (__req, __exp) => {
 // Entity Plugin: Darting Crystal-Moth
 // Small glowing twin-wing alien insect/sprite that weaves rapidly around spires & crystal beds.
-const { MeshBuilder, ANIM_MODE } = __req(8);
+const { MeshBuilder, ANIM_MODE } = __req(9);
 __exp.default = {
   id: 'crystalMoth',
   ambientAnimMode: ANIM_MODE.ORBIT_FLAP,
@@ -2504,10 +2704,10 @@ __exp.default = {
 
 },
 /* src/entities/spore-mote.js */
-13: (__req, __exp) => {
+14: (__req, __exp) => {
 // Entity Plugin: Drifting Bioluminescent Spore / Dust Mote
 // Lightweight glowing octahedral particle floating through alien canyons and sunbeams.
-const { MeshBuilder, ANIM_MODE } = __req(8);
+const { MeshBuilder, ANIM_MODE } = __req(9);
 __exp.default = {
   id: 'sporeMote',
   ambientAnimMode: ANIM_MODE.SPORE_DRIFT,
@@ -2532,12 +2732,243 @@ __exp.default = {
 
 
 },
+/* src/entities/tide-glider.js */
+15: (__req, __exp) => {
+// Entity Plugin: Pelagic Tide-Glider
+// Long-winged coastal albatross-manta with twin trailing luminous ribbons that skims
+// gracefully just above the ocean waves and banks cleanly around basalt sea stacks.
+const { SEA_LEVEL } = __req(0);
+const { MeshBuilder, ANIM_MODE } = __req(9);
+__exp.default = {
+  id: 'tideGlider',
+  habitat: 'air',
+  ambientAnimMode: ANIM_MODE.ORBIT_FLAP,
+  statefulAnimMode: ANIM_MODE.STATEFUL_WING,
+
+  buildMesh() {
+    const m = new MeshBuilder();
+    // Forward is +Z; ultra-sleek narrow gull-manta wings + forked glowing twin tail streamers
+    const beak  = m.addVertex( 0.00,  0.04,  1.62,  0.0,  0.72,  0.69, 0.55, 0.00);
+    const head  = m.addVertex( 0.00,  0.20,  0.82,  0.0,  0.96,  0.26, 0.16, 0.02);
+    const bodyT = m.addVertex( 0.00,  0.26,  0.05,  0.0,  1.00,  0.00, 0.10, 0.04);
+    const bodyB = m.addVertex( 0.00, -0.14,  0.15,  0.0, -1.00,  0.00, 0.20, 0.04);
+    const rump  = m.addVertex( 0.00,  0.10, -0.92,  0.0,  0.96, -0.25, 0.22, 0.15);
+
+    // Forked twin luminous tail streamers
+    const tL1 = m.addVertex(-0.24,  0.06, -1.85, -0.15, 0.98, -0.10, 0.72, 0.42);
+    const tL2 = m.addVertex(-0.48,  0.02, -2.95, -0.20, 0.98, -0.05, 1.00, 0.78);
+    const tR1 = m.addVertex( 0.24,  0.06, -1.85,  0.15, 0.98, -0.10, 0.72, 0.42);
+    const tR2 = m.addVertex( 0.48,  0.02, -2.95,  0.20, 0.98, -0.05, 1.00, 0.78);
+
+    // Swept slender high-aspect pelagic wings (wide span for dramatic sea-skimming silhouettes)
+    const wL0 = m.addVertex(-0.62,  0.18,  0.46, -0.18, 0.97,  0.16, 0.18, 0.20);
+    const wL1 = m.addVertex(-1.62,  0.26,  0.14, -0.24, 0.97,  0.06, 0.42, 0.56);
+    const wL2 = m.addVertex(-2.85,  0.04, -0.52, -0.36, 0.92, -0.12, 1.00, 1.00);
+    const wLb = m.addVertex(-1.18,  0.10, -0.50, -0.22, 0.96, -0.18, 0.52, 0.45);
+
+    const wR0 = m.addVertex( 0.62,  0.18,  0.46,  0.18, 0.97,  0.16, 0.18, 0.20);
+    const wR1 = m.addVertex( 1.62,  0.26,  0.14,  0.24, 0.97,  0.06, 0.42, 0.56);
+    const wR2 = m.addVertex( 2.85,  0.04, -0.52,  0.36, 0.92, -0.12, 1.00, 1.00);
+    const wRb = m.addVertex( 1.18,  0.10, -0.50,  0.22, 0.96, -0.18, 0.52, 0.45);
+
+    // Dorsal hull & wings
+    m.addTri(beak, wL0, head);
+    m.addTri(beak, head, wR0);
+    m.addTri(head, wL0, bodyT);
+    m.addTri(head, bodyT, wR0);
+    m.addTri(wL0, wL1, bodyT);
+    m.addTri(wR0, bodyT, wR1);
+    m.addTri(wL1, wL2, wLb);
+    m.addTri(wL1, wLb, bodyT);
+    m.addTri(bodyT, wLb, rump);
+    m.addTri(wR1, wRb, wR2);
+    m.addTri(wR1, bodyT, wRb);
+    m.addTri(bodyT, rump, wRb);
+
+    // Twin ribbon tail
+    m.addTri(rump, wLb, tL1);
+    m.addTri(rump, tL1, tL2);
+    m.addTri(rump, tR1, wRb);
+    m.addTri(rump, tR2, tR1);
+
+    // Ventral underside
+    m.addTri(beak, bodyB, wL0);
+    m.addTri(beak, wR0, bodyB);
+    m.addTri(wL0, bodyB, wL1);
+    m.addTri(wR0, wR1, bodyB);
+    m.addTri(wL1, wLb, wL2);
+    m.addTri(wL1, bodyB, wLb);
+    m.addTri(bodyB, rump, wLb);
+    m.addTri(wR1, wR2, wRb);
+    m.addTri(wR1, wRb, bodyB);
+    m.addTri(bodyB, wRb, rump);
+
+    return m.build();
+  },
+
+  initStateful(ent, rng) {
+    ent.scale = 0.95 + rng() * 0.75;
+    ent.speed = 13.0 + rng() * 7.5;
+    ent.yaw = rng() * Math.PI * 2;
+    ent.turnRate = (rng() > 0.5 ? 1 : -1) * (0.14 + rng() * 0.24);
+    ent.preferredAlt = SEA_LEVEL + 5.5 + rng() * 14.0;
+    ent.wy = Math.max(ent.wy, ent.preferredAlt);
+    ent.vx = Math.sin(ent.yaw) * ent.speed;
+    ent.vz = Math.cos(ent.yaw) * ent.speed;
+    ent.vy = 0;
+  },
+
+  updateStateful(ent, dt, env) {
+    // Graceful wave-skimming swoops with sea-stack SDF clearance & wave floor
+    ent.yaw += ent.turnRate * dt;
+    const desiredVx = Math.sin(ent.yaw) * ent.speed;
+    const desiredVz = Math.cos(ent.yaw) * ent.speed;
+
+    const waveTargetY = ent.preferredAlt + Math.sin(env.time * 0.65 + ent.phase) * 3.8;
+    let desiredVy = (waveTargetY - ent.wy) * 0.55;
+
+    const d = env.evalDensity(ent.wx, ent.wy, ent.wz);
+    if (d < 13.0) {
+      const n = env.evalNormal(ent.wx, ent.wy, ent.wz);
+      ent.vx += n[0] * 30.0 * dt;
+      ent.vy += Math.max(4.5, n[1] * 30.0) * dt;
+      ent.vz += n[2] * 30.0 * dt;
+      ent.yaw = Math.atan2(ent.vx, ent.vz);
+    }
+    if (ent.wy < SEA_LEVEL + 3.2) {
+      desiredVy = Math.max(desiredVy, (SEA_LEVEL + 4.5 - ent.wy) * 3.0);
+    }
+
+    const blend = Math.min(1.0, dt * 2.5);
+    ent.vx += (desiredVx - ent.vx) * blend;
+    ent.vy += (desiredVy - ent.vy) * blend;
+    ent.vz += (desiredVz - ent.vz) * blend;
+
+    ent.wx += ent.vx * dt;
+    ent.wy = Math.max(SEA_LEVEL + 2.4, ent.wy + ent.vy * dt);
+    ent.wz += ent.vz * dt;
+    ent.yaw = Math.atan2(ent.vx, ent.vz);
+    ent.pitch = Math.max(-0.40, Math.min(0.40, -ent.vy / Math.max(4.0, ent.speed)));
+  },
+};
+
+
+},
+/* src/entities/reef-swimmer.js */
+16: (__req, __exp) => {
+// Entity Plugin: Luminous Reef Swimmer
+// Bioluminescent pelagic ribbon-ray/fish that swims beneath the translucent ocean surface,
+// clearly visible gliding through shallow coral shelves and around sea-stack bases from above.
+const { SEA_LEVEL } = __req(0);
+const { MeshBuilder, ANIM_MODE } = __req(9);
+__exp.default = {
+  id: 'reefSwimmer',
+  habitat: 'water',
+  ambientAnimMode: ANIM_MODE.SWIM_ORBIT,
+  statefulAnimMode: ANIM_MODE.STATEFUL_SWIM,
+
+  buildMesh() {
+    const m = new MeshBuilder();
+    // Forward is +Z; broad luminous dorsal body + lateral pectoral fins + undulating ribbon tail
+    const nose  = m.addVertex( 0.00,  0.02,  1.25,  0.0,  0.80,  0.60, 0.85, 0.00);
+    const dorsal= m.addVertex( 0.00,  0.26,  0.30,  0.0,  1.00,  0.00, 0.72, 0.10);
+    const belly = m.addVertex( 0.00, -0.18,  0.32,  0.0, -1.00,  0.00, 0.35, 0.10);
+    const mid   = m.addVertex( 0.00,  0.14, -0.58,  0.0,  0.98, -0.18, 0.78, 0.35);
+    const tail1 = m.addVertex( 0.00,  0.08, -1.45,  0.0,  0.99, -0.12, 0.92, 0.72);
+    const tail2 = m.addVertex( 0.00,  0.02, -2.35,  0.0,  1.00,  0.00, 1.00, 1.00);
+
+    // Swept pectoral fins (broad horizontal silhouette reads crisply looking down through water!)
+    const fL0 = m.addVertex(-0.42,  0.06,  0.55, -0.25, 0.96,  0.14, 0.68, 0.15);
+    const fL1 = m.addVertex(-1.12,  0.02, -0.08, -0.35, 0.94, -0.05, 1.00, 0.45);
+    const fL2 = m.addVertex(-0.56,  0.04, -0.62, -0.25, 0.96, -0.18, 0.85, 0.48);
+
+    const fR0 = m.addVertex( 0.42,  0.06,  0.55,  0.25, 0.96,  0.14, 0.68, 0.15);
+    const fR1 = m.addVertex( 1.12,  0.02, -0.08,  0.35, 0.94, -0.05, 1.00, 0.45);
+    const fR2 = m.addVertex( 0.56,  0.04, -0.62,  0.25, 0.96, -0.18, 0.85, 0.48);
+
+    // Broad glowing caudal fin fan
+    const cL = m.addVertex(-0.48,  0.04, -2.18, -0.25, 0.96, -0.10, 1.00, 0.95);
+    const cR = m.addVertex( 0.48,  0.04, -2.18,  0.25, 0.96, -0.10, 1.00, 0.95);
+
+    // Dorsal hull & fins
+    m.addTri(nose, fL0, dorsal);
+    m.addTri(nose, dorsal, fR0);
+    m.addTri(fL0, fL1, dorsal);
+    m.addTri(fR0, dorsal, fR1);
+    m.addTri(dorsal, fL1, fL2);
+    m.addTri(dorsal, fL2, mid);
+    m.addTri(dorsal, fR2, fR1);
+    m.addTri(dorsal, mid, fR2);
+    m.addTri(mid, fL2, tail1);
+    m.addTri(mid, tail1, fR2);
+    m.addTri(tail1, cL, tail2);
+    m.addTri(tail1, tail2, cR);
+
+    // Ventral underside
+    m.addTri(nose, belly, fL0);
+    m.addTri(nose, fR0, belly);
+    m.addTri(fL0, belly, fL1);
+    m.addTri(fR0, fR1, belly);
+    m.addTri(belly, fL2, fL1);
+    m.addTri(belly, mid, fL2);
+    m.addTri(belly, fR1, fR2);
+    m.addTri(belly, fR2, mid);
+
+    return m.build();
+  },
+
+  initStateful(ent, rng) {
+    ent.scale = 1.15 + rng() * 1.05; // Large luminous reef swimmers visible through clear water
+    ent.speed = 6.5 + rng() * 5.0;
+    ent.yaw = rng() * Math.PI * 2;
+    ent.turnRate = (rng() > 0.5 ? 1 : -1) * (0.22 + rng() * 0.34);
+    ent.swimDepth = 1.6 + rng() * 4.5; // Stay in upper translucent layer so visible from above
+    ent.wy = SEA_LEVEL - ent.swimDepth;
+    ent.vx = Math.sin(ent.yaw) * ent.speed;
+    ent.vz = Math.cos(ent.yaw) * ent.speed;
+    ent.vy = 0;
+  },
+
+  updateStateful(ent, dt, env) {
+    ent.yaw += ent.turnRate * dt;
+    const desiredVx = Math.sin(ent.yaw) * ent.speed;
+    const desiredVz = Math.cos(ent.yaw) * ent.speed;
+
+    const targetY = SEA_LEVEL - ent.swimDepth + Math.sin(env.time * 0.85 + ent.phase) * 0.9;
+    let desiredVy = (targetY - ent.wy) * 1.1;
+
+    // Steer away from seabed, islands, and sea-stack walls using SDF
+    const d = env.evalDensity(ent.wx, ent.wy, ent.wz);
+    if (d < 5.0) {
+      const n = env.evalNormal(ent.wx, ent.wy, ent.wz);
+      ent.vx += n[0] * 18.0 * dt;
+      ent.vz += n[2] * 18.0 * dt;
+      desiredVy += Math.max(0.0, n[1] * 6.0);
+      ent.yaw = Math.atan2(ent.vx, ent.vz);
+    }
+
+    const blend = Math.min(1.0, dt * 2.8);
+    ent.vx += (desiredVx - ent.vx) * blend;
+    ent.vy += (desiredVy - ent.vy) * blend;
+    ent.vz += (desiredVz - ent.vz) * blend;
+
+    ent.wx += ent.vx * dt;
+    ent.wy = Math.min(SEA_LEVEL - 1.15, ent.wy + ent.vy * dt);
+    ent.wz += ent.vz * dt;
+    ent.yaw = Math.atan2(ent.vx, ent.vz);
+    ent.pitch = Math.max(-0.22, Math.min(0.22, -ent.vy / Math.max(3.5, ent.speed)));
+  },
+};
+
+
+},
 /* src/world/density.js */
-14: (__req, __exp) => {
+17: (__req, __exp) => {
 // Exact CPU mirror of WGSL grounded 3D terrain SDF density + macro heightfield.
 // Drives zero-memory 6-DOF sliding collision, safe spawning, structure placement,
 // cave acoustics, and stateful SDF-aware creatures.
-const { REGISTERED_BIOMES, evalBiomeBlend } = __req(7);
+const { SEA_LEVEL } = __req(0);
+const { REGISTERED_BIOMES, evalBiomeBlend } = __req(8);
 const { fbm2D, ridged2D, fbm3D, noise3D } = __req(1);
 
 function smoothstep(edge0, edge1, x) {
@@ -2552,18 +2983,19 @@ function blendTerrainParams(blend) {
   const t0 = REGISTERED_BIOMES[blend.b0].terrain;
   const t1 = REGISTERED_BIOMES[blend.b1].terrain;
   const t2 = REGISTERED_BIOMES[blend.b2].terrain;
-  const w0 = blend.w0, w1 = blend.w1, w2 = blend.w2;
+  const t3 = REGISTERED_BIOMES[blend.b3].terrain;
+  const w0 = blend.w0, w1 = blend.w1, w2 = blend.w2, w3 = blend.w3;
   return {
-    baseHeight:       t0.baseHeight * w0 + t1.baseHeight * w1 + t2.baseHeight * w2,
-    hillAmp:          t0.hillAmp * w0 + t1.hillAmp * w1 + t2.hillAmp * w2,
-    hillFreq:         t0.hillFreq * w0 + t1.hillFreq * w1 + t2.hillFreq * w2,
-    ridgeWeight:      t0.ridgeWeight * w0 + t1.ridgeWeight * w1 + t2.ridgeWeight * w2,
-    terraceStrength:  t0.terraceStrength * w0 + t1.terraceStrength * w1 + t2.terraceStrength * w2,
-    spireStrength:    t0.spireStrength * w0 + t1.spireStrength * w1 + t2.spireStrength * w2,
-    overhangStrength: t0.overhangStrength * w0 + t1.overhangStrength * w1 + t2.overhangStrength * w2,
-    archStrength:     t0.archStrength * w0 + t1.archStrength * w1 + t2.archStrength * w2,
-    caveDensity:      t0.caveDensity * w0 + t1.caveDensity * w1 + t2.caveDensity * w2,
-    warpAmp:          t0.warpAmp * w0 + t1.warpAmp * w1 + t2.warpAmp * w2,
+    baseHeight:       t0.baseHeight * w0 + t1.baseHeight * w1 + t2.baseHeight * w2 + t3.baseHeight * w3,
+    hillAmp:          t0.hillAmp * w0 + t1.hillAmp * w1 + t2.hillAmp * w2 + t3.hillAmp * w3,
+    hillFreq:         t0.hillFreq * w0 + t1.hillFreq * w1 + t2.hillFreq * w2 + t3.hillFreq * w3,
+    ridgeWeight:      t0.ridgeWeight * w0 + t1.ridgeWeight * w1 + t2.ridgeWeight * w2 + t3.ridgeWeight * w3,
+    terraceStrength:  t0.terraceStrength * w0 + t1.terraceStrength * w1 + t2.terraceStrength * w2 + t3.terraceStrength * w3,
+    spireStrength:    t0.spireStrength * w0 + t1.spireStrength * w1 + t2.spireStrength * w2 + t3.spireStrength * w3,
+    overhangStrength: t0.overhangStrength * w0 + t1.overhangStrength * w1 + t2.overhangStrength * w2 + t3.overhangStrength * w3,
+    archStrength:     t0.archStrength * w0 + t1.archStrength * w1 + t2.archStrength * w2 + t3.archStrength * w3,
+    caveDensity:      t0.caveDensity * w0 + t1.caveDensity * w1 + t2.caveDensity * w2 + t3.caveDensity * w3,
+    warpAmp:          t0.warpAmp * w0 + t1.warpAmp * w1 + t2.warpAmp * w2 + t3.warpAmp * w3,
   };
 }
 function evalMacroHeightWithParams(x, z, tp, seed) {
@@ -2696,7 +3128,7 @@ function evalCaveEnclosure(x, y, z, seed) {
 // Find a guaranteed open-air spawn point above (x, z) with a great view
 function findSafeSpawnY(x, z, seed) {
   const { height } = evalMacroHeight(x, z, seed);
-  let y = Math.max(22.0, height + 24.0);
+  let y = Math.max(22.0, Math.max(SEA_LEVEL, height) + 24.0);
   for (let iter = 0; iter < 40; iter++) {
     if (evalDensity(x, y, z, seed) > 10.0 && evalDensity(x, y - 5.0, z, seed) > 4.0) {
       return y;
@@ -2709,22 +3141,27 @@ function findSafeSpawnY(x, z, seed) {
 __exp.blendTerrainParams = blendTerrainParams; __exp.evalMacroHeightWithParams = evalMacroHeightWithParams; __exp.evalMacroHeight = evalMacroHeight; __exp.evalDensity = evalDensity; __exp.evalDensityNormal = evalDensityNormal; __exp.evalCaveEnclosure = evalCaveEnclosure; __exp.findSafeSpawnY = findSafeSpawnY;
 },
 /* src/entities/index.js */
-15: (__req, __exp) => {
+18: (__req, __exp) => {
 // Entity Registry & Hybrid Stateful Creature Simulator.
 // To add a new animal/entity: create src/entities/<name>.js and add it to REGISTERED_ENTITIES.
 // Layer 1 (GPU-ambient) scatters thousands of instances in chunk-scatter.wgsl.js.
 // Layer 2 (CPU-stateful below) simulates a fixed pool of SDF-aware creatures around the player.
-const jellyFloater = __req(10).default;
-const skyRay = __req(11).default;
-const crystalMoth = __req(12).default;
-const sporeMote = __req(13).default;
-const { REGISTERED_BIOMES, evalBiomeBlend } = __req(7);
-const { evalDensity, evalDensityNormal, evalMacroHeight } = __req(14);
+const { SEA_LEVEL } = __req(0);
+const jellyFloater = __req(11).default;
+const skyRay = __req(12).default;
+const crystalMoth = __req(13).default;
+const sporeMote = __req(14).default;
+const tideGlider = __req(15).default;
+const reefSwimmer = __req(16).default;
+const { REGISTERED_BIOMES, evalBiomeBlend } = __req(8);
+const { evalDensity, evalDensityNormal, evalMacroHeight } = __req(17);
 const REGISTERED_ENTITIES = [
   jellyFloater,
   skyRay,
   crystalMoth,
   sporeMote,
+  tideGlider,
+  reefSwimmer,
 ];
 
 const ENTITY_MAP = new Map(REGISTERED_ENTITIES.map((e) => [e.id, e]));
@@ -2801,9 +3238,17 @@ class StatefulEntityPool {
     if (!plugin || !handle || !plugin.updateStateful) return null;
 
     const { height } = evalMacroHeight(wx, wz, seed);
-    let wy = height + 10.0 + Math.random() * 24.0;
-    if (evalDensity(wx, wy, wz, seed) < 4.0) {
-      wy = height + 22.0;
+    let wy;
+    if (plugin.habitat === 'water') {
+      if (height > SEA_LEVEL - 2.6) return null;
+      const maxDepth = Math.min(6.5, (SEA_LEVEL - height) * 0.65);
+      wy = SEA_LEVEL - (1.4 + Math.random() * Math.max(0.6, maxDepth - 1.4));
+    } else {
+      const floorY = Math.max(height, SEA_LEVEL);
+      wy = floorY + 10.0 + Math.random() * 24.0;
+      if (evalDensity(wx, wy, wz, seed) < 4.0) {
+        wy = floorY + 22.0;
+      }
     }
 
     const mixT = Math.random();
@@ -2895,15 +3340,15 @@ class StatefulEntityPool {
 __exp.REGISTERED_ENTITIES = REGISTERED_ENTITIES; __exp.registerAllEntities = registerAllEntities; __exp.StatefulEntityPool = StatefulEntityPool;
 },
 /* src/structures/index.js */
-16: (__req, __exp) => {
+19: (__req, __exp) => {
 // Isolated Procedural Structure & Landmark Registry + Sparse Deterministic POI Grid.
 // Biomes reference structure IDs in their `structures` array. Structures spawn cleanly
 // grounded on the terrain SDF and render through the shared instances GPU pipeline.
-const { MeshBuilder, ANIM_MODE } = __req(8);
-const { STRUCTURE_CELL_SIZE } = __req(0);
+const { MeshBuilder, ANIM_MODE } = __req(9);
+const { STRUCTURE_CELL_SIZE, SEA_LEVEL } = __req(0);
 const { hash2i, hashToFloat01 } = __req(1);
-const { REGISTERED_BIOMES, evalBiomeBlend } = __req(7);
-const { evalMacroHeight, evalDensity } = __req(14);
+const { REGISTERED_BIOMES, evalBiomeBlend } = __req(8);
+const { evalMacroHeight, evalDensity } = __req(17);
 
 function buildAlienObelisk() {
   const m = new MeshBuilder();
@@ -2960,10 +3405,107 @@ function buildCrystalMonolith() {
   m.addPrism(-1.5, -1.5, -0.7, 1.0, 9.4, 1.0, 6, -1.5, -0.9, 1.0, 0.30, 0.0);
   return m.build();
 }
+
+function buildSeaBeacon() {
+  const m = new MeshBuilder();
+  // Ancient oceanic lighthouse pylon extending deep to the seafloor with luminous beacon lantern & ring halo
+  m.addLathe([
+    { y: -22.0, r: 3.1, glow: 0.00, anim: 0.0 },
+    { y:  -2.0, r: 2.3, glow: 0.02, anim: 0.0 },
+    { y:   1.5, r: 1.9, glow: 0.08, anim: 0.0 },
+    { y:   9.0, r: 1.2, glow: 0.14, anim: 0.0 },
+    { y:  13.2, r: 1.45,glow: 0.45, anim: 0.0 },
+    { y:  14.2, r: 0.82,glow: 0.96, anim: 0.0 },
+    { y:  17.4, r: 1.12,glow: 1.00, anim: 0.0 },
+    { y:  19.2, r: 0.38,glow: 0.95, anim: 0.0 },
+    { y:  21.5, r: 0.04,glow: 1.00, anim: 0.0 },
+  ], 8);
+
+  // Horizontal glowing halo ring circling the upper beacon lantern
+  const ringR = 2.6;
+  const tubeR = 0.22;
+  const maj = 16;
+  const min = 6;
+  for (let i = 0; i < maj; i++) {
+    const a0 = (i / maj) * Math.PI * 2;
+    const a1 = ((i + 1) / maj) * Math.PI * 2;
+    const c0 = Math.cos(a0), s0 = Math.sin(a0);
+    const c1 = Math.cos(a1), s1 = Math.sin(a1);
+    const base0 = m.verts.length / 8;
+    for (let j = 0; j < min; j++) {
+      const b = (j / min) * Math.PI * 2;
+      const cb = Math.cos(b), sb = Math.sin(b);
+      const r0 = ringR + cb * tubeR;
+      m.addVertex(c0 * r0, 15.8 + sb * tubeR, s0 * r0, c0 * cb, sb, s0 * cb, 0.95, 0.0);
+    }
+    const base1 = m.verts.length / 8;
+    for (let j = 0; j < min; j++) {
+      const b = (j / min) * Math.PI * 2;
+      const cb = Math.cos(b), sb = Math.sin(b);
+      const r1 = ringR + cb * tubeR;
+      m.addVertex(c1 * r1, 15.8 + sb * tubeR, s1 * r1, c1 * cb, sb, s1 * cb, 0.95, 0.0);
+    }
+    for (let j = 0; j < min; j++) {
+      const jn = (j + 1) % min;
+      m.addQuad(base0 + j, base0 + jn, base1 + jn, base1 + j);
+    }
+  }
+  return m.build();
+}
+
+function buildTidalArchway() {
+  const m = new MeshBuilder();
+  // Monumental ancient twin-pillar sea archway emerging from the waves (fly-through span ~14 m)
+  m.addLathe([
+    { y: -20.0, r: 2.2, ox: -7.5, oz: 0, glow: 0.00, anim: 0.0 },
+    { y:   0.5, r: 1.7, ox: -7.5, oz: 0, glow: 0.12, anim: 0.0 },
+    { y:   8.0, r: 1.3, ox: -7.2, oz: 0, glow: 0.35, anim: 0.0 },
+  ], 6);
+  m.addLathe([
+    { y: -20.0, r: 2.2, ox:  7.5, oz: 0, glow: 0.00, anim: 0.0 },
+    { y:   0.5, r: 1.7, ox:  7.5, oz: 0, glow: 0.12, anim: 0.0 },
+    { y:   8.0, r: 1.3, ox:  7.2, oz: 0, glow: 0.35, anim: 0.0 },
+  ], 6);
+
+  // Sweeping luminous stone arch span above the waves
+  const spanR = 7.2;
+  const tubeR = 1.05;
+  const segs = 14;
+  const minor = 6;
+  for (let i = 0; i < segs; i++) {
+    const a0 = (i / segs) * Math.PI;
+    const a1 = ((i + 1) / segs) * Math.PI;
+    const c0 = Math.cos(a0), s0 = Math.sin(a0);
+    const c1 = Math.cos(a1), s1 = Math.sin(a1);
+    const glow = (i % 2 === 0) ? 0.92 : 0.25;
+
+    const base0 = m.verts.length / 8;
+    for (let j = 0; j < minor; j++) {
+      const b = (j / minor) * Math.PI * 2;
+      const cb = Math.cos(b), sb = Math.sin(b);
+      const r0 = spanR + cb * tubeR;
+      m.addVertex(c0 * r0, 7.6 + s0 * r0 * 0.95, sb * tubeR, c0 * cb, s0 * cb, sb, glow, 0.0);
+    }
+    const base1 = m.verts.length / 8;
+    for (let j = 0; j < minor; j++) {
+      const b = (j / minor) * Math.PI * 2;
+      const cb = Math.cos(b), sb = Math.sin(b);
+      const r1 = spanR + cb * tubeR;
+      m.addVertex(c1 * r1, 7.6 + s1 * r1 * 0.95, sb * tubeR, c1 * cb, s1 * cb, sb, glow, 0.0);
+    }
+    for (let j = 0; j < minor; j++) {
+      const jn = (j + 1) % minor;
+      m.addQuad(base0 + j, base0 + jn, base1 + jn, base1 + j);
+    }
+  }
+  return m.build();
+}
 function registerAllStructures(meshRegistry) {
   meshRegistry.register('alienObelisk',    ANIM_MODE.STATIC, buildAlienObelisk);
   meshRegistry.register('stoneRing',       ANIM_MODE.STATIC, buildStoneRing);
   meshRegistry.register('crystalMonolith', ANIM_MODE.STATIC, buildCrystalMonolith);
+  meshRegistry.register('seaBeacon',       ANIM_MODE.STATIC, buildSeaBeacon);
+  meshRegistry.register('tidalArchway',    ANIM_MODE.STATIC, buildTidalArchway);
 }
 
 // Evaluate nearby sparse deterministic landmarks around the player (zero permanent memory)
@@ -2998,10 +3540,11 @@ function gatherNearbyStructures(playerWorldX, playerWorldZ, radiusMeters, seed, 
       const handle = meshRegistry.get(spec.id);
       if (!handle) continue;
 
-      // Ground cleanly on macro surface (and confirm solid rock directly beneath)
+      // Ground cleanly on macro surface (ocean landmarks anchor with deep submerged pedestals at SEA_LEVEL)
       const { height } = evalMacroHeight(wx, wz, seed);
-      let wy = height - 0.8;
-      if (evalDensity(wx, wy + 2.5, wz, seed) < -2.0) {
+      const isMarineLandmark = spec.id === 'seaBeacon' || spec.id === 'tidalArchway';
+      let wy = isMarineLandmark ? Math.max(height - 0.8, SEA_LEVEL) : (height - 0.8);
+      if (!isMarineLandmark && evalDensity(wx, wy + 2.5, wz, seed) < -2.0) {
         wy += 3.0;
       }
 
@@ -3030,11 +3573,11 @@ function gatherNearbyStructures(playerWorldX, playerWorldZ, radiusMeters, seed, 
 __exp.registerAllStructures = registerAllStructures; __exp.gatherNearbyStructures = gatherNearbyStructures;
 },
 /* src/shaders/common.wgsl.js */
-17: (__req, __exp) => {
+20: (__req, __exp) => {
 // Shared WGSL structs, integer lattice hashes, 2D/3D noise, Rendezvous Power-Voronoi,
 // grounded 3D SDF density, and atmospheric fog helpers.
 // Exact mathematical mirror of src/seed.js, src/biomes/index.js, and src/world/density.js.
-const { MAX_SUNS, MAX_MOONS } = __req(0);
+const { MAX_SUNS, MAX_MOONS, SEA_LEVEL } = __req(0);
 
 const WGSL_SUN_SLOTS = Math.max(1, MAX_SUNS);
 const WGSL_MOON_SLOTS = Math.max(1, MAX_MOONS);
@@ -3044,6 +3587,7 @@ const DENSITY_GRID: u32 = 36u;
 const CELL_GRID: u32 = 33u;
 const VOXEL_SIZE: f32 = 1.5;
 const CHUNK_WORLD_SIZE: f32 = 48.0;
+const SEA_LEVEL: f32 = ${SEA_LEVEL.toFixed(1)};
 const BIOME_CELL_SIZE: f32 = 520.0;
 const MAX_VERTS_PER_SLOT: u32 = 9216u;
 const MAX_INDICES_PER_SLOT: u32 = 49152u;
@@ -3254,9 +3798,11 @@ struct BiomeBlend {
   b0: u32,
   b1: u32,
   b2: u32,
+  b3: u32,
   w0: f32,
   w1: f32,
   w2: f32,
+  w3: f32,
 };
 
 struct BlendedTerrain {
@@ -3366,15 +3912,13 @@ fn evalBiomeBlend(wx: f32, wz: f32, seed: u32, biomeCount: u32) -> BiomeBlend {
   let gx = i32(floor(px / BIOME_CELL_SIZE));
   let gz = i32(floor(pz / BIOME_CELL_SIZE));
 
-  var s0: f32 = 1e30;
-  var s1: f32 = 1e30;
-  var s2: f32 = 1e30;
-  var b0: u32 = 0u;
-  var b1: u32 = 0u;
-  var b2: u32 = 0u;
+  var scores: array<f32, 16>;
+  var bids: array<u32, 16>;
+  var sMin: f32 = 1e30;
+  var k: u32 = 0u;
 
-  for (var dz: i32 = -1; dz <= 1; dz = dz + 1) {
-    for (var dx: i32 = -1; dx <= 1; dx = dx + 1) {
+  for (var dz: i32 = -1; dz <= 2; dz = dz + 1) {
+    for (var dx: i32 = -1; dx <= 2; dx = dx + 1) {
       let cx = gx + dx;
       let cz = gz + dz;
       let hA = hash2i(cx, cz, seed ^ 0x13579BDFu);
@@ -3383,58 +3927,81 @@ fn evalBiomeBlend(wx: f32, wz: f32, seed: u32, biomeCount: u32) -> BiomeBlend {
 
       let sx = (f32(cx) + 0.15 + 0.70 * hashToFloat01(hA)) * BIOME_CELL_SIZE;
       let sz = (f32(cz) + 0.15 + 0.70 * hashToFloat01(hB)) * BIOME_CELL_SIZE;
-      let rr = pow(hashToFloat01(hR), 1.35) * 0.65 * BIOME_CELL_SIZE;
+      let rr = pow(hashToFloat01(hR), 1.35) * 0.58 * BIOME_CELL_SIZE;
 
       let ddx = px - sx;
       let ddz = pz - sz;
-      let score = ddx * ddx + ddz * ddz - rr * rr;
-      let bIdx = pickCellBiome(cx, cz, seed, biomeCount);
+      let sc = ddx * ddx + ddz * ddz - rr * rr;
+      scores[k] = sc;
+      bids[k] = pickCellBiome(cx, cz, seed, biomeCount);
+      if (sc < sMin) { sMin = sc; }
+      k = k + 1u;
+    }
+  }
 
-      if (score < s0) {
-        s2 = s1; b2 = b1;
-        s1 = s0; b1 = b0;
-        s0 = score; b0 = bIdx;
-      } else if (score < s1) {
-        s2 = s1; b2 = b1;
-        s1 = score; b1 = bIdx;
-      } else if (score < s2) {
-        s2 = score; b2 = bIdx;
+  // Compact C1 smoothstep kernel (~115 m wide transition strip; strictly 0 before cells leave 4x4 window)
+  let blendWidth: f32 = 240.0 * BIOME_CELL_SIZE;
+  var ids = array<u32, 4>(0u, 0u, 0u, 0u);
+  var ws = array<f32, 4>(0.0, 0.0, 0.0, 0.0);
+  var used: u32 = 0u;
+
+  for (var i: u32 = 0u; i < 16u; i = i + 1u) {
+    let t = max(0.0, 1.0 - (scores[i] - sMin) / blendWidth);
+    if (t <= 0.0) { continue; }
+    let wi = t * t * (3.0 - 2.0 * t);
+    let bi = bids[i];
+
+    var found: i32 = -1;
+    for (var j: u32 = 0u; j < used; j = j + 1u) {
+      if (ids[j] == bi) {
+        found = i32(j);
+        break;
+      }
+    }
+    if (found >= 0) {
+      ws[u32(found)] = ws[u32(found)] + wi;
+    } else if (used < 4u) {
+      ids[used] = bi;
+      ws[used] = wi;
+      used = used + 1u;
+    } else {
+      var minIdx: u32 = 0u;
+      for (var j: u32 = 1u; j < 4u; j = j + 1u) {
+        if (ws[j] < ws[minIdx]) { minIdx = j; }
+      }
+      if (wi > ws[minIdx]) {
+        ids[minIdx] = bi;
+        ws[minIdx] = wi;
       }
     }
   }
 
-  let blendScale: f32 = 75.0 * BIOME_CELL_SIZE;
-  var w0: f32 = 1.0;
-  var w1: f32 = exp(-max(0.0, s1 - s0) / blendScale);
-  var w2: f32 = exp(-max(0.0, s2 - s0) / blendScale);
-  let invSum = 1.0 / (w0 + w1 + w2);
-  w0 = w0 * invSum;
-  w1 = w1 * invSum;
-  w2 = w2 * invSum;
-
-  if (b1 == b0) { w0 = w0 + w1; w1 = 0.0; }
-  if (b2 == b0) { w0 = w0 + w2; w2 = 0.0; }
-  else if (b2 == b1) { w1 = w1 + w2; w2 = 0.0; }
-
-  if (w1 > w0) {
-    let tb = b0; b0 = b1; b1 = tb;
-    let tw = w0; w0 = w1; w1 = tw;
-  }
-  if (w2 > w0) {
-    let tb = b0; b0 = b2; b2 = tb;
-    let tw = w0; w0 = w2; w2 = tw;
+  // Sort top-4 unique biomes descending by weight
+  for (var i: u32 = 0u; i < 3u; i = i + 1u) {
+    for (var j: u32 = i + 1u; j < 4u; j = j + 1u) {
+      if (ws[j] > ws[i]) {
+        let tb = ids[i]; ids[i] = ids[j]; ids[j] = tb;
+        let tw = ws[i]; ws[i] = ws[j]; ws[j] = tw;
+      }
+    }
   }
 
-  return BiomeBlend(b0, b1, b2, w0, w1, w2);
+  let sum = ws[0] + ws[1] + ws[2] + ws[3];
+  let invSum = select(1.0, 1.0 / sum, sum > 0.0);
+  return BiomeBlend(
+    ids[0], ids[1], ids[2], ids[3],
+    ws[0] * invSum, ws[1] * invSum, ws[2] * invSum, ws[3] * invSum
+  );
 }
 
 fn blendTerrain(bl: BiomeBlend) -> BlendedTerrain {
   let B0 = biomes[bl.b0];
   let B1 = biomes[bl.b1];
   let B2 = biomes[bl.b2];
-  let m1 = B0.meta1 * bl.w0 + B1.meta1 * bl.w1 + B2.meta1 * bl.w2;
-  let sc0 = B0.sculpt0 * bl.w0 + B1.sculpt0 * bl.w1 + B2.sculpt0 * bl.w2;
-  let sc1 = B0.sculpt1 * bl.w0 + B1.sculpt1 * bl.w1 + B2.sculpt1 * bl.w2;
+  let B3 = biomes[bl.b3];
+  let m1 = B0.meta1 * bl.w0 + B1.meta1 * bl.w1 + B2.meta1 * bl.w2 + B3.meta1 * bl.w3;
+  let sc0 = B0.sculpt0 * bl.w0 + B1.sculpt0 * bl.w1 + B2.sculpt0 * bl.w2 + B3.sculpt0 * bl.w3;
+  let sc1 = B0.sculpt1 * bl.w0 + B1.sculpt1 * bl.w1 + B2.sculpt1 * bl.w2 + B3.sculpt1 * bl.w3;
   return BlendedTerrain(
     m1.y, m1.z, m1.w,
     sc0.x, sc0.y, sc0.z, sc0.w,
@@ -3552,9 +4119,9 @@ fn evalDensityFull(x: f32, y: f32, z: f32, seed: u32, biomeCount: u32) -> Densit
 __exp.COMMON_WGSL = COMMON_WGSL; __exp.BIOME_EVAL_WGSL = BIOME_EVAL_WGSL;
 },
 /* src/shaders/chunk-density.wgsl.js */
-18: (__req, __exp) => {
+21: (__req, __exp) => {
 // Compute Pass 1: Evaluate 36x36x36 volumetric density + biome field into scratch buffer.
-const { COMMON_WGSL, BIOME_EVAL_WGSL } = __req(17);
+const { COMMON_WGSL, BIOME_EVAL_WGSL } = __req(20);
 const CHUNK_DENSITY_WGSL = /* wgsl */ `
 ${COMMON_WGSL}
 
@@ -3600,10 +4167,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 __exp.CHUNK_DENSITY_WGSL = CHUNK_DENSITY_WGSL;
 },
 /* src/shaders/chunk-surfacenets.wgsl.js */
-19: (__req, __exp) => {
+22: (__req, __exp) => {
 // Compute Passes 2 & 3: Surface Nets Vertex Placement + Seam-Free Quad/Triangle Emission.
 // Uses <= 6 storage buffers (strictly within WebGPU's guaranteed 8-per-stage default limit).
-const { COMMON_WGSL } = __req(17);
+const { COMMON_WGSL } = __req(20);
 const CHUNK_SURFACENETS_WGSL = /* wgsl */ `
 ${COMMON_WGSL}
 
@@ -3840,10 +4407,10 @@ fn buildQuads(@builtin(global_invocation_id) gid: vec3<u32>) {
 __exp.CHUNK_SURFACENETS_WGSL = CHUNK_SURFACENETS_WGSL;
 },
 /* src/shaders/chunk-scatter.wgsl.js */
-20: (__req, __exp) => {
+23: (__req, __exp) => {
 // Compute Pass 4: GPU Variable-Rule Prop & Ambient Life Scattering.
 // Uses only 5 storage buffers (strictly within WebGPU's guaranteed 8-per-stage default limit).
-const { COMMON_WGSL } = __req(17);
+const { COMMON_WGSL, BIOME_EVAL_WGSL } = __req(20);
 const CHUNK_SCATTER_WGSL = /* wgsl */ `
 ${COMMON_WGSL}
 
@@ -3867,6 +4434,8 @@ struct SlotCounters {
 @group(0) @binding(4) var<storage, read_write> slotCounters: array<SlotCounters>;
 @group(0) @binding(5) var<storage, read_write> slotInstances: array<InstanceGpuData>;
 
+${BIOME_EVAL_WGSL}
+
 @compute @workgroup_size(64)
 fn scatterProps(@builtin(global_invocation_id) gid: vec3<u32>) {
   let slot = u32(buildParams.chunkCoord.w);
@@ -3883,30 +4452,45 @@ fn scatterProps(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 
   let nrm = v.normalAndBiome.xyz;
-  let packed = bitcast<u32>(v.normalAndBiome.w);
-  let b0 = packed & 0xFFu;
-  if (b0 >= buildParams.extra.y) {
+  let seed = buildParams.extra.x;
+  let biomeCount = buildParams.extra.y;
+  if (biomeCount == 0u) {
     return;
   }
 
-  let seed = buildParams.extra.x;
   let densityScale = buildParams.scatter.x;
   let vx = buildParams.chunkCoord.x * i32(CHUNK_VOXELS) + i32(floor(pos.x / VOXEL_SIZE));
   let vy = buildParams.chunkCoord.y * i32(CHUNK_VOXELS) + i32(floor(pos.y / VOXEL_SIZE));
   let vz = buildParams.chunkCoord.z * i32(CHUNK_VOXELS) + i32(floor(pos.z / VOXEL_SIZE));
 
-  // World-space clumping noise creates lush organic groves & crystal beds separated by rocky clearings
-  let wxM = f32(vx) * VOXEL_SIZE;
-  let wzM = f32(vz) * VOXEL_SIZE;
+  // World-space coordinates for clumping, biome blending & sea-level habitat filtering
+  let wxM = f32(buildParams.chunkCoord.x) * CHUNK_WORLD_SIZE + pos.x;
+  let wyM = f32(buildParams.chunkCoord.y) * CHUNK_WORLD_SIZE + pos.y;
+  let wzM = f32(buildParams.chunkCoord.z) * CHUNK_WORLD_SIZE + pos.z;
   let groveRaw = fbm2D(wxM * 0.026, wzM * 0.026, seed ^ 0x8F3A1123u, 2);
   let groveMask = smoothstep(-0.18, 0.52, groveRaw);
   let clumpMult = 0.08 + groveMask * 1.65;
 
+  // Probabilistic 4-way biome pick lets flora & ambient life intermingle organically across biome borders
+  let bl = evalBiomeBlend(wxM, wzM, seed, biomeCount);
+  let bRoll = hashToFloat01(hash3i(vx, vy, vz, seed ^ 0x6C8E9CF5u));
+  var chosenB = bl.b0;
+  if (bRoll > bl.w0) {
+    if (bRoll <= bl.w0 + bl.w1) {
+      chosenB = bl.b1;
+    } else if (bRoll <= bl.w0 + bl.w1 + bl.w2) {
+      chosenB = bl.b2;
+    } else {
+      chosenB = bl.b3;
+    }
+  }
+  chosenB = min(chosenB, biomeCount - 1u);
+
   let h0 = hash3i(vx, vy, vz, seed ^ 0x5A17C3E9u);
   let r0 = hashToFloat01(h0);
-  let bio = biomes[b0];
+  let bio = biomes[chosenB];
 
-  // 1. Surface props (ground or ceiling) from biome's variable-length slice
+  // 1. Surface props (ground, ceiling, submerged reef, or coastal shore) from biome's variable-length slice
   let propStart = bio.meta0.y;
   let propCount = bio.meta0.z;
   let wantGround = nrm.y > 0.54;
@@ -3916,7 +4500,11 @@ fn scatterProps(@builtin(global_invocation_id) gid: vec3<u32>) {
     let rulePick = propStart + (hash3i(vx, vy, vz, seed ^ 0x1F2E3D4Cu) % propCount);
     let rule = scatterRules[rulePick];
     let mode = rule.ruleMeta.y;
-    let modeOk = (wantGround && mode == 0u) || (wantCeil && mode == 1u);
+    let modeOk =
+      (wantGround && mode == 0u && wyM >= SEA_LEVEL - 0.5) ||
+      (wantCeil && mode == 1u && wyM >= SEA_LEVEL + 0.5) ||
+      (wantGround && mode == 3u && wyM < SEA_LEVEL - 0.6 && wyM > SEA_LEVEL - 18.0) ||
+      (wantGround && mode == 4u && wyM >= SEA_LEVEL - 0.4);
     if (modeOk && r0 < rule.params.x * 0.24 * densityScale * clumpMult) {
       let iSlot = atomicAdd(&slotCounters[slot].instCount, 1u);
       if (iSlot < MAX_INSTANCES_PER_SLOT) {
@@ -3924,7 +4512,12 @@ fn scatterProps(@builtin(global_invocation_id) gid: vec3<u32>) {
         let h2 = hash3i(vx, vy, vz, seed ^ 0x44332211u);
         // Skewed size distribution: many small/medium props + occasional dramatic hero formations
         let szT = pow(max(1e-4, hashToFloat01(h1)), 1.35);
-        let scale = mix(rule.params.y * 0.8, rule.params.z * 1.15, szT);
+        var scale = mix(rule.params.y * 0.8, rule.params.z * 1.15, szT);
+        if (mode == 3u) {
+          // Keep tall submerged kelp & reef props cleanly beneath the water surface
+          let subClearance = max(0.32, (SEA_LEVEL - wyM - 0.95) / 4.0);
+          scale = min(scale, subClearance);
+        }
         let yaw = hashToFloat01(h2) * 6.2831853;
         let tilt = (hashToFloat01(pcg32(h0 ^ 0x3C3Cu)) - 0.5) * 0.34;
         let phase = hashToFloat01(pcg32(h1)) * 6.2831853;
@@ -3944,35 +4537,56 @@ fn scatterProps(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
   }
 
-  // 2. Ambient moving creatures & spores above open upward surfaces
+  // 2. Ambient moving creatures & spores (airborne above SEA_LEVEL, or underwater swimmers below SEA_LEVEL)
   let ambStart = bio.meta0.w & 0xFFFFu;
   let ambCount = (bio.meta0.w >> 16u) & 0xFFFFu;
   if (nrm.y > 0.35 && ambCount > 0u) {
     let hAmb = hash3i(vx, vy, vz, seed ^ 0x71B3D5F7u);
     let rulePick = ambStart + (hAmb % ambCount);
     let rule = scatterRules[rulePick];
+    let isWaterHabit = rule.ruleMeta.w == 2u;
     let rAmb = hashToFloat01(pcg32(hAmb));
     if (rAmb < rule.params.x * 0.11 * densityScale) {
-      let iSlot = atomicAdd(&slotCounters[slot].instCount, 1u);
-      if (iSlot < MAX_INSTANCES_PER_SLOT) {
-        let h1 = pcg32(hAmb ^ 0x13572468u);
-        let h2 = pcg32(h1 ^ 0x86427531u);
-        let scale = mix(rule.params.y, rule.params.z, hashToFloat01(h1));
-        let yaw = hashToFloat01(h2) * 6.2831853;
-        let speed = rule.colorA.w;
-        let orbitR = u32(clamp(rule.colorB.w, 0.0, 255.0));
-        let col = mix(rule.colorA.rgb, rule.colorB.rgb, hashToFloat01(pcg32(h2)));
-        let meshId = rule.ruleMeta.x;
-        let animMode = rule.ruleMeta.z;
-        let packedMeta = (meshId & 0xFFu) | ((animMode & 0xFFu) << 8u) | ((orbitR & 0xFFu) << 16u);
-
+      let h1 = pcg32(hAmb ^ 0x13572468u);
+      let h2 = pcg32(h1 ^ 0x86427531u);
+      var validSpawn = true;
+      var spawnY = pos.y;
+      if (isWaterHabit) {
+        // Spawn glowing pelagic swimmers in open shallow/mid water visible from above the surface
+        let waterDepth = SEA_LEVEL - wyM;
+        if (waterDepth < 3.5 || waterDepth > 22.0) {
+          validSpawn = false;
+        } else {
+          let depthFrac = 0.20 + hashToFloat01(pcg32(h1 ^ 0x2222u)) * 0.55;
+          let targetWorldY = min(SEA_LEVEL - 1.6, wyM + waterDepth * depthFrac);
+          spawnY = targetWorldY - f32(buildParams.chunkCoord.y) * CHUNK_WORLD_SIZE;
+        }
+      } else {
+        // Keep airborne ambient life cleanly above both terrain and ocean surface
         let lift = 3.5 + hashToFloat01(pcg32(h1 ^ 0x2222u)) * 18.0;
-        let spawnPos = pos + vec3<f32>(0.0, lift, 0.0);
-        slotInstances[slot * MAX_INSTANCES_PER_SLOT + iSlot] = InstanceGpuData(
-          vec4<f32>(spawnPos, scale),
-          vec4<f32>(yaw, speed, hashToFloat01(h0) * 6.2831853, bitcast<f32>(packedMeta)),
-          vec4<f32>(col, rule.params.w)
-        );
+        let baseAirY = max(wyM, SEA_LEVEL + 1.5);
+        spawnY = (baseAirY + lift) - f32(buildParams.chunkCoord.y) * CHUNK_WORLD_SIZE;
+      }
+
+      if (validSpawn) {
+        let iSlot = atomicAdd(&slotCounters[slot].instCount, 1u);
+        if (iSlot < MAX_INSTANCES_PER_SLOT) {
+          let scale = mix(rule.params.y, rule.params.z, hashToFloat01(h1));
+          let yaw = hashToFloat01(h2) * 6.2831853;
+          let speed = rule.colorA.w;
+          let orbitR = u32(clamp(rule.colorB.w, 0.0, 255.0));
+          let col = mix(rule.colorA.rgb, rule.colorB.rgb, hashToFloat01(pcg32(h2)));
+          let meshId = rule.ruleMeta.x;
+          let animMode = rule.ruleMeta.z;
+          let packedMeta = (meshId & 0xFFu) | ((animMode & 0xFFu) << 8u) | ((orbitR & 0xFFu) << 16u);
+
+          let spawnPos = vec3<f32>(pos.x, spawnY, pos.z);
+          slotInstances[slot * MAX_INSTANCES_PER_SLOT + iSlot] = InstanceGpuData(
+            vec4<f32>(spawnPos, scale),
+            vec4<f32>(yaw, speed, hashToFloat01(h0) * 6.2831853, bitcast<f32>(packedMeta)),
+            vec4<f32>(col, rule.params.w)
+          );
+        }
       }
     }
   }
@@ -3982,16 +4596,16 @@ fn scatterProps(@builtin(global_invocation_id) gid: vec3<u32>) {
 __exp.CHUNK_SCATTER_WGSL = CHUNK_SCATTER_WGSL;
 },
 /* src/world/chunk-pool.js */
-21: (__req, __exp) => {
+24: (__req, __exp) => {
 // Fixed-Capacity Local GPU Chunk Pool & Forward-Shifted ("Headlight") Streaming Manager.
 // Pre-allocates a fixed number of GPU slots upfront; shifts the 3D loading bubble ahead of the
 // camera (enabled by bounded turn & flight speed), steals farthest-behind slots if ever full,
 // and tracks per-chunk smooth spawn fade-in => zero slot starvation, flat VRAM, zero pop-in.
 const { CHUNK_VOXELS, DENSITY_GRID, CELL_GRID, CHUNK_WORLD_SIZE, MIN_CHUNK_Y, MAX_CHUNK_Y, MAX_VERTS_PER_SLOT, MAX_INDICES_PER_SLOT, MAX_INSTANCES_PER_SLOT } = __req(0);
-const { evalMacroHeight } = __req(14);
-const { CHUNK_DENSITY_WGSL } = __req(18);
-const { CHUNK_SURFACENETS_WGSL } = __req(19);
-const { CHUNK_SCATTER_WGSL } = __req(20);
+const { evalMacroHeight } = __req(17);
+const { CHUNK_DENSITY_WGSL } = __req(21);
+const { CHUNK_SURFACENETS_WGSL } = __req(22);
+const { CHUNK_SCATTER_WGSL } = __req(23);
 
 const MAX_CHUNKS_PER_FRAME = 12;
 const UNIFORM_ALIGN = 256; // WebGPU minUniformBufferOffsetAlignment
@@ -4568,12 +5182,12 @@ function sphereInFrustum(x, y, z, r, planes) {
 __exp.ChunkPool = ChunkPool;
 },
 /* src/flight.js */
-22: (__req, __exp) => {
+25: (__req, __exp) => {
 // Always-upright 6-DOF hover flight controller + Floating Origin + Zero-Memory SDF Collision.
 // Uses virtual-joystick click-drag / touch-drag steering (never locks browser pointer)
 // with bounded turn speed and 30 m/s max flight speed so forward-shifted 3D chunk streaming stays pop-free.
-const { CHUNK_WORLD_SIZE, PLAYER_RADIUS, ALTITUDE_LIMITS, MIN_FLIGHT_SPEED, MAX_FLIGHT_SPEED, DEFAULT_CRUISE_SPEED, MAX_YAW_RATE, MAX_PITCH_RATE } = __req(0);
-const { evalDensity, evalDensityNormal, evalMacroHeight, findSafeSpawnY } = __req(14);
+const { CHUNK_WORLD_SIZE, SEA_LEVEL, PLAYER_RADIUS, ALTITUDE_LIMITS, MIN_FLIGHT_SPEED, MAX_FLIGHT_SPEED, DEFAULT_CRUISE_SPEED, MAX_YAW_RATE, MAX_PITCH_RATE } = __req(0);
+const { evalDensity, evalDensityNormal, evalMacroHeight, findSafeSpawnY } = __req(17);
 
 const JOYSTICK_DEADZONE_PX = 6.0;
 const JOYSTICK_MAX_RADIUS_PX = 115.0;
@@ -4957,10 +5571,10 @@ class FlightController {
     // 6. Silky-smooth low-pass filtered altitude tracking (4-point look-ahead averaging => zero bobbing)
     const nhx = -Math.sin(this.yaw);
     const nhz = -Math.cos(this.yaw);
-    const h0 = evalMacroHeight(wx, wz, seed).height;
-    const h1 = evalMacroHeight(wx + nhx * 26.0, wz + nhz * 26.0, seed).height;
-    const h2 = evalMacroHeight(wx + nhx * 56.0, wz + nhz * 56.0, seed).height;
-    const h3 = evalMacroHeight(wx + nhx * 88.0, wz + nhz * 88.0, seed).height;
+    const h0 = Math.max(SEA_LEVEL, evalMacroHeight(wx, wz, seed).height);
+    const h1 = Math.max(SEA_LEVEL, evalMacroHeight(wx + nhx * 26.0, wz + nhz * 26.0, seed).height);
+    const h2 = Math.max(SEA_LEVEL, evalMacroHeight(wx + nhx * 56.0, wz + nhz * 56.0, seed).height);
+    const h3 = Math.max(SEA_LEVEL, evalMacroHeight(wx + nhx * 88.0, wz + nhz * 88.0, seed).height);
     const avgFloor = h0 * 0.34 + h1 * 0.30 + h2 * 0.22 + h3 * 0.14;
     const safeFloor = Math.max(avgFloor, h0 - 2.0, h1 - 5.0);
 
@@ -5064,8 +5678,10 @@ class FlightController {
       this.vel[0] *= s; this.vel[1] *= s; this.vel[2] *= s;
     }
 
-    // Soft altitude ceiling (135..160 m)
+    // Soft altitude ceiling (135..160 m) & ocean surface skim cushion
     const curY = this.worldY;
+    const minWaterY = SEA_LEVEL + PLAYER_RADIUS + 1.2; // 3.4 m above SEA_LEVEL (clears wave crests cleanly)
+    const waterCushionTop = minWaterY + 3.2;
     if (curY > ALTITUDE_LIMITS.softCeilingStart && this.vel[1] > 0) {
       const t = Math.max(
         0.0,
@@ -5075,6 +5691,10 @@ class FlightController {
     }
     if (curY > ALTITUDE_LIMITS.softCeilingMax) {
       this.vel[1] -= (curY - ALTITUDE_LIMITS.softCeilingMax) * 4.0 * dt;
+    }
+    if (curY < waterCushionTop && this.vel[1] < 0) {
+      const t = Math.max(0.0, Math.min(1.0, (curY - minWaterY) / (waterCushionTop - minWaterY)));
+      this.vel[1] *= t * t;
     }
 
     // Integration + zero-memory SDF sphere sliding collision
@@ -5103,6 +5723,14 @@ class FlightController {
       }
     }
 
+    // Ocean surface flight boundary (smoothly skim above the waves)
+    const afterY = this.worldY;
+    if (afterY < minWaterY) {
+      this.local[1] += (minWaterY - afterY);
+      this._wrapOrigin();
+      if (this.vel[1] < 0) this.vel[1] = 0;
+    }
+
     this.speed = Math.hypot(this.vel[0], this.vel[1], this.vel[2]);
   }
 
@@ -5126,19 +5754,21 @@ function isTypingInInput(el) {
 __exp.FlightController = FlightController;
 },
 /* src/audio.js */
-23: (__req, __exp) => {
+26: (__req, __exp) => {
 // Procedural Web Audio Soundscape (zero external audio files):
 // - Flight-speed reactive stereo wind
 // - Biome-blended harmonic alien pad/drone
 // - Occasional crystalline/bioluminescent chimes
 // - SDF-enclosure-reactive cave acoustics (warm low-pass + deep cavern resonance)
-const { REGISTERED_BIOMES } = __req(7);
+const { SEA_LEVEL } = __req(0);
+const { REGISTERED_BIOMES } = __req(8);
 class ProceduralAudio {
   constructor() {
     this.ctx = null;
     this.muted = false;
     this.started = false;
     this.chimeTimer = 2.0;
+    this.surfPhase = 0.0;
   }
 
   start() {
@@ -5165,7 +5795,7 @@ class ProceduralAudio {
     this.caveFilter.connect(this.masterGain);
     this.masterGain.connect(ctx.destination);
 
-    // 1. Procedural stereo pink-ish wind noise loop (2 seconds buffer)
+    // 1. Procedural stereo pink-ish noise loop (shared by breeze & ocean surf)
     const sr = ctx.sampleRate;
     const len = sr * 2;
     const noiseBuf = ctx.createBuffer(2, len, sr);
@@ -5196,6 +5826,25 @@ class ProceduralAudio {
     this.windFilter.connect(this.windGain);
     this.windGain.connect(this.caveFilter);
     windSrc.start();
+
+    // 1b. Gentle rhythmic ocean surf / swell layer (blends smoothly near ocean biomes & low altitude)
+    const surfSrc = ctx.createBufferSource();
+    surfSrc.buffer = noiseBuf;
+    surfSrc.loop = true;
+    surfSrc.playbackRate.value = 0.78;
+
+    this.surfFilter = ctx.createBiquadFilter();
+    this.surfFilter.type = 'bandpass';
+    this.surfFilter.frequency.value = 240;
+    this.surfFilter.Q.value = 0.75;
+
+    this.surfGain = ctx.createGain();
+    this.surfGain.gain.value = 0.0;
+
+    surfSrc.connect(this.surfFilter);
+    this.surfFilter.connect(this.surfGain);
+    this.surfGain.connect(this.caveFilter);
+    surfSrc.start();
 
     // 2. Biome-blended 4-voice ethereal alien harmonic pad
     this.padOscs = [];
@@ -5239,24 +5888,31 @@ class ProceduralAudio {
     }
   }
 
-  update(dt, speed, biomeBlend, caveEnclosure) {
+  update(dt, speed, biomeBlend, caveEnclosure, worldY = 20.0) {
     if (!this.started || !this.ctx || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
 
     const a0 = REGISTERED_BIOMES[biomeBlend.b0].audio;
     const a1 = REGISTERED_BIOMES[biomeBlend.b1].audio;
+    const a2 = REGISTERED_BIOMES[biomeBlend.b2].audio;
     const w0 = biomeBlend.w0;
-    const w1 = 1.0 - w0;
+    const w1 = biomeBlend.w1;
+    const w2 = biomeBlend.w2;
 
-    const baseFreq = a0.baseFreq * w0 + a1.baseFreq * w1;
-    const windBaseCutoff = a0.windCutoff * w0 + a1.windCutoff * w1;
-    const chimeRate = a0.chimeRate * w0 + a1.chimeRate * w1;
+    const baseFreq = a0.baseFreq * w0 + a1.baseFreq * w1 + a2.baseFreq * w2;
+    const windBaseCutoff = a0.windCutoff * w0 + a1.windCutoff * w1 + a2.windCutoff * w2;
+    const chimeRate = a0.chimeRate * w0 + a1.chimeRate * w1 + a2.chimeRate * w2;
+    const surfStrength =
+      (a0.surfStrength ?? 0) * w0 +
+      (a1.surfStrength ?? 0) * w1 +
+      (a2.surfStrength ?? 0) * w2;
 
     // Smoothly tune pad chord voices to current blended biome
     for (let i = 0; i < this.padOscs.length; i++) {
       const r0 = a0.chordRatios[i] ?? 1.0;
       const r1 = a1.chordRatios[i] ?? 1.0;
-      const freq = baseFreq * (r0 * w0 + r1 * w1);
+      const r2 = a2.chordRatios[i] ?? 1.0;
+      const freq = baseFreq * (r0 * w0 + r1 * w1 + r2 * w2);
       this.padOscs[i].frequency.setTargetAtTime(freq, now, 0.6);
     }
 
@@ -5266,6 +5922,16 @@ class ProceduralAudio {
     const targetWindGain = (0.010 + spdNorm * 0.026) * (1.0 - caveEnclosure * 0.6);
     this.windFilter.frequency.setTargetAtTime(targetWindFreq, now, 0.18);
     this.windGain.gain.setTargetAtTime(targetWindGain, now, 0.18);
+
+    // Rhythmic rolling ocean surf/swell (rises gently when skimming low over the Abyssal Archipelago)
+    this.surfPhase += dt;
+    const swell = 0.5 + 0.5 * Math.sin(this.surfPhase * 0.72 + Math.sin(this.surfPhase * 0.29) * 0.8);
+    const altAboveSea = Math.max(0.0, worldY - SEA_LEVEL);
+    const surfAltFade = Math.max(0.0, 1.0 - Math.max(0.0, altAboveSea - 6.0) / 88.0);
+    const targetSurfGain = surfStrength * surfAltFade * (0.024 + swell * 0.048) * (1.0 - caveEnclosure * 0.5);
+    const targetSurfFreq = 180 + swell * 240;
+    this.surfFilter.frequency.setTargetAtTime(targetSurfFreq, now, 0.22);
+    this.surfGain.gain.setTargetAtTime(targetSurfGain, now, 0.22);
 
     // Cave acoustics: dampen highs and warm up sub-bass cavern resonance
     const caveCutoff = 3400 - caveEnclosure * 2450;
@@ -5304,7 +5970,7 @@ class ProceduralAudio {
 __exp.ProceduralAudio = ProceduralAudio;
 },
 /* src/math.js */
-24: (__req, __exp) => {
+27: (__req, __exp) => {
 // Lightweight 4x4 column-major matrix & frustum math tailored for WebGPU [0, 1] clip depth.
 function mat4PerspectiveZO(fovY, aspect, near, far) {
   const f = 1.0 / Math.tan(fovY * 0.5);
@@ -5470,12 +6136,14 @@ function buildSnappedShadowMatrix(camLocal, sunDir, halfExtent, shadowMapSize, o
 __exp.mat4PerspectiveZO = mat4PerspectiveZO; __exp.mat4OrthoZO = mat4OrthoZO; __exp.mat4LookAt = mat4LookAt; __exp.mat4Mul = mat4Mul; __exp.mat4Invert = mat4Invert; __exp.extractFrustumPlanesZO = extractFrustumPlanesZO; __exp.buildSnappedShadowMatrix = buildSnappedShadowMatrix;
 },
 /* src/shaders/terrain.wgsl.js */
-25: (__req, __exp) => {
+28: (__req, __exp) => {
 // Main 3D Surface Nets Terrain Render Shader:
-// Multi-scale 3D triplanar bump mapping (strata, cliff fractures, mineral grit),
-// localized crevice/cave bioluminescent veins (no uniform contour spaghetti),
-// PCF 3x3 player-following shadow map, hemisphere sky/ground bounce, voxel AO, and aerial fog.
-const { COMMON_WGSL } = __req(17);
+// Smooth 4-way per-vertex biome material blending (zero flat-shaded triangle sawtooth borders),
+// multi-scale 3D triplanar bump mapping (strata, cliff fractures, mineral grit),
+// wet tidal shoreline, underwater caustics & coral shimmer, multi-sun/moon lighting,
+// localized deep-cave mineral flecks, PCF 3x3 directional shadows, hemisphere bounce,
+// voxel AO, sky-matched horizon dissolve, and smooth Bayer spawn fade-in.
+const { COMMON_WGSL, BIOME_EVAL_WGSL } = __req(20);
 const TERRAIN_WGSL = /* wgsl */ `
 ${COMMON_WGSL}
 
@@ -5492,6 +6160,8 @@ struct ChunkDrawUniform {
 
 @group(1) @binding(0) var<uniform> chunkDraw: ChunkDrawUniform;
 
+${BIOME_EVAL_WGSL}
+
 struct VSIn {
   @location(0) posAndAO: vec4<f32>,
   @location(1) normalAndBiome: vec4<f32>,
@@ -5499,24 +6169,44 @@ struct VSIn {
 
 struct VSOut {
   @builtin(position) clipPos: vec4<f32>,
-  @location(0) relPos: vec3<f32>,
-  @location(1) normal: vec3<f32>,
-  @location(2) matPos: vec3<f32>,
-  @location(3) aoAndCave: vec2<f32>,
-  @location(4) @interpolate(flat) biomeIds: vec2<u32>,
-  @location(5) biomeW0: f32,
-  @location(6) worldY: f32,
-  @location(7) @interpolate(flat) chunkFade: f32,
+  @location(0) relPosAndAo: vec4<f32>,
+  @location(1) normalAndCave: vec4<f32>,
+  @location(2) matPosAndWorldY: vec4<f32>,
+  @location(3) rockPrimaryAndRough: vec4<f32>,
+  @location(4) rockSecondaryAndEmStr: vec4<f32>,
+  @location(5) creviceAndStrata: vec4<f32>,
+  @location(6) topCoverAndFade: vec4<f32>,
+  @location(7) emissiveColor: vec3<f32>,
 };
 
 @vertex
 fn vs_main(v: VSIn) -> VSOut {
   let relPos = v.posAndAO.xyz + chunkDraw.offsetRel.xyz;
   let packed = bitcast<u32>(v.normalAndBiome.w);
-  let b0 = min(packed & 0xFFu, max(u.worldParams.y, 1u) - 1u);
-  let b1 = min((packed >> 8u) & 0xFFu, max(u.worldParams.y, 1u) - 1u);
-  let w0 = f32((packed >> 16u) & 0xFFu) / 255.0;
   let cave = f32((packed >> 24u) & 0xFFu) / 255.0;
+
+  // Evaluate smooth C1 4-way biome blend per vertex and interpolate blended materials smoothly across triangles
+  // (completely eliminates 1.5 m flat-shaded triangle sawtooth edges & multi-biome border jumps!)
+  let worldX = f32(chunkDraw.worldChunk.x) * CHUNK_WORLD_SIZE + v.posAndAO.x;
+  let worldZ = f32(chunkDraw.worldChunk.z) * CHUNK_WORLD_SIZE + v.posAndAO.z;
+  let bl = evalBiomeBlend(worldX, worldZ, u.worldParams.x, u.worldParams.y);
+  let B0 = biomes[bl.b0];
+  let B1 = biomes[bl.b1];
+  let B2 = biomes[bl.b2];
+  let B3 = biomes[bl.b3];
+
+  let rockPrimaryAndRough =
+    B0.rockPrimary * bl.w0 + B1.rockPrimary * bl.w1 + B2.rockPrimary * bl.w2 + B3.rockPrimary * bl.w3;
+  let rockSecondaryAndEmStr =
+    B0.rockSecondary * bl.w0 + B1.rockSecondary * bl.w1 + B2.rockSecondary * bl.w2 + B3.rockSecondary * bl.w3;
+  let creviceRGB =
+    B0.creviceColor.rgb * bl.w0 + B1.creviceColor.rgb * bl.w1 + B2.creviceColor.rgb * bl.w2 + B3.creviceColor.rgb * bl.w3;
+  let strataScale =
+    B0.sculpt1.w * bl.w0 + B1.sculpt1.w * bl.w1 + B2.sculpt1.w * bl.w2 + B3.sculpt1.w * bl.w3;
+  let topCoverRGB =
+    B0.topCoverColor.rgb * bl.w0 + B1.topCoverColor.rgb * bl.w1 + B2.topCoverColor.rgb * bl.w2 + B3.topCoverColor.rgb * bl.w3;
+  let emissiveRGB =
+    B0.emissiveColor.rgb * bl.w0 + B1.emissiveColor.rgb * bl.w1 + B2.emissiveColor.rgb * bl.w2 + B3.emissiveColor.rgb * bl.w3;
 
   // Wrapped periodic material coords keep rock detail razor-sharp even millions of km away
   let wrapChunk = vec3<f32>(
@@ -5526,17 +6216,18 @@ fn vs_main(v: VSIn) -> VSOut {
   );
   let matPos = v.posAndAO.xyz + wrapChunk * CHUNK_WORLD_SIZE;
   let worldY = v.posAndAO.y + chunkDraw.offsetRel.w;
+  let chunkFade = clamp(f32(chunkDraw.worldChunk.w) * 0.001, 0.0, 1.0);
 
   var out: VSOut;
   out.clipPos = u.viewProj * vec4<f32>(relPos, 1.0);
-  out.relPos = relPos;
-  out.normal = v.normalAndBiome.xyz;
-  out.matPos = matPos;
-  out.aoAndCave = vec2<f32>(v.posAndAO.w, cave);
-  out.biomeIds = vec2<u32>(b0, b1);
-  out.biomeW0 = w0;
-  out.worldY = worldY;
-  out.chunkFade = clamp(f32(chunkDraw.worldChunk.w) * 0.001, 0.0, 1.0);
+  out.relPosAndAo = vec4<f32>(relPos, v.posAndAO.w);
+  out.normalAndCave = vec4<f32>(v.normalAndBiome.xyz, cave);
+  out.matPosAndWorldY = vec4<f32>(matPos, worldY);
+  out.rockPrimaryAndRough = rockPrimaryAndRough;
+  out.rockSecondaryAndEmStr = rockSecondaryAndEmStr;
+  out.creviceAndStrata = vec4<f32>(creviceRGB, strataScale);
+  out.topCoverAndFade = vec4<f32>(topCoverRGB, chunkFade);
+  out.emissiveColor = emissiveRGB;
   return out;
 }
 
@@ -5598,44 +6289,43 @@ fn rockReliefHeight(p: vec3<f32>, strataScale: f32) -> f32 {
 
 @fragment
 fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
-  let toCam = u.cameraLocal.xyz - in.relPos;
+  let relPos = in.relPosAndAo.xyz;
+  let toCam = u.cameraLocal.xyz - relPos;
   let dist = length(toCam);
 
   // Smooth per-chunk spawn fade-in + outer sky-dissolve prevents sudden pop-in or cloud/planet occlusion snaps
+  let chunkFade = in.topCoverAndFade.w;
   let distFade = 1.0 - smoothstep(u.fogParams.y - 6.0, u.fogParams.y + 14.0, dist);
-  let visAlpha = in.chunkFade * distFade;
+  let visAlpha = chunkFade * distFade;
   if (visAlpha < 0.999) {
     if (visAlpha <= bayer4x4(vec2<u32>(in.clipPos.xy))) {
       discard;
     }
   }
 
-  let nrm = normalize(in.normal);
+  let nrm = normalize(in.normalAndCave.xyz);
   let viewDir = -toCam / max(dist, 0.001);
+  let matPos = in.matPosAndWorldY.xyz;
+  let worldY = in.matPosAndWorldY.w;
 
-  let B0 = biomes[in.biomeIds.x];
-  let B1 = biomes[in.biomeIds.y];
-  let w0 = in.biomeW0;
-  let w1 = 1.0 - w0;
-
-  let rockPrimary   = B0.rockPrimary.rgb * w0 + B1.rockPrimary.rgb * w1;
-  let rockSecondary = B0.rockSecondary.rgb * w0 + B1.rockSecondary.rgb * w1;
-  let creviceColor  = B0.creviceColor.rgb * w0 + B1.creviceColor.rgb * w1;
-  let topCoverColor = B0.topCoverColor.rgb * w0 + B1.topCoverColor.rgb * w1;
-  let emissiveColor = B0.emissiveColor.rgb * w0 + B1.emissiveColor.rgb * w1;
-  let roughness     = B0.rockPrimary.w * w0 + B1.rockPrimary.w * w1;
-  let emissiveStr   = B0.rockSecondary.w * w0 + B1.rockSecondary.w * w1;
-  let strataScale   = B0.sculpt1.w * w0 + B1.sculpt1.w * w1;
+  let rockPrimary   = in.rockPrimaryAndRough.rgb;
+  let roughness     = in.rockPrimaryAndRough.w;
+  let rockSecondary = in.rockSecondaryAndEmStr.rgb;
+  let emissiveStr   = in.rockSecondaryAndEmStr.w;
+  let creviceColor  = in.creviceAndStrata.rgb;
+  let strataScale   = in.creviceAndStrata.w;
+  let topCoverColor = in.topCoverAndFade.rgb;
+  let emissiveColor = in.emissiveColor;
 
   // 3D Procedural Bump Mapping via 3-tap forward finite difference (fades gracefully with distance)
   let bumpFade = 1.0 - smoothstep(55.0, 240.0, dist);
-  let h0 = rockReliefHeight(in.matPos, strataScale);
+  let h0 = rockReliefHeight(matPos, strataScale);
   var bumpGrad = vec3<f32>(0.0);
   if (bumpFade > 0.01) {
     let eps: f32 = 0.22;
-    let hx = rockReliefHeight(in.matPos + vec3<f32>(eps, 0.0, 0.0), strataScale);
-    let hy = rockReliefHeight(in.matPos + vec3<f32>(0.0, eps, 0.0), strataScale);
-    let hz = rockReliefHeight(in.matPos + vec3<f32>(0.0, 0.0, eps), strataScale);
+    let hx = rockReliefHeight(matPos + vec3<f32>(eps, 0.0, 0.0), strataScale);
+    let hy = rockReliefHeight(matPos + vec3<f32>(0.0, eps, 0.0), strataScale);
+    let hz = rockReliefHeight(matPos + vec3<f32>(0.0, 0.0, eps), strataScale);
     let rawG = vec3<f32>(hx - h0, hy - h0, hz - h0) / eps;
     // Project gradient onto surface tangent plane so normals stay physically grounded
     bumpGrad = rawG - nrm * dot(rawG, nrm);
@@ -5643,10 +6333,10 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
   let bumpN = normalize(nrm - bumpGrad * (0.42 * bumpFade));
 
   // Layered irregular geological albedo + fractured crevice contrast
-  let warp = noise3D(in.matPos.x * 0.028, in.matPos.y * 0.018, in.matPos.z * 0.028, 5197u) * 4.8;
-  let sy = (in.matPos.y + warp) * strataScale * 6.28318;
+  let warp = noise3D(matPos.x * 0.028, matPos.y * 0.018, matPos.z * 0.028, 5197u) * 4.8;
+  let sy = (matPos.y + warp) * strataScale * 6.28318;
   let strataRaw = sin(sy) * 0.50 + sin(sy * 2.37 + 1.4) * 0.25 + sin(sy * 0.43 - 0.8) * 0.30;
-  let macroVar = noise3D(in.matPos.x * 0.055, in.matPos.y * 0.075, in.matPos.z * 0.055, 6131u);
+  let macroVar = noise3D(matPos.x * 0.055, matPos.y * 0.075, matPos.z * 0.055, 6131u);
   let cragCavity = smoothstep(-0.35, 0.95, h0);
 
   let strataMix = clamp(0.5 + strataRaw * 0.34 + macroVar * 0.36, 0.0, 1.0);
@@ -5654,22 +6344,27 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
   albedo = mix(creviceColor, albedo, 0.36 + 0.64 * cragCavity);
 
   // Upward-facing alien moss/dust/crust cover (broken up by fine rocky patches; absent in deep caves)
-  let cave = in.aoAndCave.y;
+  let cave = in.normalAndCave.w;
   let upMask = smoothstep(0.46, 0.82, bumpN.y + macroVar * 0.24) * (1.0 - cave * 0.80);
   albedo = mix(albedo, topCoverColor, upMask * 0.84);
+
+  // Wet tidal shoreline band (dark glossy wet rock from SEA_LEVEL up to +2.4 m)
+  let wetT = 1.0 - smoothstep(SEA_LEVEL - 0.4, SEA_LEVEL + 2.4, worldY);
+  albedo = albedo * mix(1.0, 0.56, wetT);
+  let effRoughness = mix(roughness, 0.16, wetT * 0.85);
 
   // Dominant shadowed directional light (sun by day, moon by night, zero on moonless nights)
   let sunDir = u.sunDir.xyz;
   let ndl = max(0.0, dot(bumpN, sunDir));
-  let shadow = sampleShadow(in.relPos, nrm);
+  let shadow = sampleShadow(relPos, nrm);
   let caveSunMask = 1.0 - smoothstep(0.55, 0.95, cave) * 0.88;
   let sunVis = shadow * caveSunMask;
   var directLight = u.sunTint.rgb * (ndl * 2.45 * sunVis);
 
   // Specular mineral glints on crystalline / wet cliff facets
   let halfVec = normalize(sunDir - viewDir);
-  let specPow = mix(96.0, 18.0, roughness);
-  let specAmt = pow(max(1e-5, dot(bumpN, halfVec)), specPow) * (1.0 - roughness * 0.82) * 0.85;
+  let specPow = mix(96.0, 18.0, effRoughness);
+  let specAmt = pow(max(1e-5, dot(bumpN, halfVec)), specPow) * (1.0 - effRoughness * 0.82) * 0.85;
   var specLight = u.sunTint.rgb * specAmt * sunVis;
 
   // Secondary unshadowed directional fill lights (automatically scales with MAX_SUNS / MAX_MOONS)
@@ -5684,7 +6379,7 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
         let sNdl = max(0.0, dot(bumpN, sDir));
         directLight = directLight + sCol * (sNdl * 1.95 * caveSunMask);
         let sHalf = normalize(sDir - viewDir);
-        let sSpec = pow(max(1e-5, dot(bumpN, sHalf)), specPow) * (1.0 - roughness * 0.82) * 0.45;
+        let sSpec = pow(max(1e-5, dot(bumpN, sHalf)), specPow) * (1.0 - effRoughness * 0.82) * 0.45;
         specLight = specLight + sCol * sSpec * caveSunMask;
       }
     }
@@ -5703,7 +6398,7 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
   }
 
   // Hemisphere Sky + Ground Bounce Light (natural shadows outdoors, moody dark interiors in caves)
-  let ao = in.aoAndCave.x;
+  let ao = in.relPosAndAo.w;
   let hemiT = bumpN.y * 0.5 + 0.5;
   let skyAmbient = mix(u.ambientGround.rgb, u.ambientSky.rgb, hemiT);
   let caveDim = mix(1.0, 0.14, cave);
@@ -5718,15 +6413,32 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
   let caveGate = smoothstep(0.45, 0.90, cave);
   var emissive = vec3<f32>(0.0);
   if (caveGate > 0.005) {
-    let nFleck = max(0.0, noise3D(in.matPos.x * 0.42, in.matPos.y * 0.42, in.matPos.z * 0.42, 7717u));
+    let nFleck = max(0.0, noise3D(matPos.x * 0.42, matPos.y * 0.42, matPos.z * 0.42, 7717u));
     let fleck = pow(nFleck, 4.5);
-    let patchMask = smoothstep(0.10, 0.55, noise3D(in.matPos.x * 0.055, in.matPos.y * 0.065, in.matPos.z * 0.055, 3191u));
-    let pulse = 0.84 + 0.16 * sin(u.cameraLocal.w * 1.2 + in.matPos.x * 0.06 + in.matPos.z * 0.06);
+    let patchMask = smoothstep(0.10, 0.55, noise3D(matPos.x * 0.055, matPos.y * 0.065, matPos.z * 0.055, 3191u));
+    let pulse = 0.84 + 0.16 * sin(u.cameraLocal.w * 1.2 + matPos.x * 0.06 + matPos.z * 0.06);
     emissive = emissiveColor * (fleck * patchMask * caveGate * emissiveStr * 1.35 * pulse);
   }
 
+  // Animated sunlit underwater caustics + bioluminescent coral-shelf shimmer on submerged seafloor
+  let subDepth = SEA_LEVEL - worldY;
+  if (subDepth > 0.02 && subDepth < 20.0) {
+    let depthAtten = smoothstep(0.02, 0.75, subDepth) * exp(-subDepth * 0.13);
+    let t = u.cameraLocal.w;
+    let c1 = sin(matPos.x * 0.52 + t * 1.35 + sin(matPos.z * 0.44 - t * 0.95) * 1.6);
+    let c2 = sin(matPos.z * 0.58 - t * 1.15 + sin(matPos.x * 0.48 + t * 1.05) * 1.5);
+    let caustic = pow(clamp(0.5 + 0.5 * (c1 * c2), 0.0, 1.0), 4.2);
+    directLight = directLight + u.sunTint.rgb * (caustic * depthAtten * max(0.2, bumpN.y) * 1.65 * sunVis);
+
+    // Subtle bioluminescent seabed coral patches visible through shallow water (especially vibrant at dusk/night)
+    let reefPatch = smoothstep(0.18, 0.68, noise3D(matPos.x * 0.09, matPos.y * 0.12, matPos.z * 0.09, 4903u));
+    let shelfMask = smoothstep(0.25, 1.4, subDepth) * (1.0 - smoothstep(7.0, 15.0, subDepth)) * max(0.0, bumpN.y);
+    let reefPulse = 0.80 + 0.20 * sin(t * 1.1 + matPos.x * 0.08 - matPos.z * 0.07);
+    emissive = emissive + emissiveColor * (reefPatch * shelfMask * (0.26 + cel.env.z * 0.34) * emissiveStr * reefPulse);
+  }
+
   var color = albedo * (directLight + ambientLight) + specLight + rimLight + emissive;
-  color = applyAerialFog(color, dist, viewDir, in.worldY, u, cel);
+  color = applyAerialFog(color, dist, viewDir, worldY, u, cel);
 
   return vec4<f32>(color, 1.0);
 }
@@ -5735,9 +6447,9 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
 __exp.TERRAIN_WGSL = TERRAIN_WGSL;
 },
 /* src/shaders/shadow.wgsl.js */
-26: (__req, __exp) => {
+29: (__req, __exp) => {
 // Depth-only shadow pass for player-following orthographic directional shadow map.
-const { COMMON_WGSL } = __req(17);
+const { COMMON_WGSL } = __req(20);
 const SHADOW_WGSL = /* wgsl */ `
 ${COMMON_WGSL}
 
@@ -5759,11 +6471,11 @@ fn vs_main(@location(0) posAndAO: vec4<f32>) -> @builtin(position) vec4<f32> {
 __exp.SHADOW_WGSL = SHADOW_WGSL;
 },
 /* src/shaders/instances.wgsl.js */
-27: (__req, __exp) => {
+30: (__req, __exp) => {
 // Unified Instanced Renderer for all MeshHandles:
 // Procedural flora, glowing crystals, alien structures, GPU-ambient critters & CPU-stateful creatures.
 // Supports 8 GPU animation modes with zero per-instance CPU overhead.
-const { COMMON_WGSL } = __req(17);
+const { COMMON_WGSL } = __req(20);
 const INSTANCES_WGSL = /* wgsl */ `
 ${COMMON_WGSL}
 
@@ -5924,6 +6636,27 @@ fn evalInstanceTransform(v: VSIn, instIdx: u32, forShadow: bool) -> InstTransfor
     localP.x = localP.x * (1.0 + pulse * 0.14 * aw);
     localP.z = localP.z * (1.0 + pulse * 0.14 * aw);
   }
+  // Animation Mode 8: GPU-ambient underwater swimming shoal (smooth orbit + lateral tail S-wave)
+  else if (animMode == 8u) {
+    let spd = max(pitch, 0.45);
+    localP.x = localP.x + sin(t * 6.5 * spd - localP.z * 2.4 + phase) * 0.24 * aw;
+    let ang = t * 0.36 * spd + phase;
+    let rad = max(orbitR, 5.0);
+    worldOffset = vec3<f32>(
+      cos(ang) * rad * 0.72,
+      sin(ang * 2.0 + phase) * 0.65,
+      sin(ang) * rad * 0.72
+    );
+    let vx = -sin(ang) * rad;
+    let vz =  cos(ang) * rad;
+    yaw = atan2(vx, vz);
+    pitch = -cos(ang * 2.0 + phase) * 0.08;
+    bankRoll = 0.12;
+  }
+  // Animation Mode 9: CPU-stateful underwater swimmer (lateral body/fin undulation)
+  else if (animMode == 9u) {
+    localP.x = localP.x + sin(t * 5.8 - localP.z * 2.1 + phase) * 0.28 * aw;
+  }
 
   localP = rotY(rotX(rotZ(localP, bankRoll), pitch), yaw) * scale;
   localN = normalize(rotY(rotX(rotZ(localN, bankRoll), pitch), yaw));
@@ -6046,12 +6779,12 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
 __exp.INSTANCES_WGSL = INSTANCES_WGSL;
 },
 /* src/shaders/cull-instances.wgsl.js */
-28: (__req, __exp) => {
+31: (__req, __exp) => {
 // Per-frame GPU Instance Culling & Per-MeshId Compaction Compute Shader.
 // Transforms chunk-scattered instances + dynamic CPU entities/structures into camera-relative space,
 // frustum-culls them, and compacts them into contiguous per-meshId draw buffers so ALL flora,
 // structures, and creatures render in just M drawIndexedIndirect calls total.
-const { COMMON_WGSL } = __req(17);
+const { COMMON_WGSL } = __req(20);
 const CULL_INSTANCES_WGSL = /* wgsl */ `
 ${COMMON_WGSL}
 
@@ -6186,9 +6919,9 @@ fn appendDynamic(@builtin(global_invocation_id) gid: vec3<u32>) {
 __exp.CULL_INSTANCES_WGSL = CULL_INSTANCES_WGSL;
 },
 /* src/shaders/sky-and-post.wgsl.js */
-29: (__req, __exp) => {
+32: (__req, __exp) => {
 // Alien Sky Dome + HDR Bloom + Screen-Space Volumetric Sun Shafts + ACES Filmic Tonemapping.
-const { COMMON_WGSL } = __req(17);
+const { COMMON_WGSL } = __req(20);
 const SKY_AND_POST_WGSL = /* wgsl */ `
 ${COMMON_WGSL}
 
@@ -6651,27 +7384,360 @@ fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
 
 __exp.SKY_AND_POST_WGSL = SKY_AND_POST_WGSL; __exp.POST_WGSL = POST_WGSL;
 },
+/* src/shaders/water.wgsl.js */
+33: (__req, __exp) => {
+// WebGPU Bioluminescent Alien Ocean Water Shader:
+// - Player-following concentric radial mesh with smooth directional ocean swells (damped near shores)
+// - Pixel-accurate depth testing & vertical water column reconstruction against scene depth buffer
+// - Refracted translucent shallow water with Beer-Lambert absorption (reveals glowing reefs, kelp, caustics & swimmers)
+// - Animated lapping shoreline foam + night-luminous bioluminescent dinoflagellate shimmer
+// - Fresnel sky reflections, multi-sun/moon GGX specular glitter paths, sea-stack shadow receiving, and sky-matched horizon dissolve.
+const { COMMON_WGSL, BIOME_EVAL_WGSL } = __req(20);
+const WATER_WGSL = /* wgsl */ `
+${COMMON_WGSL}
+
+@group(0) @binding(0) var<uniform> u: GlobalUniforms;
+@group(0) @binding(1) var<storage, read> biomes: array<BiomeGpuData>;
+@group(0) @binding(2) var<uniform> cel: CelestialUniforms;
+@group(0) @binding(3) var shadowMap: texture_depth_2d;
+@group(0) @binding(4) var shadowSampler: sampler_comparison;
+@group(0) @binding(5) var sceneColorTex: texture_2d<f32>;
+@group(0) @binding(6) var sceneDepthTex: texture_depth_2d;
+@group(0) @binding(7) var linSampler: sampler;
+
+${BIOME_EVAL_WGSL}
+
+struct WaterVSIn {
+  @location(0) radialXZ: vec2<f32>, // unit disk coords (exponentially graded toward camera)
+};
+
+struct WaterVSOut {
+  @builtin(position) clipPos: vec4<f32>,
+  @location(0) relPos: vec3<f32>,
+  @location(1) waveXZ: vec2<f32>,
+  @location(2) worldY: f32,
+  @location(3) seabedH: f32,
+  @location(4) waveCrest: f32,
+};
+
+// Wrap chunk-origin world coordinates smoothly modulo 2*pi per wave vector (precision-safe at any distance)
+fn wavePhase(relXZ: vec2<f32>, originChunkXZ: vec2<i32>, dir: vec2<f32>, k: f32, speed: f32, t: f32) -> f32 {
+  let chunkDot = (f32(originChunkXZ.x) * dir.x + f32(originChunkXZ.y) * dir.y) * CHUNK_WORLD_SIZE * k;
+  let wrappedOrigin = fract(chunkDot * 0.15915494) * 6.2831853;
+  return wrappedOrigin + dot(relXZ, dir) * k + t * speed;
+}
+
+// Smooth macro ocean swell height (evaluated in vertex shader)
+fn evalSwellHeight(relXZ: vec2<f32>, originChunkXZ: vec2<i32>, t: f32) -> vec2<f32> {
+  let p1 = wavePhase(relXZ, originChunkXZ, vec2<f32>( 0.86,  0.51), 0.145, 1.15, t);
+  let p2 = wavePhase(relXZ, originChunkXZ, vec2<f32>(-0.42,  0.91), 0.215, 1.48, t);
+  let p3 = wavePhase(relXZ, originChunkXZ, vec2<f32>( 0.26, -0.96), 0.335, 1.85, t);
+  let p4 = wavePhase(relXZ, originChunkXZ, vec2<f32>(-0.92, -0.39), 0.480, 2.25, t);
+
+  let w1 = sin(p1) * 0.28;
+  let w2 = sin(p2) * 0.19;
+  let w3 = sin(p3) * 0.10;
+  let w4 = sin(p4) * 0.05;
+  let h = w1 + w2 + w3 + w4;
+  // Crest sharpness proxy in [0..1] for foam & subsurface crest glow
+  let crest = clamp((w1 + w2) * 1.45 + 0.45, 0.0, 1.0);
+  return vec2<f32>(h, crest);
+}
+
+@vertex
+fn vs_water(v: WaterVSIn) -> WaterVSOut {
+  let waterRadius = u.fogParams.y + 38.0;
+  let relXZ = u.cameraLocal.xz + v.radialXZ * waterRadius;
+  let originXZ = u.originChunk.xz;
+
+  let wx = relXZ.x + f32(originXZ.x) * CHUNK_WORLD_SIZE;
+  let wz = relXZ.y + f32(originXZ.y) * CHUNK_WORLD_SIZE;
+
+  // Evaluate macro seabed height per vertex to calm waves smoothly near shorelines
+  // and prevent water bleed behind distant unloaded dry mountains
+  let bl = evalBiomeBlend(wx, wz, u.worldParams.x, u.worldParams.y);
+  let tp = blendTerrain(bl);
+  let seabedH = evalMacroHeightWithParams(wx, wz, tp, u.worldParams.x);
+
+  let dist = length(relXZ - u.cameraLocal.xz);
+  let shallowAtten = smoothstep(-0.8, 5.5, SEA_LEVEL - seabedH);
+  let distAtten = 1.0 - smoothstep(130.0, u.fogParams.y, dist);
+
+  let sw = evalSwellHeight(relXZ, originXZ, u.cameraLocal.w);
+  let waveY = sw.x * shallowAtten * (0.28 + 0.72 * distAtten);
+  let worldY = SEA_LEVEL + waveY;
+  let relY = worldY - f32(u.originChunk.y) * CHUNK_WORLD_SIZE;
+  let relPos = vec3<f32>(relXZ.x, relY, relXZ.y);
+
+  // Periodic wrapped horizontal coords for crisp multi-scale fragment ripples at any world distance
+  let wrapOrigin = vec2<f32>(f32(originXZ.x & 63), f32(originXZ.y & 63)) * CHUNK_WORLD_SIZE;
+
+  var out: WaterVSOut;
+  out.clipPos = u.viewProj * vec4<f32>(relPos, 1.0);
+  out.relPos = relPos;
+  out.waveXZ = relXZ + wrapOrigin;
+  out.worldY = worldY;
+  out.seabedH = seabedH;
+  out.waveCrest = sw.y * shallowAtten;
+  return out;
+}
+
+// Multi-octave analytical wave surface gradient (crisp swells + cross-ripples, distance-filtered against aliasing)
+fn evalWaterNormal(relXZ: vec2<f32>, waveXZ: vec2<f32>, originXZ: vec2<i32>, t: f32, dist: f32, shallowAtten: f32) -> vec3<f32> {
+  var gx: f32 = 0.0;
+  var gz: f32 = 0.0;
+
+  let midFade = 1.0 - smoothstep(120.0, 340.0, dist);
+  let fineFade = 1.0 - smoothstep(32.0, 155.0, dist);
+  let ampScale = 0.35 + 0.65 * shallowAtten;
+
+  // 4 broad swell layers matching vertex displacement
+  let d1 = vec2<f32>( 0.86,  0.51);
+  let c1 = cos(wavePhase(relXZ, originXZ, d1, 0.145, 1.15, t)) * (0.28 * 0.145 * ampScale);
+  gx = gx + d1.x * c1; gz = gz + d1.y * c1;
+
+  let d2 = vec2<f32>(-0.42,  0.91);
+  let c2 = cos(wavePhase(relXZ, originXZ, d2, 0.215, 1.48, t)) * (0.19 * 0.215 * ampScale);
+  gx = gx + d2.x * c2; gz = gz + d2.y * c2;
+
+  let d3 = vec2<f32>( 0.26, -0.96);
+  let c3 = cos(wavePhase(relXZ, originXZ, d3, 0.335, 1.85, t)) * (0.11 * 0.335 * ampScale * midFade);
+  gx = gx + d3.x * c3; gz = gz + d3.y * c3;
+
+  let d4 = vec2<f32>(-0.92, -0.39);
+  let c4 = cos(wavePhase(relXZ, originXZ, d4, 0.480, 2.25, t)) * (0.06 * 0.480 * ampScale * midFade);
+  gx = gx + d4.x * c4; gz = gz + d4.y * c4;
+
+  // Medium choppy cross-ripples
+  if (midFade > 0.01) {
+    let d5 = vec2<f32>( 0.62, -0.78);
+    let c5 = cos(wavePhase(relXZ, originXZ, d5, 0.92, 2.85, t)) * (0.062 * midFade);
+    let d6 = vec2<f32>(-0.76,  0.65);
+    let c6 = cos(wavePhase(relXZ, originXZ, d6, 1.28, 3.30, t)) * (0.048 * midFade);
+    gx = gx + d5.x * c5 + d6.x * c6;
+    gz = gz + d5.y * c5 + d6.y * c6;
+  }
+
+  // Fine capillary wind shimmer via 2D procedural noise finite difference
+  if (fineFade > 0.01) {
+    let pA = waveXZ * 0.62 + vec2<f32>(t * 0.65, -t * 0.48);
+    let pB = waveXZ * 1.32 + vec2<f32>(-t * 0.82, t * 0.74);
+    let eps: f32 = 0.14;
+    let n0 = noise2D(pA.x, pA.y, 8231u) * 0.62 + noise2D(pB.x, pB.y, 4421u) * 0.38;
+    let nx = noise2D(pA.x + eps, pA.y, 8231u) * 0.62 + noise2D(pB.x + eps, pB.y, 4421u) * 0.38;
+    let nz = noise2D(pA.x, pA.y + eps, 8231u) * 0.62 + noise2D(pB.x, pB.y + eps, 4421u) * 0.38;
+    gx = gx + ((nx - n0) / eps) * (0.072 * fineFade);
+    gz = gz + ((nz - n0) / eps) * (0.072 * fineFade);
+  }
+
+  return normalize(vec3<f32>(-gx, 1.0, -gz));
+}
+
+fn sampleWaterShadow(relPos: vec3<f32>) -> f32 {
+  if (u.fogColor.w < 0.5) {
+    return 1.0;
+  }
+  let biasedPos = relPos + vec3<f32>(0.0, 0.35, 0.0) + u.sunDir.xyz * 0.35;
+  let sc = u.shadowViewProj * vec4<f32>(biasedPos, 1.0);
+  let ndc = sc.xyz / sc.w;
+  let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+  let depth = ndc.z;
+
+  let edgeDist = max(abs(ndc.x), abs(ndc.y));
+  if (edgeDist >= 0.99 || depth <= 0.0 || depth >= 1.0) {
+    return 1.0;
+  }
+
+  let texSize = vec2<f32>(textureDimensions(shadowMap));
+  let texel = 1.0 / texSize;
+  var sum: f32 = 0.0;
+  for (var dy: i32 = -1; dy <= 1; dy = dy + 1) {
+    for (var dx: i32 = -1; dx <= 1; dx = dx + 1) {
+      let off = vec2<f32>(f32(dx), f32(dy)) * texel * 1.4;
+      let sampleUV = clamp(uv + off, vec2<f32>(0.0), vec2<f32>(1.0));
+      sum = sum + textureSampleCompareLevel(shadowMap, shadowSampler, sampleUV, depth - 0.0018);
+    }
+  }
+  let shadow = sum / 9.0;
+  let fade = smoothstep(0.84, 0.99, edgeDist);
+  return mix(shadow, 1.0, fade);
+}
+
+// Reconstruct camera-relative 3D position from screen UV and clip depth [0..1]
+fn reconstructRelPos(uv: vec2<f32>, depth: f32) -> vec3<f32> {
+  let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+  let worldH = u.invViewProj * vec4<f32>(ndc, depth, 1.0);
+  return worldH.xyz / worldH.w;
+}
+
+@fragment
+fn fs_water(in: WaterVSOut) -> @location(0) vec4<f32> {
+  let px = vec2<i32>(in.clipPos.xy);
+  let sceneDepth = textureLoad(sceneDepthTex, px, 0);
+
+  // Manual exact depth test: discard water occluded by foreground rock, sea stacks, arches, or creatures
+  if (in.clipPos.z >= sceneDepth) {
+    discard;
+  }
+
+  let isSkyBehind = sceneDepth >= 0.9994;
+  // Never bleed water through unloaded or dither-fading distant dry land hills
+  if (isSkyBehind && in.seabedH > SEA_LEVEL + 0.8) {
+    discard;
+  }
+
+  let toCam = u.cameraLocal.xyz - in.relPos;
+  let dist = length(toCam);
+  let viewDir = -toCam / max(dist, 0.001);
+  let screenUV = in.clipPos.xy / u.screenParams.xy;
+  let t = u.cameraLocal.w;
+
+  // Exact pixel-accurate optical water path & vertical depth from wave surface to seabed
+  var rayWaterDist: f32 = 30.0;
+  var vertDepth: f32 = max(1.0, SEA_LEVEL - in.seabedH);
+  if (!isSkyBehind) {
+    let sceneRel = reconstructRelPos(screenUV, sceneDepth);
+    rayWaterDist = max(0.0, length(sceneRel - in.relPos));
+    vertDepth = max(0.0, in.relPos.y - sceneRel.y);
+  }
+
+  let shallowAtten = smoothstep(0.0, 4.5, vertDepth);
+  let nrm = evalWaterNormal(in.relPos.xz, in.waveXZ, u.originChunk.xz, t, dist, shallowAtten);
+  let ndv = max(0.001, dot(nrm, -viewDir));
+
+  // Subtle depth-safe screen-space refraction for crisp underwater reef/kelp/swimmer visibility
+  let refrStrength = 0.015 * smoothstep(0.08, 1.8, vertDepth) * (1.0 - smoothstep(25.0, 150.0, dist));
+  var refrUV = clamp(screenUV + nrm.xz * refrStrength, vec2<f32>(0.001), vec2<f32>(0.999));
+  let refrPx = vec2<i32>(clamp(refrUV * u.screenParams.xy, vec2<f32>(0.0), u.screenParams.xy - vec2<f32>(1.0)));
+  let refrDepth = textureLoad(sceneDepthTex, refrPx, 0);
+  if (refrDepth <= in.clipPos.z) {
+    // Prevent above-water sea stacks from bleeding into underwater refraction
+    refrUV = screenUV;
+  }
+  let seabedColor = textureSampleLevel(sceneColorTex, linSampler, refrUV, 0.0).rgb;
+
+  // Physical Beer-Lambert depth absorption: clear turquoise shallows -> deep abyssal sapphire trenches
+  let daylight = cel.env.x;
+  let nightVis = cel.env.z;
+  let shadow = sampleWaterShadow(in.relPos);
+
+  // Extinction coefficients: red absorbs fastest, green intermediate, blue penetrates deepest
+  let opticalDepth = min(rayWaterDist * 0.72 + vertDepth * 0.45, 36.0);
+  let transmittance = exp(-opticalDepth * vec3<f32>(0.34, 0.135, 0.072));
+
+  // Deep ocean water body scatter (driven smoothly by sky ambient & sunlight so night sea stays deep & moody)
+  let skyIllum = max(vec3<f32>(0.06, 0.09, 0.14), u.ambientSky.rgb * 1.15 + u.sunTint.rgb * (0.45 * daylight * shadow));
+  let shallowTint = vec3<f32>(0.035, 0.28, 0.34) * skyIllum;
+  let deepAbyss = vec3<f32>(0.008, 0.042, 0.110) * (skyIllum + vec3<f32>(0.05, 0.10, 0.18));
+  let bodyCol = mix(shallowTint, deepAbyss, smoothstep(1.2, 13.5, vertDepth));
+
+  // Subtle subsurface turquoise forward scatter through backlit wave crests
+  let sunDir = normalize(u.sunDir.xyz);
+  let sunBacklit = pow(max(1e-5, dot(viewDir, sunDir)), 4.0) * smoothstep(-0.02, 0.25, sunDir.y);
+  let sss = vec3<f32>(0.04, 0.56, 0.62) * (sunBacklit * in.waveCrest * 0.65 * shadow * (0.35 + 0.65 * daylight));
+
+  // Combine refracted underwater scene (reefs, kelp, glowing coral, swimmers) with absorbed ocean body
+  let underwaterVis = select(1.0, 0.0, isSkyBehind);
+  var waterCol = mix(bodyCol, seabedColor * transmittance + bodyCol * (1.0 - transmittance), underwaterVis) + sss;
+
+  // Fresnel sky dome reflection + crisp GGX specular sun & moon glitter tracks
+  let fresnel = clamp(0.025 + 0.975 * pow(1.0 - ndv, 4.6), 0.025, 0.96);
+  let reflectDir = reflect(viewDir, nrm);
+  let clampedRefl = normalize(vec3<f32>(reflectDir.x, max(0.015, reflectDir.y), reflectDir.z));
+  var skyRefl = evalSkyBackdrop(clampedRefl, u, cel);
+  // Subtle starlight shimmer in nighttime water reflections
+  skyRefl = skyRefl + u.skyHorizon.rgb * (0.08 * (1.0 - ndv));
+
+  waterCol = mix(waterCol, skyRefl, fresnel * 0.88);
+
+  // Dominant shadowed directional specular glint (sun by day, moon by night)
+  var specAccum = vec3<f32>(0.0);
+  if (u.sunDir.w > 0.005) {
+    let hVec = normalize(sunDir - viewDir);
+    let ndh = max(1e-5, dot(nrm, hVec));
+    let tightGlint = pow(ndh, 480.0) * 4.2;
+    let broadGlint = pow(ndh, 96.0) * 0.20;
+    specAccum = specAccum + u.sunTint.rgb * ((tightGlint + broadGlint) * shadow * smoothstep(-0.02, 0.08, sunDir.y));
+  }
+
+  // Secondary celestial bodies (additional suns / lit moons) shimmer on the waves
+  if (MAX_SUNS > 0u) {
+    let sunCount = min(cel.counts.x, MAX_SUNS);
+    for (var si: u32 = 0u; si < sunCount; si = si + 1u) {
+      if (cel.counts.w == 0u && si == cel.counts.z) { continue; }
+      let sDir = normalize(cel.suns[si].dirAndRadius.xyz);
+      let sVis = smoothstep(-0.02, 0.08, sDir.y) * cel.suns[si].colorAndPower.w;
+      if (sVis > 0.005) {
+        let sh = normalize(sDir - viewDir);
+        let ndh = max(1e-5, dot(nrm, sh));
+        specAccum = specAccum + cel.suns[si].colorAndPower.rgb * ((pow(ndh, 360.0) * 3.0 + pow(ndh, 80.0) * 0.16) * sVis);
+      }
+    }
+  }
+  if (MAX_MOONS > 0u) {
+    let moonCount = min(cel.counts.y, MAX_MOONS);
+    for (var mi: u32 = 0u; mi < moonCount; mi = mi + 1u) {
+      if (cel.counts.w == 1u && mi == cel.counts.z) { continue; }
+      let mCol = cel.moons[mi].lightAndPhase.rgb;
+      if (mCol.r + mCol.g + mCol.b > 0.005) {
+        let mDir = normalize(cel.moons[mi].dirAndRadius.xyz);
+        let mh = normalize(mDir - viewDir);
+        let ndh = max(1e-5, dot(nrm, mh));
+        specAccum = specAccum + mCol * (pow(ndh, 240.0) * 2.5 + pow(ndh, 52.0) * 0.20);
+      }
+    }
+  }
+  waterCol = waterCol + specAccum;
+
+  // Animated lapping shoreline foam where ocean meets coastlines, islets, sea stacks & sea-beacons
+  let foamNoise = fbm2D(in.waveXZ.x * 0.38 + t * 0.14, in.waveXZ.y * 0.38 - t * 0.12, 6719u, 3);
+  let shoreBand = (1.0 - smoothstep(0.0, 1.75, vertDepth)) * select(1.0, 0.0, isSkyBehind);
+  let lapWave = sin(vertDepth * 6.8 - t * 2.6 + foamNoise * 4.2) * 0.5 + 0.5;
+  let edgeContact = (1.0 - smoothstep(0.0, 0.55, vertDepth)) * smoothstep(-0.35, 0.35, foamNoise + 0.28);
+  let foamMask = clamp(edgeContact * 0.78 + shoreBand * smoothstep(0.36, 0.80, lapWave + foamNoise * 0.42) * 0.76, 0.0, 1.0);
+  let foamLit = (vec3<f32>(0.76, 0.90, 0.96) * (u.ambientSky.rgb * 1.05 + u.sunTint.rgb * (0.90 * shadow * daylight + 0.14)));
+  waterCol = mix(waterCol, foamLit, foamMask * 0.80);
+
+  // Bioluminescent abyssal plankton shimmer (luminous cyan surf & drifting midnight sea-glow!)
+  let bioPatch = smoothstep(0.05, 0.62, fbm2D(in.waveXZ.x * 0.022 + t * 0.02, in.waveXZ.y * 0.022 - t * 0.015, 9127u, 2));
+  let bioSparkle = smoothstep(0.30, 0.78, noise2D(in.waveXZ.x * 0.45 - t * 0.35, in.waveXZ.y * 0.45 + t * 0.28, 3541u));
+  let bioTime = 0.22 + nightVis * 1.15 + cel.env.y * 0.45;
+  let bioShore = foamMask * (0.45 + 0.55 * bioPatch) * 0.65;
+  let bioCrest = pow(in.waveCrest, 2.2) * bioPatch * (0.35 + 0.65 * bioSparkle) * 0.38;
+  let bioCol = vec3<f32>(0.08, 0.88, 1.00);
+  waterCol = waterCol + bioCol * ((bioShore + bioCrest) * bioTime * (1.0 - smoothstep(90.0, 290.0, dist)));
+
+  // Seamless sky-matched aerial perspective & horizon dissolve
+  waterCol = applyAerialFog(waterCol, dist, viewDir, in.worldY, u, cel);
+
+  return vec4<f32>(waterCol, 1.0);
+}
+`;
+
+__exp.WATER_WGSL = WATER_WGSL;
+},
 /* src/main.js */
-30: (__req, __exp) => {
+34: (__req, __exp) => {
 // Main WebGPU Application Bootstrap, Multi-Pass Renderer, HUD & Menu Controller.
 const { CHUNK_WORLD_SIZE, MAX_INSTANCES_PER_SLOT, MAX_VISIBLE_PER_MESH, QUALITY_PRESETS, VIEW_DISTANCES } = __req(0);
 const { clearSeedFromUrl, parseSeedInput, randomSeed } = __req(1);
 const { CELESTIAL_BUFFER_BYTES, createCelestialSystem, evaluateCelestial, packCelestialBuffer } = __req(2);
-const { REGISTERED_BIOMES, packBiomesForGpu, evalBiomeBlend, blendAtmosphere } = __req(7);
-const { MeshRegistry } = __req(8);
-const { registerAllProps } = __req(9);
-const { registerAllEntities, StatefulEntityPool } = __req(15);
-const { registerAllStructures, gatherNearbyStructures } = __req(16);
-const { ChunkPool } = __req(21);
-const { evalCaveEnclosure } = __req(14);
-const { FlightController } = __req(22);
-const { ProceduralAudio } = __req(23);
-const { mat4PerspectiveZO, mat4LookAt, mat4Mul, mat4Invert, extractFrustumPlanesZO, buildSnappedShadowMatrix } = __req(24);
-const { TERRAIN_WGSL } = __req(25);
-const { SHADOW_WGSL } = __req(26);
-const { INSTANCES_WGSL } = __req(27);
-const { CULL_INSTANCES_WGSL } = __req(28);
-const { SKY_AND_POST_WGSL, POST_WGSL } = __req(29);
+const { REGISTERED_BIOMES, packBiomesForGpu, evalBiomeBlend, blendAtmosphere } = __req(8);
+const { MeshRegistry } = __req(9);
+const { registerAllProps } = __req(10);
+const { registerAllEntities, StatefulEntityPool } = __req(18);
+const { registerAllStructures, gatherNearbyStructures } = __req(19);
+const { ChunkPool } = __req(24);
+const { evalCaveEnclosure } = __req(17);
+const { FlightController } = __req(25);
+const { ProceduralAudio } = __req(26);
+const { mat4PerspectiveZO, mat4LookAt, mat4Mul, mat4Invert, extractFrustumPlanesZO, buildSnappedShadowMatrix } = __req(27);
+const { TERRAIN_WGSL } = __req(28);
+const { SHADOW_WGSL } = __req(29);
+const { INSTANCES_WGSL } = __req(30);
+const { CULL_INSTANCES_WGSL } = __req(31);
+const { SKY_AND_POST_WGSL, POST_WGSL } = __req(32);
+const { WATER_WGSL } = __req(33);
 
 const UNIFORM_ALIGN = 256;
 const MAX_DYNAMIC_INSTANCES = 512;
@@ -6916,6 +7982,53 @@ class AlienWorldApp {
       usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT,
     });
     this.dummyView = this.dummyTex.createView();
+
+    // Concentric radially-graded ocean surface mesh (dense swells near camera, smooth out to horizon)
+    const angSegs = 128;
+    const radRings = 88;
+    const waterVerts = new Float32Array((1 + radRings * angSegs) * 2);
+    waterVerts[0] = 0.0;
+    waterVerts[1] = 0.0;
+    let vOff = 2;
+    for (let r = 1; r <= radRings; r++) {
+      const t = r / radRings;
+      const rad = Math.pow(t, 2.15);
+      for (let a = 0; a < angSegs; a++) {
+        const ang = (a / angSegs) * Math.PI * 2;
+        waterVerts[vOff++] = Math.cos(ang) * rad;
+        waterVerts[vOff++] = Math.sin(ang) * rad;
+      }
+    }
+    const waterIdx = [];
+    // Inner fan connecting center vertex 0 to first ring
+    for (let a = 0; a < angSegs; a++) {
+      const next = (a + 1) % angSegs;
+      waterIdx.push(0, 1 + next, 1 + a);
+    }
+    // Concentric rings
+    for (let r = 0; r < radRings - 1; r++) {
+      const row0 = 1 + r * angSegs;
+      const row1 = 1 + (r + 1) * angSegs;
+      for (let a = 0; a < angSegs; a++) {
+        const next = (a + 1) % angSegs;
+        waterIdx.push(row0 + a, row0 + next, row1 + next);
+        waterIdx.push(row0 + a, row1 + next, row1 + a);
+      }
+    }
+    const waterIdxArr = new Uint32Array(waterIdx);
+    this.waterIndexCount = waterIdxArr.length;
+    this.waterVB = dev.createBuffer({
+      label: 'ocean-water-vb',
+      size: waterVerts.byteLength,
+      usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+    });
+    dev.queue.writeBuffer(this.waterVB, 0, waterVerts);
+    this.waterIB = dev.createBuffer({
+      label: 'ocean-water-ib',
+      size: waterIdxArr.byteLength,
+      usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+    });
+    dev.queue.writeBuffer(this.waterIB, 0, waterIdxArr);
   }
 
   _createPipelines() {
@@ -6957,7 +8070,7 @@ class AlienWorldApp {
     this.terrainGlobalBGL = dev.createBindGroupLayout({
       entries: [
         { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
+        { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
         { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
         { binding: 3, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'comparison' } },
         { binding: 4, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
@@ -7105,6 +8218,39 @@ class AlienWorldApp {
       depthStencil: { format: 'depth32float', depthWriteEnabled: false, depthCompare: 'less-equal' },
     });
 
+    // 7b. Bioluminescent Ocean Water Surface Pipeline (reads scene color copy + depth for refraction & foam)
+    const waterMod = dev.createShaderModule({ label: 'water-mod', code: WATER_WGSL });
+    this.waterBGL = dev.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+        { binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
+        { binding: 4, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'comparison' } },
+        { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+        { binding: 6, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
+        { binding: 7, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+      ],
+    });
+    this.waterPipeline = dev.createRenderPipeline({
+      label: 'water-pipeline',
+      layout: dev.createPipelineLayout({ bindGroupLayouts: [this.waterBGL] }),
+      vertex: {
+        module: waterMod,
+        entryPoint: 'vs_water',
+        buffers: [{
+          arrayStride: 8,
+          attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x2' }],
+        }],
+      },
+      fragment: {
+        module: waterMod,
+        entryPoint: 'fs_water',
+        targets: [{ format: 'rgba16float' }],
+      },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+    });
+
     // 8. HDR Post-Processing Pipelines (Bright, Blur, Composite)
     const postMod = dev.createShaderModule({ label: 'post-mod', code: POST_WGSL });
     this.postBGL = dev.createBindGroupLayout({
@@ -7206,7 +8352,25 @@ class AlienWorldApp {
     });
 
     this.statefulPool.resize(preset.statefulCreatures);
+    this._rebuildWaterBindGroup();
     this._warmupFrames = 32;
+  }
+
+  _rebuildWaterBindGroup() {
+    if (!this.waterBGL || !this.shadowView || !this.sceneCopyView || !this.depthView) return;
+    this.waterBG = this.device.createBindGroup({
+      layout: this.waterBGL,
+      entries: [
+        { binding: 0, resource: { buffer: this.globalUniformBuffer } },
+        { binding: 1, resource: { buffer: this.biomeGpuBuffer } },
+        { binding: 2, resource: { buffer: this.celestialUniformBuffer } },
+        { binding: 3, resource: this.shadowView },
+        { binding: 4, resource: this.shadowSampler },
+        { binding: 5, resource: this.sceneCopyView },
+        { binding: 6, resource: this.depthView },
+        { binding: 7, resource: this.linearSampler },
+      ],
+    });
   }
 
   _resize() {
@@ -7228,6 +8392,7 @@ class AlienWorldApp {
     });
 
     if (this.hdrTex) this.hdrTex.destroy();
+    if (this.sceneCopyTex) this.sceneCopyTex.destroy();
     if (this.depthTex) this.depthTex.destroy();
     if (this.bloomATex) this.bloomATex.destroy();
     if (this.bloomBTex) this.bloomBTex.destroy();
@@ -7236,9 +8401,17 @@ class AlienWorldApp {
       label: 'hdr-color',
       size: [w, h],
       format: 'rgba16float',
-      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC,
     });
     this.hdrView = this.hdrTex.createView();
+
+    this.sceneCopyTex = this.device.createTexture({
+      label: 'hdr-scene-copy',
+      size: [w, h],
+      format: 'rgba16float',
+      usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    this.sceneCopyView = this.sceneCopyTex.createView();
 
     this.depthTex = this.device.createTexture({
       label: 'main-depth',
@@ -7311,6 +8484,8 @@ class AlienWorldApp {
         { binding: 5, resource: this.linearSampler },
       ],
     });
+
+    this._rebuildWaterBindGroup();
   }
 
   _bindMenuUi() {
@@ -7446,6 +8621,7 @@ class AlienWorldApp {
         totalGenerated: this.chunkPool.totalGenerated,
         fps: Math.round(this.fpsSmooth),
         biomeCount: this.biomeCount,
+        biomeId: REGISTERED_BIOMES[evalBiomeBlend(this.flight.worldX, this.flight.worldZ, this.worldSeed).b0].id,
         celestialTime: this.celestialTime,
         timeScale: this.timeScale,
         sunCount: this.celestialSystem.sunCount,
@@ -7455,6 +8631,27 @@ class AlienWorldApp {
       }),
       teleport: (wx, wz) => {
         this.flight.spawnAt(wx, wz, this.worldSeed);
+        this.statefulPool.clear();
+        this._structTimer = 0;
+        this._warmupFrames = 32;
+      },
+      findBiome: (targetId, step = 180, maxRings = 40) => {
+        const targetIdx = REGISTERED_BIOMES.findIndex((b) => b.id === targetId);
+        if (targetIdx < 0) return null;
+        for (let r = 0; r <= maxRings; r++) {
+          for (let dz = -r; dz <= r; dz++) {
+            for (let dx = -r; dx <= r; dx++) {
+              if (r > 0 && Math.abs(dx) !== r && Math.abs(dz) !== r) continue;
+              const wx = dx * step;
+              const wz = dz * step;
+              const bl = evalBiomeBlend(wx, wz, this.worldSeed);
+              if (bl.b0 === targetIdx && bl.w0 > 0.88) {
+                return { wx, wz, w0: bl.w0 };
+              }
+            }
+          }
+        }
+        return null;
       },
       setViewDistance: (val) => {
         if (!VIEW_DISTANCES[val]) return;
@@ -7649,7 +8846,7 @@ class AlienWorldApp {
     const atm = celState.atmosphere;
     const targetCave = evalCaveEnclosure(wx, wy, wz, this.worldSeed);
     this.caveEnclosureSmooth += (targetCave - this.caveEnclosureSmooth) * Math.min(1.0, dt * 3.5);
-    this.audio.update(dt, this.flight.speed, biomeBlend, this.caveEnclosureSmooth);
+    this.audio.update(dt, this.flight.speed, biomeBlend, this.caveEnclosureSmooth, wy);
 
     // 3. Update hybrid stateful SDF-aware creatures & sparse deterministic structures
     const preset = QUALITY_PRESETS[this.qualityKey];
@@ -7853,6 +9050,29 @@ class AlienWorldApp {
     mainPass.draw(3);
     mainPass.end();
 
+    // 8e. Copy opaque scene HDR color for refracted translucent shallows, then render Ocean Water Surface
+    if (this.waterBG) {
+      encoder.copyTextureToTexture(
+        { texture: this.hdrTex },
+        { texture: this.sceneCopyTex },
+        [this.width, this.height, 1]
+      );
+      const waterPass = encoder.beginRenderPass({
+        label: 'ocean-water-pass',
+        colorAttachments: [{
+          view: this.hdrView,
+          loadOp: 'load',
+          storeOp: 'store',
+        }],
+      });
+      waterPass.setPipeline(this.waterPipeline);
+      waterPass.setBindGroup(0, this.waterBG);
+      waterPass.setVertexBuffer(0, this.waterVB);
+      waterPass.setIndexBuffer(this.waterIB, 'uint32');
+      waterPass.drawIndexed(this.waterIndexCount);
+      waterPass.end();
+    }
+
     // 9. Post-Processing Passes (Bright -> BlurH -> BlurV -> Composite + Volumetric Sun Shafts + ACES)
     this._writePostUniforms(viewProj, camLocal, forward, preset.volumetricsSteps, celState);
 
@@ -7995,7 +9215,7 @@ function __req(id) {
   __mods[id](__req, exp);
   return exp;
 }
-__req(30);
+__req(34);
 })();
 </script>
 </body>

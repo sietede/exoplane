@@ -211,8 +211,8 @@ export function pickCellBiome(rx, rz, seed) {
   return bestIdx;
 }
 
-// Domain-Warped Power Diagram (Laguerre-Voronoi) biome blend evaluator (exact CPU mirror of WGSL).
-// Returns top-3 biome indices + normalized weights (w0 + w1 + w2 == 1).
+// Domain-Warped 4x4 Power Diagram (Laguerre-Voronoi) biome blend evaluator (exact CPU mirror of WGSL).
+// Compact C1 smoothstep kernel over 16 neighbors + 4-way deduplicated sorting => ZERO boundary discontinuities.
 export function evalBiomeBlend(wx, wz, seed) {
   const warpFreq = 0.00072;
   const warpAmp = 185.0;
@@ -222,11 +222,13 @@ export function evalBiomeBlend(wx, wz, seed) {
   const gx = Math.floor(px / BIOME_CELL_SIZE);
   const gz = Math.floor(pz / BIOME_CELL_SIZE);
 
-  let s0 = 1e30, s1 = 1e30, s2 = 1e30;
-  let b0 = 0, b1 = 0, b2 = 0;
+  const scores = new Float64Array(16);
+  const bids = new Int32Array(16);
+  let sMin = 1e30;
+  let k = 0;
 
-  for (let dz = -1; dz <= 1; dz++) {
-    for (let dx = -1; dx <= 1; dx++) {
+  for (let dz = -1; dz <= 2; dz++) {
+    for (let dx = -1; dx <= 2; dx++) {
       const cx = gx + dx;
       const cz = gz + dz;
       const hA = hash2i(cx, cz, (seed ^ 0x13579BDF) >>> 0);
@@ -237,62 +239,77 @@ export function evalBiomeBlend(wx, wz, seed) {
       const sz = (cz + 0.15 + 0.70 * hashToFloat01(hB)) * BIOME_CELL_SIZE;
 
       // Skewed power radius creates highly variable biome areas (~150 m pockets to 2+ km expanses)
-      const rr = Math.pow(hashToFloat01(hR), 1.35) * 0.65 * BIOME_CELL_SIZE;
+      const rr = Math.pow(hashToFloat01(hR), 1.35) * 0.58 * BIOME_CELL_SIZE;
       const ddx = px - sx;
       const ddz = pz - sz;
-      const score = ddx * ddx + ddz * ddz - rr * rr;
-      const bIdx = pickCellBiome(cx, cz, seed);
+      const sc = ddx * ddx + ddz * ddz - rr * rr;
+      scores[k] = sc;
+      bids[k] = pickCellBiome(cx, cz, seed);
+      if (sc < sMin) sMin = sc;
+      k++;
+    }
+  }
 
-      if (score < s0) {
-        s2 = s1; b2 = b1;
-        s1 = s0; b1 = b0;
-        s0 = score; b0 = bIdx;
-      } else if (score < s1) {
-        s2 = s1; b2 = b1;
-        s1 = score; b1 = bIdx;
-      } else if (score < s2) {
-        s2 = score; b2 = bIdx;
+  // Compact C1 smoothstep kernel (~115 m wide transition strip; strictly 0 before cells leave 4x4 window)
+  const blendWidth = 240.0 * BIOME_CELL_SIZE;
+  const ids = [0, 0, 0, 0];
+  const ws = [0.0, 0.0, 0.0, 0.0];
+  let used = 0;
+
+  for (let i = 0; i < 16; i++) {
+    const t = Math.max(0.0, 1.0 - (scores[i] - sMin) / blendWidth);
+    if (t <= 0.0) continue;
+    const wi = t * t * (3.0 - 2.0 * t);
+    const bi = bids[i];
+
+    let found = -1;
+    for (let j = 0; j < used; j++) {
+      if (ids[j] === bi) { found = j; break; }
+    }
+    if (found >= 0) {
+      ws[found] += wi;
+    } else if (used < 4) {
+      ids[used] = bi;
+      ws[used] = wi;
+      used++;
+    } else {
+      let minIdx = 0;
+      for (let j = 1; j < 4; j++) if (ws[j] < ws[minIdx]) minIdx = j;
+      if (wi > ws[minIdx]) {
+        ids[minIdx] = bi;
+        ws[minIdx] = wi;
       }
     }
   }
 
-  // Smooth exponential weights across transition strip
-  const blendScale = 75.0 * BIOME_CELL_SIZE;
-  let w0 = 1.0;
-  let w1 = Math.exp(-Math.max(0.0, s1 - s0) / blendScale);
-  let w2 = Math.exp(-Math.max(0.0, s2 - s0) / blendScale);
-  const invSum = 1.0 / (w0 + w1 + w2);
-  w0 *= invSum;
-  w1 *= invSum;
-  w2 *= invSum;
-
-  // Merge duplicate biome IDs so adjacent same-biome cells form unified mega-regions
-  if (b1 === b0) { w0 += w1; w1 = 0; }
-  if (b2 === b0) { w0 += w2; w2 = 0; }
-  else if (b2 === b1) { w1 += w2; w2 = 0; }
-
-  // Ensure b0 is always the dominant biome
-  if (w1 > w0) {
-    const tb = b0; b0 = b1; b1 = tb;
-    const tw = w0; w0 = w1; w1 = tw;
-  }
-  if (w2 > w0) {
-    const tb = b0; b0 = b2; b2 = tb;
-    const tw = w0; w0 = w2; w2 = tw;
+  // Sort top-4 unique biomes descending by weight
+  for (let i = 0; i < 3; i++) {
+    for (let j = i + 1; j < 4; j++) {
+      if (ws[j] > ws[i]) {
+        const tb = ids[i]; ids[i] = ids[j]; ids[j] = tb;
+        const tw = ws[i]; ws[i] = ws[j]; ws[j] = tw;
+      }
+    }
   }
 
-  return { b0, b1, b2, w0, w1, w2 };
+  const sum = ws[0] + ws[1] + ws[2] + ws[3];
+  const invSum = sum > 0.0 ? (1.0 / sum) : 1.0;
+  return {
+    b0: ids[0], b1: ids[1], b2: ids[2], b3: ids[3],
+    w0: ws[0] * invSum, w1: ws[1] * invSum, w2: ws[2] * invSum, w3: ws[3] * invSum,
+  };
 }
 
-// Blend any numeric atmosphere/audio/terrain property smoothly using biome blend weights.
+// Blend any numeric atmosphere/audio/terrain property smoothly using 4-way biome blend weights.
 export function blendAtmosphere(blend) {
   const a0 = REGISTERED_BIOMES[blend.b0].atmosphere;
   const a1 = REGISTERED_BIOMES[blend.b1].atmosphere;
   const a2 = REGISTERED_BIOMES[blend.b2].atmosphere;
+  const a3 = REGISTERED_BIOMES[blend.b3].atmosphere;
   const mix3 = (k) => [
-    a0[k][0] * blend.w0 + a1[k][0] * blend.w1 + a2[k][0] * blend.w2,
-    a0[k][1] * blend.w0 + a1[k][1] * blend.w1 + a2[k][1] * blend.w2,
-    a0[k][2] * blend.w0 + a1[k][2] * blend.w1 + a2[k][2] * blend.w2,
+    a0[k][0] * blend.w0 + a1[k][0] * blend.w1 + a2[k][0] * blend.w2 + a3[k][0] * blend.w3,
+    a0[k][1] * blend.w0 + a1[k][1] * blend.w1 + a2[k][1] * blend.w2 + a3[k][1] * blend.w3,
+    a0[k][2] * blend.w0 + a1[k][2] * blend.w1 + a2[k][2] * blend.w2 + a3[k][2] * blend.w3,
   ];
   return {
     skyZenith: mix3('skyZenith'),
@@ -301,6 +318,6 @@ export function blendAtmosphere(blend) {
     sunTint: mix3('sunTint'),
     ambientSky: mix3('ambientSky'),
     ambientGround: mix3('ambientGround'),
-    fogDensity: a0.fogDensity * blend.w0 + a1.fogDensity * blend.w1 + a2.fogDensity * blend.w2,
+    fogDensity: a0.fogDensity * blend.w0 + a1.fogDensity * blend.w1 + a2.fogDensity * blend.w2 + a3.fogDensity * blend.w3,
   };
 }
