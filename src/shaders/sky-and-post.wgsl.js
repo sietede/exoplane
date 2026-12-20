@@ -258,18 +258,19 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
               let ringAlbedo = mix(ringAlbedoBase, ringAlbedoBase * vec3<f32>(0.80, 0.78, 0.84), rFrac);
               let viewSide = -denom; // dot(-dir, ringNormal)
 
-              // Shadowed rings drop cleanly to 0 so planet umbra cuts a razor-sharp dark shadow
-              var ringLightSum = vec3<f32>(0.0);
+              // Subtle nighttime-only bounce keeps shadowed ringlets faintly traceable in planet umbra
+              // instead of looking erased, while staying 0 in daylight so daytime sky has zero smudge.
+              var ringLightSum = vec3<f32>(0.048, 0.052, 0.068) * nightVis;
               if (MAX_SUNS > 0u && cel.counts.x > 0u) {
                 let sunCount = min(cel.counts.x, MAX_SUNS);
                 for (var si: u32 = 0u; si < sunCount; si = si + 1u) {
                   let sDir = normalize(cel.suns[si].dirAndRadius.xyz);
                   let sCol = cel.suns[si].colorAndPower.rgb * min(cel.suns[si].colorAndPower.w, 1.0);
 
-                  // Exact cylindrical umbra shadow cast by the planet sphere onto its rings
+                  // Cylindrical umbra shadow with soft atmospheric penumbra cast by the planet onto its rings
                   let proj = dot(hitR, sDir);
                   let perpSq = max(0.0, dot(hitR, hitR) - proj * proj);
-                  let ringSunVis = select(1.0, smoothstep(0.96, 1.03, sqrt(perpSq)), proj < 0.0);
+                  let ringSunVis = select(1.0, smoothstep(0.93, 1.05, sqrt(perpSq)), proj < 0.0);
 
                   // Smooth solar incidence + front-lit reflection vs. backlit icy scattering + planetshine
                   let sunSide = dot(sDir, ringNormal);
