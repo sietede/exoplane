@@ -81,8 +81,7 @@ class AlienWorldApp {
   }
 
   _detectDefaultQuality() {
-    const touch = ('ontouchstart' in window) || (navigator.maxTouchPoints > 0);
-    return touch ? 'low' : 'medium';
+    return 'high';
   }
 
   async init() {
@@ -712,6 +711,7 @@ class AlienWorldApp {
     const seedInput = document.getElementById('seed-input');
     const seedRandBtn = document.getElementById('seed-rand');
     const qualityBtns = document.querySelectorAll('[data-quality]');
+    const autopilotToggle = document.getElementById('autopilot-toggle');
     const horizonToggle = document.getElementById('horizon-toggle');
     const horizonDesc = document.getElementById('horizon-desc');
     const muteToggle = document.getElementById('mute-toggle');
@@ -767,6 +767,10 @@ class AlienWorldApp {
       });
     });
 
+    autopilotToggle.addEventListener('change', () => {
+      this.flight.setAutoFlight(autopilotToggle.checked);
+    });
+
     horizonToggle.addEventListener('change', () => {
       this.extendedHorizon = horizonToggle.checked;
       updateHorizonDesc();
@@ -789,6 +793,7 @@ class AlienWorldApp {
       getTelemetry: () => ({
         seed: this.worldSeed,
         quality: this.qualityKey,
+        autoFlight: this.flight.autoFlight,
         extendedHorizon: this.extendedHorizon,
         worldX: this.flight.worldX,
         worldY: this.flight.worldY,
@@ -878,11 +883,16 @@ class AlienWorldApp {
 
   _updateAutoFlyHud() {
     const hudHint = document.getElementById('hud-br');
-    if (!hudHint) return;
-    hudHint.textContent = this.flight.autoFlight
-      ? '[A] Autopilot ON · [H] HUD · [Esc] Menu'
-      : '[A] Autopilot · [H] HUD · [Esc] Menu';
-    hudHint.style.color = this.flight.autoFlight ? '#4cf2d6' : '';
+    if (hudHint) {
+      hudHint.textContent = this.flight.autoFlight
+        ? '[A] Autopilot ON · [H] HUD · [Esc] Menu'
+        : '[A] Autopilot · [H] HUD · [Esc] Menu';
+      hudHint.style.color = this.flight.autoFlight ? '#4cf2d6' : '';
+    }
+    const autopilotToggle = document.getElementById('autopilot-toggle');
+    if (autopilotToggle) {
+      autopilotToggle.checked = this.flight.autoFlight;
+    }
   }
 
   _uploadDynamicInstances(originChunkX, originChunkY, originChunkZ) {

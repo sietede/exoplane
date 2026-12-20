@@ -189,7 +189,7 @@
       <div id="hud-coords">X 0 m · Z 0 m · ALT 0 m</div>
       <div id="hud-nav" class="hud-sub">N 000° · 0 m/s</div>
     </div>
-    <div id="hud-br" class="hud-box">[A] Autopilot · [H] HUD · [Esc] Menu</div>
+    <div id="hud-br" class="hud-box" style="color: #4cf2d6;">[A] Autopilot ON · [H] HUD · [Esc] Menu</div>
   </div>
 
   <!-- Start / Pause Overlay -->
@@ -215,10 +215,18 @@
         <div class="field-label"><span>Quality Preset</span></div>
         <div class="seg-group">
           <button class="seg-btn" data-quality="low">Low</button>
-          <button class="seg-btn active" data-quality="medium">Medium</button>
-          <button class="seg-btn" data-quality="high">High</button>
+          <button class="seg-btn" data-quality="medium">Medium</button>
+          <button class="seg-btn active" data-quality="high">High</button>
         </div>
       </div>
+
+      <label class="toggle-row">
+        <div class="toggle-meta">
+          <span>Autopilot</span>
+          <span class="toggle-desc">Smooth autonomous flight · toggle with [A]</span>
+        </div>
+        <input id="autopilot-toggle" type="checkbox" checked />
+      </label>
 
       <label class="toggle-row">
         <div class="toggle-meta">

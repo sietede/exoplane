@@ -24,7 +24,7 @@ export class FlightController {
     this.speed = 0.0;
     this.boosting = false;
     this.active = false; // true while flying
-    this.autoFlight = false; // smooth autonomous exploration mode (toggled via A)
+    this.autoFlight = true; // smooth autonomous exploration mode (ON by default, toggled via A or Esc menu)
     this.isTouchDevice = ('ontouchstart' in window) || (navigator.maxTouchPoints > 0);
 
     // Smooth non-deterministic Autopilot state (moves in look direction; click-drag redirects course)

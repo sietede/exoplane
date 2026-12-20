@@ -189,7 +189,7 @@
       <div id="hud-coords">X 0 m · Z 0 m · ALT 0 m</div>
       <div id="hud-nav" class="hud-sub">N 000° · 0 m/s</div>
     </div>
-    <div id="hud-br" class="hud-box">[A] Autopilot · [H] HUD · [Esc] Menu</div>
+    <div id="hud-br" class="hud-box" style="color: #4cf2d6;">[A] Autopilot ON · [H] HUD · [Esc] Menu</div>
   </div>
 
   <!-- Start / Pause Overlay -->
@@ -215,10 +215,18 @@
         <div class="field-label"><span>Quality Preset</span></div>
         <div class="seg-group">
           <button class="seg-btn" data-quality="low">Low</button>
-          <button class="seg-btn active" data-quality="medium">Medium</button>
-          <button class="seg-btn" data-quality="high">High</button>
+          <button class="seg-btn" data-quality="medium">Medium</button>
+          <button class="seg-btn active" data-quality="high">High</button>
         </div>
       </div>
+
+      <label class="toggle-row">
+        <div class="toggle-meta">
+          <span>Autopilot</span>
+          <span class="toggle-desc">Smooth autonomous flight · toggle with [A]</span>
+        </div>
+        <input id="autopilot-toggle" type="checkbox" checked />
+      </label>
 
       <label class="toggle-row">
         <div class="toggle-meta">
@@ -3754,7 +3762,7 @@ class FlightController {
     this.speed = 0.0;
     this.boosting = false;
     this.active = false; // true while flying
-    this.autoFlight = false; // smooth autonomous exploration mode (toggled via A)
+    this.autoFlight = true; // smooth autonomous exploration mode (ON by default, toggled via A or Esc menu)
     this.isTouchDevice = ('ontouchstart' in window) || (navigator.maxTouchPoints > 0);
 
     // Smooth non-deterministic Autopilot state (moves in look direction; click-drag redirects course)
@@ -5730,8 +5738,7 @@ class AlienWorldApp {
   }
 
   _detectDefaultQuality() {
-    const touch = ('ontouchstart' in window) || (navigator.maxTouchPoints > 0);
-    return touch ? 'low' : 'medium';
+    return 'high';
   }
 
   async init() {
@@ -6361,6 +6368,7 @@ class AlienWorldApp {
     const seedInput = document.getElementById('seed-input');
     const seedRandBtn = document.getElementById('seed-rand');
     const qualityBtns = document.querySelectorAll('[data-quality]');
+    const autopilotToggle = document.getElementById('autopilot-toggle');
     const horizonToggle = document.getElementById('horizon-toggle');
     const horizonDesc = document.getElementById('horizon-desc');
     const muteToggle = document.getElementById('mute-toggle');
@@ -6416,6 +6424,10 @@ class AlienWorldApp {
       });
     });
 
+    autopilotToggle.addEventListener('change', () => {
+      this.flight.setAutoFlight(autopilotToggle.checked);
+    });
+
     horizonToggle.addEventListener('change', () => {
       this.extendedHorizon = horizonToggle.checked;
       updateHorizonDesc();
@@ -6438,6 +6450,7 @@ class AlienWorldApp {
       getTelemetry: () => ({
         seed: this.worldSeed,
         quality: this.qualityKey,
+        autoFlight: this.flight.autoFlight,
         extendedHorizon: this.extendedHorizon,
         worldX: this.flight.worldX,
         worldY: this.flight.worldY,
@@ -6527,11 +6540,16 @@ class AlienWorldApp {
 
   _updateAutoFlyHud() {
     const hudHint = document.getElementById('hud-br');
-    if (!hudHint) return;
-    hudHint.textContent = this.flight.autoFlight
-      ? '[A] Autopilot ON · [H] HUD · [Esc] Menu'
-      : '[A] Autopilot · [H] HUD · [Esc] Menu';
-    hudHint.style.color = this.flight.autoFlight ? '#4cf2d6' : '';
+    if (hudHint) {
+      hudHint.textContent = this.flight.autoFlight
+        ? '[A] Autopilot ON · [H] HUD · [Esc] Menu'
+        : '[A] Autopilot · [H] HUD · [Esc] Menu';
+      hudHint.style.color = this.flight.autoFlight ? '#4cf2d6' : '';
+    }
+    const autopilotToggle = document.getElementById('autopilot-toggle');
+    if (autopilotToggle) {
+      autopilotToggle.checked = this.flight.autoFlight;
+    }
   }
 
   _uploadDynamicInstances(originChunkX, originChunkY, originChunkZ) {

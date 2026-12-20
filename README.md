@@ -9,7 +9,7 @@ A 100% client-side, zero-dependency **WebGPU + WGSL + Web Audio** procedural 3D 
 - **Infinite World, Flat Memory:** Fixed-capacity GPU chunk pool continuously recycles VRAM as you fly, with floating-origin coordinates and deterministic integer lattice hashing driven by an editable **World Seed** (synced to `?seed=`).
 - **Modular Shifting Biomes:** Four isolated biome plugins (*Bioluminescent Fungal Basin*, *Crystalline Shatterlands*, *Ochre Arches & Cavern Reef*, *Veridian Overhangs*) blended smoothly via Domain-Warped Power-Voronoi + Rendezvous Hashing across widely varying region sizes (~150 m pockets to 2+ km expanses).
 - **Toggleable Extended Horizon:** Defaults to **Pure 3D Voxels** (`160 m` ceiling + atmospheric close mist), with a live `[Esc]` toggle to enable a world-locked 2.5 km nested square clipmap (`350 m` soft ceiling).
-- **Always-Upright 6-DOF Flight & Steerable Autopilot:** Weightless hover physics (starting at `15 m/s`) with zero-memory CPU SDF sliding collision and non-capturing click-drag mouse steering. Press **`A`** anytime to toggle smooth autonomous exploration (`<= 40 m` AGL)—click-and-drag (or use arrow/vertical keys) whenever you want to redirect its course.
+- **Always-Upright 6-DOF Flight & Steerable Autopilot:** Weightless hover physics (starting at `15 m/s`) with zero-memory CPU SDF sliding collision and non-capturing click-drag mouse steering. **Autopilot** is enabled by default for smooth autonomous exploration (`<= 40 m` AGL)—click-and-drag (or use arrow/vertical keys) to redirect its course, or toggle it anytime with **`A`** or from the **`Esc`** menu.
 - **Atmosphere, Shadows, Life & Sound:** Physically ray-traced ringed gas giant with dual planet/ring shadows, volumetric sun shafts, HDR bloom + ACES tonemapping, cast & receive shadows on flora/structures/creatures, and a procedural Web Audio soundscape.
 
 ## Controls
@@ -20,9 +20,9 @@ A 100% client-side, zero-dependency **WebGPU + WGSL + Web Audio** procedural 3D 
 | `ArrowLeft` / `ArrowRight` / `D` | Strafe left / right (in Autopilot: curve trajectory left / right) |
 | `Space` / `Shift` | Ascend / descend (in Autopilot: nudge cruising altitude) |
 | `Mouse Wheel` / `Ctrl` / `Right-Click` | Adjust cruise speed / boost |
-| `A` | Toggle Autopilot ON / OFF |
+| `A` | Toggle Autopilot ON / OFF (ON by default) |
 | `H` | Toggle minimal HUD |
-| `Esc` | Pause menu (World Seed, Quality Preset, Extended Horizon, Audio Mute) |
+| `Esc` | Pause menu (World Seed, Quality Preset [High default], Autopilot, Extended Horizon, Audio Mute) |
 
 ## Running Locally
 Requires a WebGPU-capable modern browser (Chrome, Edge, Safari, or Firefox with WebGPU enabled):

@@ -316,12 +316,12 @@ Controlled by a live boolean toggle `extendedHorizon` in the start/`Esc` menu:
   * `ArrowLeft / ArrowRight` (and `D`) — Strafe left / right horizontally.
   * `Space` / `E` — Ascend vertically (`+Y`); `Shift` / `Q` / `C` — Descend vertically (`-Y`).
   * `Ctrl` or `Right-Click` — Speed boost; `Mouse Wheel` adjusts base cruise speed (`6..95 m/s`, **default `15 m/s`**).
-  * **`A` — Toggle Autopilot ON / OFF** directly in-flight (reflected immediately in the bottom-right HUD legend).
+  * **`A` — Toggle Autopilot ON / OFF** directly in-flight (**ON by default**, reflected in both the bottom-right HUD legend and the `Esc` menu).
   * `H` — Toggle minimal HUD visibility.
-  * `Esc` — Pause flight & open overlay (seed, quality, Extended Horizon toggle, audio mute).
+  * `Esc` — Pause flight & open overlay (seed, quality [High default], Autopilot toggle, Extended Horizon toggle, audio mute).
 * **Controls (Mobile Touch — auto-shown only on touch devices):**
   * Left-side translucent thumbpad for movement + right-side drag to steer + vertical up/down touch pills + top Menu pill.
-* **Steerable Autonomous Exploration — Autopilot (`A`):**
+* **Steerable Autonomous Exploration — Autopilot (`A`, ON by default):**
   * **Smooth human-like flight (non-deterministic):** Always moves in the direction it is looking, cruising mostly straight for scenic stretches (`4.5–11 s`) interspersed with eased random sweeping curves and subtle organic speed cadence.
   * **Low-altitude silky contour following (`<= 40 m` AGL):** Smoothly varies target height between `13–32 m` above ground using 4-point look-ahead terrain averaging plus double-stage exponential smoothing on target altitude and vertical velocity—producing calm, Steadicam-like altitude transitions without vertical bobbing.
   * **Proactive 3D SDF cliff avoidance:** Casts forward/left/right CPU SDF feelers (`evalDensity`) to curve smoothly around spires, ridges, and canyon walls well before collision.
@@ -388,10 +388,11 @@ Every renderable prop, creature, or structure registers a standardized **`MeshHa
   * Clean glassmorphic card over the live-rendered animated world:
     * Title + brief tagline
     * **World Seed** text/number input + Randomize (`↻`) button
-    * **Quality Preset** segmented toggle: `Low` | `Medium` | `High`
-    * **Extended Horizon** toggle (`ON`: 350 m ceiling + 2.5 km vista / `OFF`: 160 m ceiling + pure 3D voxels)
+    * **Quality Preset** segmented toggle: `Low` | `Medium` | `High` (**`High` default**)
+    * **Autopilot** toggle (**`ON` default**, stays synced with the in-flight `A` shortcut and HUD badge)
+    * **Extended Horizon** toggle (`ON`: 350 m ceiling + 2.5 km vista / **`OFF` default**: 160 m ceiling + pure 3D voxels)
     * **Mute Soundscape** toggle
-    * Compact keybind legend (`W/S/Arrows` Fly · `Mouse` Steer · `Space/Shift` Up/Down · `A` Autopilot · `Scroll` Speed · `H` HUD · `Esc` Menu)
+    * Compact keybind legend (`W/S/Arrows` Fly · `Click-Drag` Steer · `Space/Shift` Up/Down · `A` Autopilot · `Scroll` Speed · `H` HUD · `Esc` Menu)
     * Primary button: **Explore Planet** / **Resume Flight**
 * **In-Flight Minimal HUD (toggleable via `H`, crisp monospace, translucent, zero obstruction):**
   * **Top-Left:** Biome accent dot + **Biome Name** (`Biome A → Biome B` during transitions) + `SEED <id>`.
