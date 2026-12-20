@@ -2,6 +2,7 @@
 // Drives zero-memory 6-DOF sliding collision, safe spawning, structure placement,
 // cave acoustics, and stateful SDF-aware creatures.
 
+import { SEA_LEVEL } from '../config.js';
 import { REGISTERED_BIOMES, evalBiomeBlend } from '../biomes/index.js';
 import { fbm2D, ridged2D, fbm3D, noise3D } from '../seed.js';
 
@@ -164,7 +165,7 @@ export function evalCaveEnclosure(x, y, z, seed) {
 // Find a guaranteed open-air spawn point above (x, z) with a great view
 export function findSafeSpawnY(x, z, seed) {
   const { height } = evalMacroHeight(x, z, seed);
-  let y = Math.max(22.0, height + 24.0);
+  let y = Math.max(22.0, Math.max(SEA_LEVEL, height) + 24.0);
   for (let iter = 0; iter < 40; iter++) {
     if (evalDensity(x, y, z, seed) > 10.0 && evalDensity(x, y - 5.0, z, seed) > 4.0) {
       return y;

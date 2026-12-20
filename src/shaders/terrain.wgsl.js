@@ -187,6 +187,11 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
   let upMask = smoothstep(0.46, 0.82, bumpN.y + macroVar * 0.24) * (1.0 - cave * 0.80);
   albedo = mix(albedo, topCoverColor, upMask * 0.84);
 
+  // Wet tidal shoreline band (dark glossy wet rock from SEA_LEVEL up to +2.4 m)
+  let wetT = 1.0 - smoothstep(SEA_LEVEL - 0.4, SEA_LEVEL + 2.4, in.worldY);
+  albedo = albedo * mix(1.0, 0.56, wetT);
+  let effRoughness = mix(roughness, 0.16, wetT * 0.85);
+
   // Dominant shadowed directional light (sun by day, moon by night, zero on moonless nights)
   let sunDir = u.sunDir.xyz;
   let ndl = max(0.0, dot(bumpN, sunDir));
@@ -197,8 +202,8 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
 
   // Specular mineral glints on crystalline / wet cliff facets
   let halfVec = normalize(sunDir - viewDir);
-  let specPow = mix(96.0, 18.0, roughness);
-  let specAmt = pow(max(1e-5, dot(bumpN, halfVec)), specPow) * (1.0 - roughness * 0.82) * 0.85;
+  let specPow = mix(96.0, 18.0, effRoughness);
+  let specAmt = pow(max(1e-5, dot(bumpN, halfVec)), specPow) * (1.0 - effRoughness * 0.82) * 0.85;
   var specLight = u.sunTint.rgb * specAmt * sunVis;
 
   // Secondary unshadowed directional fill lights (automatically scales with MAX_SUNS / MAX_MOONS)
@@ -213,7 +218,7 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
         let sNdl = max(0.0, dot(bumpN, sDir));
         directLight = directLight + sCol * (sNdl * 1.95 * caveSunMask);
         let sHalf = normalize(sDir - viewDir);
-        let sSpec = pow(max(1e-5, dot(bumpN, sHalf)), specPow) * (1.0 - roughness * 0.82) * 0.45;
+        let sSpec = pow(max(1e-5, dot(bumpN, sHalf)), specPow) * (1.0 - effRoughness * 0.82) * 0.45;
         specLight = specLight + sCol * sSpec * caveSunMask;
       }
     }
@@ -252,6 +257,23 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
     let patchMask = smoothstep(0.10, 0.55, noise3D(in.matPos.x * 0.055, in.matPos.y * 0.065, in.matPos.z * 0.055, 3191u));
     let pulse = 0.84 + 0.16 * sin(u.cameraLocal.w * 1.2 + in.matPos.x * 0.06 + in.matPos.z * 0.06);
     emissive = emissiveColor * (fleck * patchMask * caveGate * emissiveStr * 1.35 * pulse);
+  }
+
+  // Animated sunlit underwater caustics + bioluminescent coral-shelf shimmer on submerged seafloor
+  let subDepth = SEA_LEVEL - in.worldY;
+  if (subDepth > 0.02 && subDepth < 20.0) {
+    let depthAtten = smoothstep(0.02, 0.75, subDepth) * exp(-subDepth * 0.13);
+    let t = u.cameraLocal.w;
+    let c1 = sin(in.matPos.x * 0.52 + t * 1.35 + sin(in.matPos.z * 0.44 - t * 0.95) * 1.6);
+    let c2 = sin(in.matPos.z * 0.58 - t * 1.15 + sin(in.matPos.x * 0.48 + t * 1.05) * 1.5);
+    let caustic = pow(clamp(0.5 + 0.5 * (c1 * c2), 0.0, 1.0), 4.2);
+    directLight = directLight + u.sunTint.rgb * (caustic * depthAtten * max(0.2, bumpN.y) * 1.65 * sunVis);
+
+    // Subtle bioluminescent seabed coral patches visible through shallow water (especially vibrant at dusk/night)
+    let reefPatch = smoothstep(0.18, 0.68, noise3D(in.matPos.x * 0.09, in.matPos.y * 0.12, in.matPos.z * 0.09, 4903u));
+    let shelfMask = smoothstep(0.25, 1.4, subDepth) * (1.0 - smoothstep(7.0, 15.0, subDepth)) * max(0.0, bumpN.y);
+    let reefPulse = 0.80 + 0.20 * sin(t * 1.1 + in.matPos.x * 0.08 - in.matPos.z * 0.07);
+    emissive = emissive + emissiveColor * (reefPatch * shelfMask * (0.26 + cel.env.z * 0.34) * emissiveStr * reefPulse);
   }
 
   var color = albedo * (directLight + ambientLight) + specLight + rimLight + emissive;

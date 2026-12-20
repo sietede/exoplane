@@ -8,8 +8,8 @@ export default {
   rarity: 0.95,
 
   terrain: {
-    baseHeight: 16.0,
-    hillAmp: 38.0,
+    baseHeight: 24.0,
+    hillAmp: 36.0,
     hillFreq: 0.0044,
     ridgeWeight: 0.66,
     terraceStrength: 0.30,

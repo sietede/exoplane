@@ -2,7 +2,7 @@
 // grounded 3D SDF density, and atmospheric fog helpers.
 // Exact mathematical mirror of src/seed.js, src/biomes/index.js, and src/world/density.js.
 
-import { MAX_SUNS, MAX_MOONS } from '../config.js';
+import { MAX_SUNS, MAX_MOONS, SEA_LEVEL } from '../config.js';
 
 const WGSL_SUN_SLOTS = Math.max(1, MAX_SUNS);
 const WGSL_MOON_SLOTS = Math.max(1, MAX_MOONS);
@@ -13,6 +13,7 @@ const DENSITY_GRID: u32 = 36u;
 const CELL_GRID: u32 = 33u;
 const VOXEL_SIZE: f32 = 1.5;
 const CHUNK_WORLD_SIZE: f32 = 48.0;
+const SEA_LEVEL: f32 = ${SEA_LEVEL.toFixed(1)};
 const BIOME_CELL_SIZE: f32 = 520.0;
 const MAX_VERTS_PER_SLOT: u32 = 9216u;
 const MAX_INDICES_PER_SLOT: u32 = 49152u;

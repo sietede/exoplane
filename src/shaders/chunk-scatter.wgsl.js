@@ -54,8 +54,9 @@ fn scatterProps(@builtin(global_invocation_id) gid: vec3<u32>) {
   let vy = buildParams.chunkCoord.y * i32(CHUNK_VOXELS) + i32(floor(pos.y / VOXEL_SIZE));
   let vz = buildParams.chunkCoord.z * i32(CHUNK_VOXELS) + i32(floor(pos.z / VOXEL_SIZE));
 
-  // World-space clumping noise creates lush organic groves & crystal beds separated by rocky clearings
+  // World-space coordinates for clumping & sea-level habitat filtering
   let wxM = f32(vx) * VOXEL_SIZE;
+  let wyM = f32(buildParams.chunkCoord.y) * CHUNK_WORLD_SIZE + pos.y;
   let wzM = f32(vz) * VOXEL_SIZE;
   let groveRaw = fbm2D(wxM * 0.026, wzM * 0.026, seed ^ 0x8F3A1123u, 2);
   let groveMask = smoothstep(-0.18, 0.52, groveRaw);
@@ -65,7 +66,7 @@ fn scatterProps(@builtin(global_invocation_id) gid: vec3<u32>) {
   let r0 = hashToFloat01(h0);
   let bio = biomes[b0];
 
-  // 1. Surface props (ground or ceiling) from biome's variable-length slice
+  // 1. Surface props (ground, ceiling, submerged reef, or coastal shore) from biome's variable-length slice
   let propStart = bio.meta0.y;
   let propCount = bio.meta0.z;
   let wantGround = nrm.y > 0.54;
@@ -75,7 +76,11 @@ fn scatterProps(@builtin(global_invocation_id) gid: vec3<u32>) {
     let rulePick = propStart + (hash3i(vx, vy, vz, seed ^ 0x1F2E3D4Cu) % propCount);
     let rule = scatterRules[rulePick];
     let mode = rule.ruleMeta.y;
-    let modeOk = (wantGround && mode == 0u) || (wantCeil && mode == 1u);
+    let modeOk =
+      (wantGround && mode == 0u && wyM >= SEA_LEVEL - 0.5) ||
+      (wantCeil && mode == 1u && wyM >= SEA_LEVEL + 0.5) ||
+      (wantGround && mode == 3u && wyM < SEA_LEVEL - 0.6 && wyM > SEA_LEVEL - 18.0) ||
+      (wantGround && mode == 4u && wyM >= SEA_LEVEL - 0.4);
     if (modeOk && r0 < rule.params.x * 0.24 * densityScale * clumpMult) {
       let iSlot = atomicAdd(&slotCounters[slot].instCount, 1u);
       if (iSlot < MAX_INSTANCES_PER_SLOT) {
@@ -83,7 +88,12 @@ fn scatterProps(@builtin(global_invocation_id) gid: vec3<u32>) {
         let h2 = hash3i(vx, vy, vz, seed ^ 0x44332211u);
         // Skewed size distribution: many small/medium props + occasional dramatic hero formations
         let szT = pow(max(1e-4, hashToFloat01(h1)), 1.35);
-        let scale = mix(rule.params.y * 0.8, rule.params.z * 1.15, szT);
+        var scale = mix(rule.params.y * 0.8, rule.params.z * 1.15, szT);
+        if (mode == 3u) {
+          // Keep tall submerged kelp & reef props cleanly beneath the water surface
+          let subClearance = max(0.32, (SEA_LEVEL - wyM - 0.95) / 4.0);
+          scale = min(scale, subClearance);
+        }
         let yaw = hashToFloat01(h2) * 6.2831853;
         let tilt = (hashToFloat01(pcg32(h0 ^ 0x3C3Cu)) - 0.5) * 0.34;
         let phase = hashToFloat01(pcg32(h1)) * 6.2831853;
@@ -103,35 +113,56 @@ fn scatterProps(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
   }
 
-  // 2. Ambient moving creatures & spores above open upward surfaces
+  // 2. Ambient moving creatures & spores (airborne above SEA_LEVEL, or underwater swimmers below SEA_LEVEL)
   let ambStart = bio.meta0.w & 0xFFFFu;
   let ambCount = (bio.meta0.w >> 16u) & 0xFFFFu;
   if (nrm.y > 0.35 && ambCount > 0u) {
     let hAmb = hash3i(vx, vy, vz, seed ^ 0x71B3D5F7u);
     let rulePick = ambStart + (hAmb % ambCount);
     let rule = scatterRules[rulePick];
+    let isWaterHabit = rule.ruleMeta.w == 2u;
     let rAmb = hashToFloat01(pcg32(hAmb));
     if (rAmb < rule.params.x * 0.11 * densityScale) {
-      let iSlot = atomicAdd(&slotCounters[slot].instCount, 1u);
-      if (iSlot < MAX_INSTANCES_PER_SLOT) {
-        let h1 = pcg32(hAmb ^ 0x13572468u);
-        let h2 = pcg32(h1 ^ 0x86427531u);
-        let scale = mix(rule.params.y, rule.params.z, hashToFloat01(h1));
-        let yaw = hashToFloat01(h2) * 6.2831853;
-        let speed = rule.colorA.w;
-        let orbitR = u32(clamp(rule.colorB.w, 0.0, 255.0));
-        let col = mix(rule.colorA.rgb, rule.colorB.rgb, hashToFloat01(pcg32(h2)));
-        let meshId = rule.ruleMeta.x;
-        let animMode = rule.ruleMeta.z;
-        let packedMeta = (meshId & 0xFFu) | ((animMode & 0xFFu) << 8u) | ((orbitR & 0xFFu) << 16u);
-
+      let h1 = pcg32(hAmb ^ 0x13572468u);
+      let h2 = pcg32(h1 ^ 0x86427531u);
+      var validSpawn = true;
+      var spawnY = pos.y;
+      if (isWaterHabit) {
+        // Spawn glowing pelagic swimmers in open shallow/mid water visible from above the surface
+        let waterDepth = SEA_LEVEL - wyM;
+        if (waterDepth < 3.5 || waterDepth > 22.0) {
+          validSpawn = false;
+        } else {
+          let depthFrac = 0.20 + hashToFloat01(pcg32(h1 ^ 0x2222u)) * 0.55;
+          let targetWorldY = min(SEA_LEVEL - 1.6, wyM + waterDepth * depthFrac);
+          spawnY = targetWorldY - f32(buildParams.chunkCoord.y) * CHUNK_WORLD_SIZE;
+        }
+      } else {
+        // Keep airborne ambient life cleanly above both terrain and ocean surface
         let lift = 3.5 + hashToFloat01(pcg32(h1 ^ 0x2222u)) * 18.0;
-        let spawnPos = pos + vec3<f32>(0.0, lift, 0.0);
-        slotInstances[slot * MAX_INSTANCES_PER_SLOT + iSlot] = InstanceGpuData(
-          vec4<f32>(spawnPos, scale),
-          vec4<f32>(yaw, speed, hashToFloat01(h0) * 6.2831853, bitcast<f32>(packedMeta)),
-          vec4<f32>(col, rule.params.w)
-        );
+        let baseAirY = max(wyM, SEA_LEVEL + 1.5);
+        spawnY = (baseAirY + lift) - f32(buildParams.chunkCoord.y) * CHUNK_WORLD_SIZE;
+      }
+
+      if (validSpawn) {
+        let iSlot = atomicAdd(&slotCounters[slot].instCount, 1u);
+        if (iSlot < MAX_INSTANCES_PER_SLOT) {
+          let scale = mix(rule.params.y, rule.params.z, hashToFloat01(h1));
+          let yaw = hashToFloat01(h2) * 6.2831853;
+          let speed = rule.colorA.w;
+          let orbitR = u32(clamp(rule.colorB.w, 0.0, 255.0));
+          let col = mix(rule.colorA.rgb, rule.colorB.rgb, hashToFloat01(pcg32(h2)));
+          let meshId = rule.ruleMeta.x;
+          let animMode = rule.ruleMeta.z;
+          let packedMeta = (meshId & 0xFFu) | ((animMode & 0xFFu) << 8u) | ((orbitR & 0xFFu) << 16u);
+
+          let spawnPos = vec3<f32>(pos.x, spawnY, pos.z);
+          slotInstances[slot * MAX_INSTANCES_PER_SLOT + iSlot] = InstanceGpuData(
+            vec4<f32>(spawnPos, scale),
+            vec4<f32>(yaw, speed, hashToFloat01(h0) * 6.2831853, bitcast<f32>(packedMeta)),
+            vec4<f32>(col, rule.params.w)
+          );
+        }
       }
     }
   }

@@ -4,6 +4,7 @@
 // - Occasional crystalline/bioluminescent chimes
 // - SDF-enclosure-reactive cave acoustics (warm low-pass + deep cavern resonance)
 
+import { SEA_LEVEL } from './config.js';
 import { REGISTERED_BIOMES } from './biomes/index.js';
 
 export class ProceduralAudio {
@@ -12,6 +13,7 @@ export class ProceduralAudio {
     this.muted = false;
     this.started = false;
     this.chimeTimer = 2.0;
+    this.surfPhase = 0.0;
   }
 
   start() {
@@ -38,7 +40,7 @@ export class ProceduralAudio {
     this.caveFilter.connect(this.masterGain);
     this.masterGain.connect(ctx.destination);
 
-    // 1. Procedural stereo pink-ish wind noise loop (2 seconds buffer)
+    // 1. Procedural stereo pink-ish noise loop (shared by breeze & ocean surf)
     const sr = ctx.sampleRate;
     const len = sr * 2;
     const noiseBuf = ctx.createBuffer(2, len, sr);
@@ -69,6 +71,25 @@ export class ProceduralAudio {
     this.windFilter.connect(this.windGain);
     this.windGain.connect(this.caveFilter);
     windSrc.start();
+
+    // 1b. Gentle rhythmic ocean surf / swell layer (blends smoothly near ocean biomes & low altitude)
+    const surfSrc = ctx.createBufferSource();
+    surfSrc.buffer = noiseBuf;
+    surfSrc.loop = true;
+    surfSrc.playbackRate.value = 0.78;
+
+    this.surfFilter = ctx.createBiquadFilter();
+    this.surfFilter.type = 'bandpass';
+    this.surfFilter.frequency.value = 240;
+    this.surfFilter.Q.value = 0.75;
+
+    this.surfGain = ctx.createGain();
+    this.surfGain.gain.value = 0.0;
+
+    surfSrc.connect(this.surfFilter);
+    this.surfFilter.connect(this.surfGain);
+    this.surfGain.connect(this.caveFilter);
+    surfSrc.start();
 
     // 2. Biome-blended 4-voice ethereal alien harmonic pad
     this.padOscs = [];
@@ -112,24 +133,31 @@ export class ProceduralAudio {
     }
   }
 
-  update(dt, speed, biomeBlend, caveEnclosure) {
+  update(dt, speed, biomeBlend, caveEnclosure, worldY = 20.0) {
     if (!this.started || !this.ctx || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
 
     const a0 = REGISTERED_BIOMES[biomeBlend.b0].audio;
     const a1 = REGISTERED_BIOMES[biomeBlend.b1].audio;
+    const a2 = REGISTERED_BIOMES[biomeBlend.b2].audio;
     const w0 = biomeBlend.w0;
-    const w1 = 1.0 - w0;
+    const w1 = biomeBlend.w1;
+    const w2 = biomeBlend.w2;
 
-    const baseFreq = a0.baseFreq * w0 + a1.baseFreq * w1;
-    const windBaseCutoff = a0.windCutoff * w0 + a1.windCutoff * w1;
-    const chimeRate = a0.chimeRate * w0 + a1.chimeRate * w1;
+    const baseFreq = a0.baseFreq * w0 + a1.baseFreq * w1 + a2.baseFreq * w2;
+    const windBaseCutoff = a0.windCutoff * w0 + a1.windCutoff * w1 + a2.windCutoff * w2;
+    const chimeRate = a0.chimeRate * w0 + a1.chimeRate * w1 + a2.chimeRate * w2;
+    const surfStrength =
+      (a0.surfStrength ?? 0) * w0 +
+      (a1.surfStrength ?? 0) * w1 +
+      (a2.surfStrength ?? 0) * w2;
 
     // Smoothly tune pad chord voices to current blended biome
     for (let i = 0; i < this.padOscs.length; i++) {
       const r0 = a0.chordRatios[i] ?? 1.0;
       const r1 = a1.chordRatios[i] ?? 1.0;
-      const freq = baseFreq * (r0 * w0 + r1 * w1);
+      const r2 = a2.chordRatios[i] ?? 1.0;
+      const freq = baseFreq * (r0 * w0 + r1 * w1 + r2 * w2);
       this.padOscs[i].frequency.setTargetAtTime(freq, now, 0.6);
     }
 
@@ -139,6 +167,16 @@ export class ProceduralAudio {
     const targetWindGain = (0.010 + spdNorm * 0.026) * (1.0 - caveEnclosure * 0.6);
     this.windFilter.frequency.setTargetAtTime(targetWindFreq, now, 0.18);
     this.windGain.gain.setTargetAtTime(targetWindGain, now, 0.18);
+
+    // Rhythmic rolling ocean surf/swell (rises gently when skimming low over the Abyssal Archipelago)
+    this.surfPhase += dt;
+    const swell = 0.5 + 0.5 * Math.sin(this.surfPhase * 0.72 + Math.sin(this.surfPhase * 0.29) * 0.8);
+    const altAboveSea = Math.max(0.0, worldY - SEA_LEVEL);
+    const surfAltFade = Math.max(0.0, 1.0 - Math.max(0.0, altAboveSea - 6.0) / 88.0);
+    const targetSurfGain = surfStrength * surfAltFade * (0.024 + swell * 0.048) * (1.0 - caveEnclosure * 0.5);
+    const targetSurfFreq = 180 + swell * 240;
+    this.surfFilter.frequency.setTargetAtTime(targetSurfFreq, now, 0.22);
+    this.surfGain.gain.setTargetAtTime(targetSurfGain, now, 0.22);
 
     // Cave acoustics: dampen highs and warm up sub-bass cavern resonance
     const caveCutoff = 3400 - caveEnclosure * 2450;

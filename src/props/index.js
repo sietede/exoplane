@@ -103,10 +103,103 @@ function buildSporeVent() {
   return m.build();
 }
 
+function buildGiantKelp() {
+  const m = new MeshBuilder();
+  // 3 tall swaying alien kelp ribbons rising from reef bed with bioluminescent gas-bladders along stalks
+  for (let k = 0; k < 3; k++) {
+    const ang = (k / 3) * Math.PI * 2 + 0.35;
+    const baseOx = Math.cos(ang) * 0.26;
+    const baseOz = Math.sin(ang) * 0.26;
+    const ca = Math.cos(ang), sa = Math.sin(ang);
+    const tx = -sa, tz = ca;
+    const height = 2.6 + (k % 2) * 0.85 + k * 0.22;
+    const segs = 7;
+
+    let prevL = -1, prevM = -1, prevR = -1;
+    for (let s = 0; s <= segs; s++) {
+      const t = s / segs;
+      const y = -0.15 + t * height;
+      const swayX = Math.sin(t * 4.5 + k * 1.9) * 0.22 * t;
+      const swayZ = Math.cos(t * 3.8 + k * 2.3) * 0.22 * t;
+      const cx = baseOx + swayX;
+      const cz = baseOz + swayZ;
+      const w = (0.14 + 0.16 * Math.sin(t * Math.PI)) * (1.0 - t * 0.32);
+      const glow = t > 0.55 ? 0.25 + ((t - 0.55) / 0.45) * 0.72 : 0.06;
+      const anim = t * t * 1.15;
+
+      const iL = m.addVertex(cx - tx * w, y, cz - tz * w, -tx * 0.4 + ca * 0.6, 0.45, -tz * 0.4 + sa * 0.6, glow, anim);
+      const iM = m.addVertex(cx,          y, cz,          ca * 0.85,          0.52,  sa * 0.85,          glow * 0.7, anim);
+      const iR = m.addVertex(cx + tx * w, y, cz + tz * w,  tx * 0.4 + ca * 0.6, 0.45,  tz * 0.4 + sa * 0.6, glow, anim);
+      if (s > 0) {
+        m.addQuad(prevL, prevM, iM, iL);
+        m.addQuad(prevM, prevR, iR, iM);
+      }
+      prevL = iL; prevM = iM; prevR = iR;
+    }
+
+    // Glowing lantern bladder near the crown of each kelp stalk
+    const topT = 0.86;
+    const bx = baseOx + Math.sin(topT * 4.5 + k * 1.9) * 0.22 * topT;
+    const bz = baseOz + Math.cos(topT * 3.8 + k * 2.3) * 0.22 * topT;
+    const by = -0.15 + topT * height;
+    m.addLathe([
+      { y: by - 0.16, r: 0.03, ox: bx, oz: bz, glow: 0.45, anim: 0.80 },
+      { y: by,        r: 0.16, ox: bx, oz: bz, glow: 1.00, anim: 0.88 },
+      { y: by + 0.18, r: 0.03, ox: bx, oz: bz, glow: 0.85, anim: 0.94 },
+    ], 6);
+  }
+  return m.build();
+}
+
+function buildCoralFan() {
+  const m = new MeshBuilder();
+  // Layered sculpted bioluminescent reef coral chalices / sea-fans with dark rocky base and glowing rims
+  const discs = [
+    { ox:  0.00, oy: 0.00, oz:  0.00, h: 1.15, r: 0.95, tiltX:  0.08, tiltZ:  0.04 },
+    { ox:  0.52, oy: 0.00, oz:  0.28, h: 0.78, r: 0.68, tiltX:  0.22, tiltZ:  0.14 },
+    { ox: -0.46, oy: 0.00, oz:  0.34, h: 0.68, r: 0.60, tiltX: -0.20, tiltZ:  0.16 },
+    { ox: -0.18, oy: 0.00, oz: -0.48, h: 0.88, r: 0.72, tiltX: -0.10, tiltZ: -0.24 },
+  ];
+  for (const d of discs) {
+    m.addLathe([
+      { y: d.oy - 0.18,        r: d.r * 0.26, ox: d.ox,                 oz: d.oz,                 glow: 0.00, anim: 0.0 },
+      { y: d.oy + d.h * 0.35,  r: d.r * 0.20, ox: d.ox + d.tiltX * 0.3, oz: d.oz + d.tiltZ * 0.3, glow: 0.10, anim: 0.0 },
+      { y: d.oy + d.h * 0.72,  r: d.r * 0.68, ox: d.ox + d.tiltX * 0.7, oz: d.oz + d.tiltZ * 0.7, glow: 0.45, anim: 0.0 },
+      { y: d.oy + d.h * 0.96,  r: d.r * 1.00, ox: d.ox + d.tiltX,       oz: d.oz + d.tiltZ,       glow: 1.00, anim: 0.0 },
+      { y: d.oy + d.h * 0.84,  r: d.r * 0.62, ox: d.ox + d.tiltX,       oz: d.oz + d.tiltZ,       glow: 0.72, anim: 0.0 },
+      { y: d.oy + d.h * 0.62,  r: d.r * 0.10, ox: d.ox + d.tiltX * 0.8, oz: d.oz + d.tiltZ * 0.8, glow: 0.35, anim: 0.0 },
+    ], 9);
+  }
+  return m.build();
+}
+
+function buildAbyssalVent() {
+  const m = new MeshBuilder();
+  // Cluster of dark hydrothermal marine basalt chimneys with luminous turquoise mineral throats
+  const tubes = [
+    { ox:  0.00, oz:  0.00, h: 2.15, r: 0.44 },
+    { ox:  0.46, oz:  0.22, h: 1.48, r: 0.30 },
+    { ox: -0.38, oz: -0.26, h: 1.24, r: 0.26 },
+  ];
+  for (const t of tubes) {
+    m.addLathe([
+      { y: -0.25,       r: t.r * 1.35, ox: t.ox, oz: t.oz, glow: 0.00, anim: 0.0 },
+      { y: t.h * 0.40,  r: t.r * 0.92, ox: t.ox, oz: t.oz, glow: 0.04, anim: 0.0 },
+      { y: t.h * 0.82,  r: t.r * 0.68, ox: t.ox, oz: t.oz, glow: 0.30, anim: 0.0 },
+      { y: t.h,         r: t.r * 0.76, ox: t.ox, oz: t.oz, glow: 1.00, anim: 0.0 },
+      { y: t.h * 0.86,  r: t.r * 0.32, ox: t.ox, oz: t.oz, glow: 0.95, anim: 0.0 },
+    ], 7);
+  }
+  return m.build();
+}
+
 export function registerAllProps(meshRegistry) {
   meshRegistry.register('glowFungus',     ANIM_MODE.WIND_SWAY,    buildGlowFungus);
   meshRegistry.register('alienFrond',     ANIM_MODE.WIND_SWAY,    buildAlienFrond);
   meshRegistry.register('crystalCluster', ANIM_MODE.STATIC,       buildCrystalCluster);
   meshRegistry.register('hangingTendril', ANIM_MODE.CEILING_SWAY, buildHangingTendril);
   meshRegistry.register('sporeVent',      ANIM_MODE.STATIC,       buildSporeVent);
+  meshRegistry.register('giantKelp',      ANIM_MODE.WIND_SWAY,    buildGiantKelp);
+  meshRegistry.register('coralFan',       ANIM_MODE.STATIC,       buildCoralFan);
+  meshRegistry.register('abyssalVent',    ANIM_MODE.STATIC,       buildAbyssalVent);
 }

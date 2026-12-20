@@ -5,6 +5,7 @@ import fungalBasin from './fungal-basin.js';
 import crystalShatter from './crystal-shatter.js';
 import ochreArches from './ochre-arches.js';
 import veridianMist from './veridian-mist.js';
+import abyssalOcean from './abyssal-ocean.js';
 
 import { BIOME_CELL_SIZE } from '../config.js';
 import { fnv1a32, hash2i, hash3i, hashToFloat01, fbm2D } from '../seed.js';
@@ -15,6 +16,7 @@ export const REGISTERED_BIOMES = [
   crystalShatter,
   ochreArches,
   veridianMist,
+  abyssalOcean,
 ].map((b, index) => ({
   ...b,
   index,
@@ -25,7 +27,7 @@ export const REGISTERED_BIOMES = [
 export const BIOME_GPU_STRIDE_FLOATS = 48; // 192 bytes (12 x vec4)
 export const RULE_GPU_STRIDE_FLOATS = 16;  // 64 bytes (4 x vec4)
 
-const PLACEMENT_MAP = { ground: 0, ceiling: 1, air: 2 };
+const PLACEMENT_MAP = { ground: 0, ceiling: 1, air: 2, submerged: 3, shore: 4 };
 
 // Pack all registered biomes + variable-length prop/ambient rule slices for GPU storage buffers.
 export function packBiomesForGpu(meshRegistry) {
@@ -63,11 +65,12 @@ export function packBiomesForGpu(meshRegistry) {
     for (const a of (b.ambientEntities || [])) {
       const handle = meshRegistry.get(a.id);
       if (!handle) continue;
+      const isWater = a.habitat === 'water';
       rules.push({
         meshId: handle.meshId,
-        placementMode: 2, // air
+        placementMode: 2, // air or water ambient
         animMode: handle.animMode,
-        flags: 1,
+        flags: isWater ? 2 : 1,
         density: a.density ?? 0.05,
         scaleMin: a.scaleMin ?? 0.5,
         scaleMax: a.scaleMax ?? 1.5,
