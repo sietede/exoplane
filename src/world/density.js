@@ -163,6 +163,45 @@ export function evalCaveEnclosure(x, y, z, seed) {
   return Math.min(1.0, blocked / 5.5);
 }
 
+// Find the highest outdoor 3D terrain SDF surface Y at (x, z) using downward ray-march + bisection.
+// Accounts for lateral overhang warp, 3D cliff roughness, arches, and caves (exact mirror of GPU SDF).
+// Returns null if no air-to-rock transition is found in [-36, 142].
+export function findSurfaceY(x, z, seed, macroHeightHint = null) {
+  const approxH = macroHeightHint !== null ? macroHeightHint : evalMacroHeight(x, z, seed).height;
+  let y = Math.min(140.0, Math.max(-24.0, approxH + 26.0));
+  let d = evalDensity(x, y, z, seed);
+
+  // Ensure starting sample is in open air (e.g. near tall warped spires)
+  while (d <= 0.0 && y < 142.0) {
+    y = Math.min(142.0, y + 6.0);
+    d = evalDensity(x, y, z, seed);
+  }
+  if (d <= 0.0) return null;
+
+  let prevY = y;
+  while (y > -38.0) {
+    prevY = y;
+    const step = d > 12.0 ? Math.min(9.0, d * 0.45) : 3.0;
+    y = Math.max(-38.0, y - step);
+    d = evalDensity(x, y, z, seed);
+    if (d <= 0.0) {
+      // Bracketed [lo (solid), hi (air)] -> 7 bisection steps (~2.3 cm precision)
+      let lo = y;
+      let hi = prevY;
+      for (let i = 0; i < 7; i++) {
+        const mid = 0.5 * (lo + hi);
+        if (evalDensity(x, mid, z, seed) <= 0.0) {
+          lo = mid;
+        } else {
+          hi = mid;
+        }
+      }
+      return 0.5 * (lo + hi);
+    }
+  }
+  return null;
+}
+
 // Find a guaranteed open-air spawn point above (x, z) with a great view
 export function findSafeSpawnY(x, z, seed) {
   const { height } = evalMacroHeight(x, z, seed);

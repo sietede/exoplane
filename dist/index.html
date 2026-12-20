@@ -3125,6 +3125,45 @@ function evalCaveEnclosure(x, y, z, seed) {
   return Math.min(1.0, blocked / 5.5);
 }
 
+// Find the highest outdoor 3D terrain SDF surface Y at (x, z) using downward ray-march + bisection.
+// Accounts for lateral overhang warp, 3D cliff roughness, arches, and caves (exact mirror of GPU SDF).
+// Returns null if no air-to-rock transition is found in [-36, 142].
+function findSurfaceY(x, z, seed, macroHeightHint = null) {
+  const approxH = macroHeightHint !== null ? macroHeightHint : evalMacroHeight(x, z, seed).height;
+  let y = Math.min(140.0, Math.max(-24.0, approxH + 26.0));
+  let d = evalDensity(x, y, z, seed);
+
+  // Ensure starting sample is in open air (e.g. near tall warped spires)
+  while (d <= 0.0 && y < 142.0) {
+    y = Math.min(142.0, y + 6.0);
+    d = evalDensity(x, y, z, seed);
+  }
+  if (d <= 0.0) return null;
+
+  let prevY = y;
+  while (y > -38.0) {
+    prevY = y;
+    const step = d > 12.0 ? Math.min(9.0, d * 0.45) : 3.0;
+    y = Math.max(-38.0, y - step);
+    d = evalDensity(x, y, z, seed);
+    if (d <= 0.0) {
+      // Bracketed [lo (solid), hi (air)] -> 7 bisection steps (~2.3 cm precision)
+      let lo = y;
+      let hi = prevY;
+      for (let i = 0; i < 7; i++) {
+        const mid = 0.5 * (lo + hi);
+        if (evalDensity(x, mid, z, seed) <= 0.0) {
+          lo = mid;
+        } else {
+          hi = mid;
+        }
+      }
+      return 0.5 * (lo + hi);
+    }
+  }
+  return null;
+}
+
 // Find a guaranteed open-air spawn point above (x, z) with a great view
 function findSafeSpawnY(x, z, seed) {
   const { height } = evalMacroHeight(x, z, seed);
@@ -3138,7 +3177,7 @@ function findSafeSpawnY(x, z, seed) {
   return y;
 }
 
-__exp.blendTerrainParams = blendTerrainParams; __exp.evalMacroHeightWithParams = evalMacroHeightWithParams; __exp.evalMacroHeight = evalMacroHeight; __exp.evalDensity = evalDensity; __exp.evalDensityNormal = evalDensityNormal; __exp.evalCaveEnclosure = evalCaveEnclosure; __exp.findSafeSpawnY = findSafeSpawnY;
+__exp.blendTerrainParams = blendTerrainParams; __exp.evalMacroHeightWithParams = evalMacroHeightWithParams; __exp.evalMacroHeight = evalMacroHeight; __exp.evalDensity = evalDensity; __exp.evalDensityNormal = evalDensityNormal; __exp.evalCaveEnclosure = evalCaveEnclosure; __exp.findSurfaceY = findSurfaceY; __exp.findSafeSpawnY = findSafeSpawnY;
 },
 /* src/entities/index.js */
 18: (__req, __exp) => {
@@ -3346,14 +3385,24 @@ __exp.REGISTERED_ENTITIES = REGISTERED_ENTITIES; __exp.registerAllEntities = reg
 // grounded on the terrain SDF and render through the shared instances GPU pipeline.
 const { MeshBuilder, ANIM_MODE } = __req(9);
 const { STRUCTURE_CELL_SIZE, SEA_LEVEL } = __req(0);
-const { hash2i, hashToFloat01 } = __req(1);
+const { hash2i, hash3i, hashToFloat01 } = __req(1);
 const { REGISTERED_BIOMES, evalBiomeBlend } = __req(8);
-const { evalMacroHeight, evalDensity } = __req(17);
+const { evalMacroHeight, evalDensity, findSurfaceY } = __req(17);
+
+const MAX_PLACEMENT_ATTEMPTS = 8;
+const CELL_CACHE_LIMIT = 256;
+let cachedSeed = null;
+const cellPlacementCache = new Map();
 
 function buildAlienObelisk() {
   const m = new MeshBuilder();
-  // Stepped alien monolith with glowing vertical energy core
-  m.addPrism(0, -1.5, 0, 1.4, 3.0, 1.4, 4, 0, 0, 0.2, 0.05, 0.0);
+  // Stepped alien monolith with buried foundation plinth + glowing vertical energy core
+  m.addLathe([
+    { y: -2.8, r: 1.62, glow: 0.02, anim: 0.0 },
+    { y: -0.4, r: 1.48, glow: 0.05, anim: 0.0 },
+    { y:  0.85, r: 1.15, glow: 0.16, anim: 0.0 },
+    { y:  1.50, r: 0.85, glow: 0.20, anim: 0.0 },
+  ], 4);
   m.addPrism(0, 1.4, 0, 1.0, 11.5, 0.72, 4, 0.15, 0, 0.95, 0.20, 0.0);
   // Floating beacon crown (anchored visually via inner glowing core spire)
   m.addPrism(0, 10.5, 0, 0.35, 3.5, 0.35, 6, 0, 0, 1.0, 0.9, 0.0);
@@ -3399,10 +3448,10 @@ function buildStoneRing() {
 
 function buildCrystalMonolith() {
   const m = new MeshBuilder();
-  // Giant twin-spire prismatic cathedral crystal
-  m.addPrism(0.0, -2.0, 0.0, 1.6, 15.0, 1.4, 6, 0.6, 0.2, 1.0, 0.35, 0.0);
-  m.addPrism(1.6, -1.5, 0.8, 1.1, 10.2, 1.0, 6, 1.8, 0.9, 1.0, 0.30, 0.0);
-  m.addPrism(-1.5, -1.5, -0.7, 1.0, 9.4, 1.0, 6, -1.5, -0.9, 1.0, 0.30, 0.0);
+  // Giant twin-spire prismatic cathedral crystal with rock-anchored roots
+  m.addPrism(-0.04, -3.0, -0.01, 1.66, 16.0, 1.46, 6,  0.64,  0.21, 1.0, 0.35, 0.0);
+  m.addPrism( 1.38, -2.8,  0.69, 1.16, 11.5, 1.06, 6,  2.02,  1.01, 1.0, 0.30, 0.0);
+  m.addPrism(-1.30, -2.8, -0.58, 1.06, 10.7, 1.06, 6, -1.70, -1.02, 1.0, 0.30, 0.0);
   return m.build();
 }
 
@@ -3410,7 +3459,8 @@ function buildSeaBeacon() {
   const m = new MeshBuilder();
   // Ancient oceanic lighthouse pylon extending deep to the seafloor with luminous beacon lantern & ring halo
   m.addLathe([
-    { y: -22.0, r: 3.1, glow: 0.00, anim: 0.0 },
+    { y: -42.0, r: 3.8, glow: 0.00, anim: 0.0 },
+    { y: -20.0, r: 3.0, glow: 0.00, anim: 0.0 },
     { y:  -2.0, r: 2.3, glow: 0.02, anim: 0.0 },
     { y:   1.5, r: 1.9, glow: 0.08, anim: 0.0 },
     { y:   9.0, r: 1.2, glow: 0.14, anim: 0.0 },
@@ -3457,12 +3507,14 @@ function buildTidalArchway() {
   const m = new MeshBuilder();
   // Monumental ancient twin-pillar sea archway emerging from the waves (fly-through span ~14 m)
   m.addLathe([
-    { y: -20.0, r: 2.2, ox: -7.5, oz: 0, glow: 0.00, anim: 0.0 },
+    { y: -42.0, r: 2.9, ox: -7.5, oz: 0, glow: 0.00, anim: 0.0 },
+    { y: -18.0, r: 2.2, ox: -7.5, oz: 0, glow: 0.00, anim: 0.0 },
     { y:   0.5, r: 1.7, ox: -7.5, oz: 0, glow: 0.12, anim: 0.0 },
     { y:   8.0, r: 1.3, ox: -7.2, oz: 0, glow: 0.35, anim: 0.0 },
   ], 6);
   m.addLathe([
-    { y: -20.0, r: 2.2, ox:  7.5, oz: 0, glow: 0.00, anim: 0.0 },
+    { y: -42.0, r: 2.9, ox:  7.5, oz: 0, glow: 0.00, anim: 0.0 },
+    { y: -18.0, r: 2.2, ox:  7.5, oz: 0, glow: 0.00, anim: 0.0 },
     { y:   0.5, r: 1.7, ox:  7.5, oz: 0, glow: 0.12, anim: 0.0 },
     { y:   8.0, r: 1.3, ox:  7.2, oz: 0, glow: 0.35, anim: 0.0 },
   ], 6);
@@ -3500,35 +3552,259 @@ function buildTidalArchway() {
   }
   return m.build();
 }
-function registerAllStructures(meshRegistry) {
-  meshRegistry.register('alienObelisk',    ANIM_MODE.STATIC, buildAlienObelisk);
-  meshRegistry.register('stoneRing',       ANIM_MODE.STATIC, buildStoneRing);
-  meshRegistry.register('crystalMonolith', ANIM_MODE.STATIC, buildCrystalMonolith);
-  meshRegistry.register('seaBeacon',       ANIM_MODE.STATIC, buildSeaBeacon);
-  meshRegistry.register('tidalArchway',    ANIM_MODE.STATIC, buildTidalArchway);
+
+// Collect unique buried vertices from a structure mesh (vertices with localY <= maxLocalY)
+function extractBuriedCheckPoints(meshHandle, maxLocalY) {
+  const verts = meshHandle.cpuData.vertices;
+  const seen = new Set();
+  const pts = [];
+  for (let i = 0; i < verts.length; i += 8) {
+    const lx = verts[i];
+    const ly = verts[i + 1];
+    const lz = verts[i + 2];
+    if (ly > maxLocalY) continue;
+    const key = `${Math.round(lx * 20)},${Math.round(ly * 20)},${Math.round(lz * 20)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    pts.push([lx, ly, lz]);
+  }
+  return pts;
 }
 
-// Evaluate nearby sparse deterministic landmarks around the player (zero permanent memory)
-function gatherNearbyStructures(playerWorldX, playerWorldZ, radiusMeters, seed, meshRegistry) {
-  const minCellX = Math.floor((playerWorldX - radiusMeters) / STRUCTURE_CELL_SIZE);
-  const maxCellX = Math.floor((playerWorldX + radiusMeters) / STRUCTURE_CELL_SIZE);
-  const minCellZ = Math.floor((playerWorldZ - radiusMeters) / STRUCTURE_CELL_SIZE);
-  const maxCellZ = Math.floor((playerWorldZ + radiusMeters) / STRUCTURE_CELL_SIZE);
+const buriedChecksById = new Map();
+function registerAllStructures(meshRegistry) {
+  const obelisk = meshRegistry.register('alienObelisk',    ANIM_MODE.STATIC, buildAlienObelisk);
+  const ring    = meshRegistry.register('stoneRing',       ANIM_MODE.STATIC, buildStoneRing);
+  const crystal = meshRegistry.register('crystalMonolith', ANIM_MODE.STATIC, buildCrystalMonolith);
+  const beacon  = meshRegistry.register('seaBeacon',       ANIM_MODE.STATIC, buildSeaBeacon);
+  const archway = meshRegistry.register('tidalArchway',    ANIM_MODE.STATIC, buildTidalArchway);
 
-  const out = [];
-  for (let cz = minCellZ; cz <= maxCellZ; cz++) {
-    for (let cx = minCellX; cx <= maxCellX; cx++) {
-      const hExist = hash2i(cx, cz, (seed ^ 0x6C8E9CF5) >>> 0);
-      if (hashToFloat01(hExist) > 0.34) continue; // Sparse majestic landmarks
+  buriedChecksById.set('stoneRing',       extractBuriedCheckPoints(ring,    0.0));
+  buriedChecksById.set('alienObelisk',    extractBuriedCheckPoints(obelisk, -0.3));
+  buriedChecksById.set('crystalMonolith', extractBuriedCheckPoints(crystal, -0.3));
+  buriedChecksById.set('seaBeacon',       extractBuriedCheckPoints(beacon,  -40.0));
+  buriedChecksById.set('tidalArchway',    extractBuriedCheckPoints(archway, -40.0));
+}
 
-      const hX = hash2i(cx, cz, (seed ^ 0x2B4A6C8E) >>> 0);
-      const hZ = hash2i(cx, cz, (seed ^ 0x9F1D3B5A) >>> 0);
-      const wx = (cx + 0.2 + 0.6 * hashToFloat01(hX)) * STRUCTURE_CELL_SIZE;
-      const wz = (cz + 0.2 + 0.6 * hashToFloat01(hZ)) * STRUCTURE_CELL_SIZE;
+// Match WGSL rotY(v, yaw) * scale in src/shaders/instances.wgsl.js
+function localToWorldXZ(wx, wz, lx, lz, cYaw, sYaw, scale) {
+  return [
+    wx + (lx * cYaw + lz * sYaw) * scale,
+    wz + (-lx * sYaw + lz * cYaw) * scale,
+  ];
+}
 
-      const ddx = wx - playerWorldX;
-      const ddz = wz - playerWorldZ;
-      if (ddx * ddx + ddz * ddz > radiusMeters * radiusMeters) continue;
+// Verify every ground-contact sample point has a valid 3D SDF surface and gather [minH, maxH]
+function sampleFootprintHeights(wx, wz, yaw, scale, localOffsets, seed, hintY, maxSpan, minAllowedY = -Infinity) {
+  const cYaw = Math.cos(yaw);
+  const sYaw = Math.sin(yaw);
+  let minH = Infinity;
+  let maxH = -Infinity;
+  for (let i = 0; i < localOffsets.length; i++) {
+    const [lx, lz] = localOffsets[i];
+    const [px, pz] = localToWorldXZ(wx, wz, lx, lz, cYaw, sYaw, scale);
+    const h = findSurfaceY(px, pz, seed, hintY);
+    if (h === null || h < minAllowedY) return null;
+    if (h < minH) minH = h;
+    if (h > maxH) maxH = h;
+    if (maxH - minH > maxSpan) return null; // early-out on steep cliffs
+  }
+  return { minH, maxH, cYaw, sYaw };
+}
+
+// Verify all listed local 3D points lie strictly inside solid rock (prevents overhangs/arches/caves from exposing bases)
+function allLocalPointsSolid(wx, wy, wz, cYaw, sYaw, scale, localPoints, seed, threshold = -0.30) {
+  for (let i = 0; i < localPoints.length; i++) {
+    const [lx, ly, lz] = localPoints[i];
+    const [px, pz] = localToWorldXZ(wx, wz, lx, lz, cYaw, sYaw, scale);
+    const py = wy + ly * scale;
+    if (evalDensity(px, py, pz, seed) > threshold) return false;
+  }
+  return true;
+}
+
+// Ordered outermost points first for fast early-out on cliffs
+const STONE_RING_FOOTPRINT = [
+  [-6.4, 0.0], [6.4, 0.0],
+  [0.0, 0.0],
+  [-3.6, 0.0], [3.6, 0.0],
+  [0.0, 1.1], [0.0, -1.1],
+  [-5.2, 0.95], [-5.2, -0.95],
+  [5.2, 0.95], [5.2, -0.95],
+];
+
+const OBELISK_FOOTPRINT = [
+  [0.0, 0.0], [1.7, 0.0], [-1.7, 0.0], [0.0, 1.7], [0.0, -1.7],
+];
+
+const CRYSTAL_FOOTPRINT = [
+  [0.0, 0.0], [2.6, 0.0], [-2.6, 0.0], [0.0, 2.6], [0.0, -2.6],
+];
+
+const SEA_BEACON_FOOTPRINT = [
+  [0.0, 0.0], [2.6, 0.0], [-2.6, 0.0], [0.0, 2.6], [0.0, -2.6],
+];
+
+const TIDAL_ARCH_FOOTPRINT = [
+  [-7.5, 0.0], [7.5, 0.0], [0.0, 0.0], [-9.2, 0.0], [9.2, 0.0],
+];
+
+// Ground a structure cleanly onto the true 3D terrain SDF across its full footprint.
+// Returns { wy, yaw } or null if the candidate spot is too steep, hollow, or submerged.
+function tryGroundStructure(specId, wx, wz, baseYaw, scale, seed, macroH) {
+  const buriedPts = buriedChecksById.get(specId);
+
+  if (specId === 'stoneRing') {
+    const centerH = findSurfaceY(wx, wz, seed, macroH);
+    if (centerH === null || centerH < SEA_LEVEL + 0.6) return null;
+
+    // Try the random yaw and its perpendicular contour-aligned yaw; prefer the flatter one
+    const yaws = [baseYaw, baseYaw + Math.PI * 0.5];
+    let best = null;
+    const maxSpan = 4.2 * scale;
+    for (let yi = 0; yi < yaws.length; yi++) {
+      const yaw = yaws[yi];
+      const fp = sampleFootprintHeights(wx, wz, yaw, scale, STONE_RING_FOOTPRINT, seed, centerH, maxSpan, SEA_LEVEL + 0.25);
+      if (!fp) continue;
+
+      const span = fp.maxH - fp.minH;
+      // Embed origin slightly below the lowest ground point so voxel triangulation never exposes a gap
+      const wy = fp.minH - 0.65;
+
+      // Ensure the ring portal opening and crown are in open air before verifying all buried vertices
+      if (evalDensity(wx, wy + 4.7 * scale, wz, seed) < 1.2) continue;
+      if (evalDensity(wx, wy + 11.8 * scale, wz, seed) < 1.2) continue;
+
+      // Verify EVERY vertex of the buried lower ring arc lies strictly inside solid rock
+      if (buriedPts && !allLocalPointsSolid(wx, wy, wz, fp.cYaw, fp.sYaw, scale, buriedPts, seed, -0.30)) {
+        continue;
+      }
+
+      if (!best || span < best.span) {
+        best = { wy, yaw, span };
+      }
+    }
+    return best ? { wy: best.wy, yaw: best.yaw } : null;
+  }
+
+  if (specId === 'alienObelisk' || specId === 'crystalMonolith') {
+    const isCrystal = specId === 'crystalMonolith';
+    const centerH = findSurfaceY(wx, wz, seed, macroH);
+    if (centerH === null || centerH < SEA_LEVEL + 0.5) return null;
+
+    const footprint = isCrystal ? CRYSTAL_FOOTPRINT : OBELISK_FOOTPRINT;
+    const maxSpan = (isCrystal ? 3.2 : 2.6) * scale;
+    const fp = sampleFootprintHeights(wx, wz, baseYaw, scale, footprint, seed, centerH, maxSpan, SEA_LEVEL + 0.25);
+    if (!fp) return null;
+
+    const wy = fp.minH - 0.55;
+    if (evalDensity(wx, wy + 6.0 * scale, wz, seed) < 0.8) return null;
+
+    // Verify EVERY buried foundation vertex lies strictly inside solid rock
+    if (buriedPts && !allLocalPointsSolid(wx, wy, wz, fp.cYaw, fp.sYaw, scale, buriedPts, seed, -0.30)) {
+      return null;
+    }
+    return { wy, yaw: baseYaw };
+  }
+
+  if (specId === 'seaBeacon') {
+    const centerH = findSurfaceY(wx, wz, seed, macroH);
+    if (centerH === null) return null;
+    const fp = sampleFootprintHeights(wx, wz, baseYaw, scale, SEA_BEACON_FOOTPRINT, seed, centerH, 60.0);
+    if (!fp) return null;
+
+    let wy;
+    if (fp.minH > SEA_LEVEL + 0.4) {
+      if (fp.maxH - fp.minH > 4.5 * scale) return null;
+      wy = fp.minH - 0.65;
+    } else {
+      wy = SEA_LEVEL;
+      if (wy - 42.0 * scale > fp.minH - 1.0) return null;
+    }
+
+    if (evalDensity(wx, wy + 5.0 * scale, wz, seed) < 0.6) return null;
+    if (evalDensity(wx, wy + 15.8 * scale, wz, seed) < 1.2) return null;
+    if (evalDensity(wx, fp.minH - 1.2, wz, seed) > -0.30) return null;
+    if (buriedPts && !allLocalPointsSolid(wx, wy, wz, fp.cYaw, fp.sYaw, scale, buriedPts, seed, -0.30)) {
+      return null;
+    }
+    return { wy, yaw: baseYaw };
+  }
+
+  if (specId === 'tidalArchway') {
+    const centerH = findSurfaceY(wx, wz, seed, macroH);
+    if (centerH === null) return null;
+
+    const yaws = [baseYaw, baseYaw + Math.PI * 0.5];
+    for (let yi = 0; yi < yaws.length; yi++) {
+      const yaw = yaws[yi];
+      const fp = sampleFootprintHeights(wx, wz, yaw, scale, TIDAL_ARCH_FOOTPRINT, seed, centerH, 60.0);
+      if (!fp) continue;
+
+      let wy;
+      if (fp.minH > SEA_LEVEL + 0.4) {
+        if (fp.maxH - fp.minH > 5.0 * scale) continue;
+        wy = fp.minH - 0.65;
+      } else {
+        wy = SEA_LEVEL;
+        if (wy - 42.0 * scale > fp.minH - 1.0) continue;
+        if (fp.maxH > wy + 6.5 * scale) continue;
+      }
+
+      // Keep fly-through arch opening & crown clear of sea-stack rock
+      if (evalDensity(wx, wy + 7.6 * scale, wz, seed) < 1.5) continue;
+      if (evalDensity(wx, wy + 14.5 * scale, wz, seed) < 1.5) continue;
+
+      const [lx1, lz1] = localToWorldXZ(wx, wz, -7.5, 0.0, fp.cYaw, fp.sYaw, scale);
+      const [lx2, lz2] = localToWorldXZ(wx, wz,  7.5, 0.0, fp.cYaw, fp.sYaw, scale);
+      const h1 = findSurfaceY(lx1, lz1, seed, centerH);
+      const h2 = findSurfaceY(lx2, lz2, seed, centerH);
+      if (h1 === null || h2 === null) continue;
+      if (wy - 42.0 * scale > Math.min(h1, h2) - 1.0) continue;
+      if (evalDensity(lx1, h1 - 1.2, lz1, seed) > -0.30) continue;
+      if (evalDensity(lx2, h2 - 1.2, lz2, seed) > -0.30) continue;
+
+      if (buriedPts && !allLocalPointsSolid(wx, wy, wz, fp.cYaw, fp.sYaw, scale, buriedPts, seed, -0.30)) {
+        continue;
+      }
+      return { wy, yaw };
+    }
+    return null;
+  }
+
+  return null;
+}
+
+// Resolve a single deterministic POI cell (cached per seed with strict bounded memory)
+function resolveCellStructure(cx, cz, seed, meshRegistry) {
+  if (cachedSeed !== seed) {
+    cachedSeed = seed;
+    cellPlacementCache.clear();
+  }
+  const key = `${cx},${cz}`;
+  if (cellPlacementCache.has(key)) {
+    return cellPlacementCache.get(key);
+  }
+
+  let result = null;
+  const hExist = hash2i(cx, cz, (seed ^ 0x6C8E9CF5) >>> 0);
+  if (hashToFloat01(hExist) <= 0.34) {
+    const hRot = hash2i(cx, cz, (seed ^ 0x1A2B3C4D) >>> 0);
+    const hScale = hash2i(cx, cz, (seed ^ 0x5E6F7A8B) >>> 0);
+    const baseYaw = hashToFloat01(hRot) * Math.PI * 2;
+    const scale = 0.85 + hashToFloat01(hScale) * 0.65;
+
+    for (let attempt = 0; attempt < MAX_PLACEMENT_ATTEMPTS; attempt++) {
+      let hX, hZ;
+      if (attempt === 0) {
+        hX = hash2i(cx, cz, (seed ^ 0x2B4A6C8E) >>> 0);
+        hZ = hash2i(cx, cz, (seed ^ 0x9F1D3B5A) >>> 0);
+      } else {
+        hX = hash3i(cx, cz, attempt * 2,     (seed ^ 0x2B4A6C8E) >>> 0);
+        hZ = hash3i(cx, cz, attempt * 2 + 1, (seed ^ 0x9F1D3B5A) >>> 0);
+      }
+      const wx = (cx + 0.18 + 0.64 * hashToFloat01(hX)) * STRUCTURE_CELL_SIZE;
+      const wz = (cz + 0.18 + 0.64 * hashToFloat01(hZ)) * STRUCTURE_CELL_SIZE;
 
       const blend = evalBiomeBlend(wx, wz, seed);
       const biome = REGISTERED_BIOMES[blend.b0];
@@ -3540,31 +3816,53 @@ function gatherNearbyStructures(playerWorldX, playerWorldZ, radiusMeters, seed, 
       const handle = meshRegistry.get(spec.id);
       if (!handle) continue;
 
-      // Ground cleanly on macro surface (ocean landmarks anchor with deep submerged pedestals at SEA_LEVEL)
-      const { height } = evalMacroHeight(wx, wz, seed);
-      const isMarineLandmark = spec.id === 'seaBeacon' || spec.id === 'tidalArchway';
-      let wy = isMarineLandmark ? Math.max(height - 0.8, SEA_LEVEL) : (height - 0.8);
-      if (!isMarineLandmark && evalDensity(wx, wy + 2.5, wz, seed) < -2.0) {
-        wy += 3.0;
-      }
+      const { height: macroH } = evalMacroHeight(wx, wz, seed);
+      const grounded = tryGroundStructure(spec.id, wx, wz, baseYaw, scale, seed, macroH);
+      if (!grounded) continue;
 
-      const hRot = hash2i(cx, cz, (seed ^ 0x1A2B3C4D) >>> 0);
-      const hScale = hash2i(cx, cz, (seed ^ 0x5E6F7A8B) >>> 0);
-      const yaw = hashToFloat01(hRot) * Math.PI * 2;
-      const scale = 0.85 + hashToFloat01(hScale) * 0.65;
-
-      out.push({
+      result = {
         meshId: handle.meshId,
         animMode: handle.animMode,
-        wx, wy, wz,
+        wx,
+        wy: grounded.wy,
+        wz,
         scale,
-        yaw,
+        yaw: grounded.yaw,
         pitch: 0.0,
         phase: hashToFloat01(hPick) * 6.28,
         orbitRadius: 0,
         color: spec.colorB, // Emissive accent tint
         glow: spec.glow ?? 2.0,
-      });
+      };
+      break;
+    }
+  }
+
+  if (cellPlacementCache.size >= CELL_CACHE_LIMIT) {
+    const oldestKey = cellPlacementCache.keys().next().value;
+    cellPlacementCache.delete(oldestKey);
+  }
+  cellPlacementCache.set(key, result);
+  return result;
+}
+
+// Evaluate nearby sparse deterministic landmarks around the player (bounded cell cache)
+function gatherNearbyStructures(playerWorldX, playerWorldZ, radiusMeters, seed, meshRegistry) {
+  const minCellX = Math.floor((playerWorldX - radiusMeters) / STRUCTURE_CELL_SIZE);
+  const maxCellX = Math.floor((playerWorldX + radiusMeters) / STRUCTURE_CELL_SIZE);
+  const minCellZ = Math.floor((playerWorldZ - radiusMeters) / STRUCTURE_CELL_SIZE);
+  const maxCellZ = Math.floor((playerWorldZ + radiusMeters) / STRUCTURE_CELL_SIZE);
+
+  const out = [];
+  const radSq = radiusMeters * radiusMeters;
+  for (let cz = minCellZ; cz <= maxCellZ; cz++) {
+    for (let cx = minCellX; cx <= maxCellX; cx++) {
+      const s = resolveCellStructure(cx, cz, seed, meshRegistry);
+      if (!s) continue;
+      const ddx = s.wx - playerWorldX;
+      const ddz = s.wz - playerWorldZ;
+      if (ddx * ddx + ddz * ddz > radSq) continue;
+      out.push(s);
     }
   }
   return out;
