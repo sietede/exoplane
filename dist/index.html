@@ -6206,7 +6206,8 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
   var starGlow = vec3<f32>(0.0);
   if (starElevMask > 0.001) {
     let neb = fbm3D(dir.x * 2.6, dir.y * 2.6, dir.z * 2.6, u.worldParams.x ^ 0x55AAu, 3);
-    let nebBand = smoothstep(0.02, 0.55, neb) * starElevMask * mix(0.03, 0.24, nightVis) * sunGlareSuppression;
+    let nebSoft = smoothstep(0.06, 0.58, neb);
+    let nebBand = nebSoft * nebSoft * starElevMask * mix(0.02, 0.045, nightVis) * sunGlareSuppression;
     let nebCol = mix(
       mix(u.skyHorizon.rgb, vec3<f32>(0.62, 0.44, 0.92), 0.5),
       vec3<f32>(0.36, 0.52, 0.92),
@@ -6285,21 +6286,21 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
         let turb = fbm3D(pn.x * 3.8, pn.y * 5.2, pn.z * 3.8, mSeed ^ 123u, 3);
         let storm = sin(bandY * bandFreq + turb * 2.4) * 0.5 + 0.5;
         let eqBand = sin(bandY * (bandFreq * 0.42) - turb * 1.1) * 0.5 + 0.5;
-        let gasCol = mix(mix(colA, colB, storm), colB * 1.12, eqBand * 0.38);
+        let gasCol = mix(mix(colA * 0.78, colB * 0.92, storm), mix(colA, colB, 0.85), eqBand * 0.34);
 
         let maria = smoothstep(-0.22, 0.48, fbm3D(pn.x * 2.4, pn.y * 2.4, pn.z * 2.4, mSeed ^ 733u, 3));
         let craters = 1.0 - smoothstep(0.0, 0.35, abs(noise3D(pn.x * 7.5, pn.y * 7.5, pn.z * 7.5, mSeed ^ 991u)));
-        let rockyCol = mix(colA * (0.82 - craters * 0.16), colB * (1.02 - craters * 0.12), maria);
+        let rockyCol = mix(colA * (0.78 - craters * 0.16), colB * (0.94 - craters * 0.12), maria);
         let pCol = mix(rockyCol, gasCol, surfaceStyle);
 
-        // Sum phase-accurate illumination & ring shadows from all active suns
+        // Sum phase-accurate 3D spherical illumination & ring shadows from all active suns
         var totalLit = vec3<f32>(0.0);
         var totalRim = vec3<f32>(0.0);
         if (MAX_SUNS > 0u && cel.counts.x > 0u) {
           let sunCount = min(cel.counts.x, MAX_SUNS);
           for (var si: u32 = 0u; si < sunCount; si = si + 1u) {
             let sDir = normalize(cel.suns[si].dirAndRadius.xyz);
-            let sCol = cel.suns[si].colorAndPower.rgb * cel.suns[si].colorAndPower.w;
+            let sCol = cel.suns[si].colorAndPower.rgb * min(cel.suns[si].colorAndPower.w, 1.0);
 
             var planetRingShadow: f32 = 1.0;
             if (ringOpt > 0.01) {
@@ -6315,8 +6316,9 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
             }
 
             let sunFacing = dot(pn, sDir);
-            let lit = smoothstep(-0.06, 0.32, sunFacing) * planetRingShadow;
-            let rim = pow(max(1e-5, 1.0 - max(0.0, dot(pn, -dir))), 3.6) * smoothstep(-0.02, 0.38, sunFacing) * 0.32;
+            let sphereShade = 0.28 + 0.72 * pow(max(0.0, sunFacing), 0.72);
+            let lit = smoothstep(-0.06, 0.24, sunFacing) * sphereShade * planetRingShadow;
+            let rim = pow(max(1e-5, 1.0 - max(0.0, dot(pn, -dir))), 3.8) * smoothstep(0.0, 0.42, sunFacing) * 0.16;
             totalLit = totalLit + sCol * lit;
             totalRim = totalRim + sCol * rim;
           }
@@ -6325,10 +6327,9 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
           totalLit = vec3<f32>(0.22, 0.28, 0.42);
         }
 
-        // Zero daytime glow on the unlit hemisphere so it blends cleanly into foreground sky haze;
-        // faint night-side ring-shine only emerges at night while keeping dark limb occluding stars.
-        let nightShine = (0.006 + (1.0 - abs(bandY)) * 0.016 * select(0.25, 1.0, ringOpt > 0.01)) * nightVis;
-        planetLit = pCol * (vec3<f32>(nightShine) + totalLit * 1.18) + totalRim;
+        // Zero daytime glow on the unlit hemisphere; whisper-faint night-side floor keeps dark limb occluding stars cleanly
+        let nightShine = (0.0015 + (1.0 - abs(bandY)) * 0.003 * select(0.25, 1.0, ringOpt > 0.01)) * nightVis;
+        planetLit = pCol * (vec3<f32>(nightShine) + totalLit * 0.88) + totalRim;
       }
 
       // Ray-plane intersection for planetary rings (only when this moon has rings)
@@ -6352,28 +6353,29 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
               let viewSide = -denom; // dot(-dir, ringNormal)
 
               // Shadowed/unlit rings drop to 0 in daylight so they never glow against bright sky
-              var ringLightSum = vec3<f32>(0.003 * nightVis);
+              var ringLightSum = vec3<f32>(0.002 * nightVis);
               if (MAX_SUNS > 0u && cel.counts.x > 0u) {
                 let sunCount = min(cel.counts.x, MAX_SUNS);
                 for (var si: u32 = 0u; si < sunCount; si = si + 1u) {
                   let sDir = normalize(cel.suns[si].dirAndRadius.xyz);
-                  let sCol = cel.suns[si].colorAndPower.rgb * cel.suns[si].colorAndPower.w;
+                  let sCol = cel.suns[si].colorAndPower.rgb * min(cel.suns[si].colorAndPower.w, 1.0);
 
                   // Exact cylindrical umbra shadow cast by the planet sphere onto its rings
                   let proj = dot(hitR, sDir);
                   let perpSq = max(0.0, dot(hitR, hitR) - proj * proj);
                   let ringSunVis = select(1.0, smoothstep(0.96, 1.03, sqrt(perpSq)), proj < 0.0);
 
-                  // Physical solar incidence on ring plane + front-lit reflection vs. backlit transmission
+                  // Smooth solar incidence + front-lit reflection vs. backlit icy scattering + planetshine
                   let sunSide = dot(sDir, ringNormal);
-                  let sunInc = smoothstep(0.0, 0.25, abs(sunSide)) * (0.28 + 0.72 * sqrt(abs(sunSide)));
-                  let sameSide = (viewSide * sunSide) > 0.0;
-                  let sunViewDot = dot(dir, sDir);
-                  let frontPhase = 0.60 + 0.40 * clamp(0.5 * (1.0 - sunViewDot), 0.0, 1.0);
-                  let backTrans = (0.05 + 0.14 * pow(max(0.0, sunViewDot), 3.0)) * (1.0 - dens * 0.75);
-                  let ringScat = select(backTrans, frontPhase, sameSide) * sunInc;
+                  let sunInc = 0.24 + 0.76 * smoothstep(0.0, 0.55, abs(sunSide));
+                  let phaseLit = clamp(0.5 * (1.0 - dot(planetDir, sDir)), 0.0, 1.0);
+                  let sideAlign = smoothstep(-0.35, 0.35, clamp(viewSide * sunSide * 8.0, -1.0, 1.0));
+                  let frontScat = (0.42 + 0.58 * phaseLit) * sunInc;
+                  let backScat = (0.06 + 0.44 * phaseLit * (1.0 - dens * 0.30)) * sunInc;
+                  let ringScat = mix(backScat, frontScat, sideAlign);
+                  let planetShine = (0.14 * phaseLit / max(rr * rr, 1.69)) * ringSunVis;
 
-                  ringLightSum = ringLightSum + sCol * (1.15 * ringSunVis * ringScat);
+                  ringLightSum = ringLightSum + sCol * (0.90 * ringSunVis * ringScat + planetShine);
                 }
               }
               ringLit = ringAlbedo * ringLightSum;
@@ -6410,9 +6412,9 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
     let cloudMask = smoothstep(0.14, 0.56, cn) * smoothstep(0.04, 0.20, dir.y) * (1.0 - smoothstep(0.58, 0.96, dir.y));
     let silverLining = pow(max(1e-5, maxSunDot), 4.0) * 0.55;
     let dayCloud = mix(u.skyHorizon.rgb * 1.05, cloudKeyColor * 1.15, clamp(0.42 + silverLining, 0.0, 1.0));
-    let nightCloud = u.skyHorizon.rgb * 1.25 + u.sunTint.rgb * 0.22;
+    let nightCloud = baseSky * 0.72 + u.sunTint.rgb * 0.025;
     let cloudCol = mix(nightCloud, dayCloud, clamp(daylight + twilight * 0.75, 0.0, 1.0));
-    sky = mix(sky, cloudCol, cloudMask * mix(0.20, 0.26, daylight));
+    sky = mix(sky, cloudCol, cloudMask * mix(0.22, 0.26, daylight));
   }
 
   return vec4<f32>(sky, 1.0);
