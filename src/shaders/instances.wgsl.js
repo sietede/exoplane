@@ -164,6 +164,27 @@ fn evalInstanceTransform(v: VSIn, instIdx: u32, forShadow: bool) -> InstTransfor
     localP.x = localP.x * (1.0 + pulse * 0.14 * aw);
     localP.z = localP.z * (1.0 + pulse * 0.14 * aw);
   }
+  // Animation Mode 8: GPU-ambient underwater swimming shoal (smooth orbit + lateral tail S-wave)
+  else if (animMode == 8u) {
+    let spd = max(pitch, 0.45);
+    localP.x = localP.x + sin(t * 6.5 * spd - localP.z * 2.4 + phase) * 0.24 * aw;
+    let ang = t * 0.36 * spd + phase;
+    let rad = max(orbitR, 5.0);
+    worldOffset = vec3<f32>(
+      cos(ang) * rad * 0.72,
+      sin(ang * 2.0 + phase) * 0.65,
+      sin(ang) * rad * 0.72
+    );
+    let vx = -sin(ang) * rad;
+    let vz =  cos(ang) * rad;
+    yaw = atan2(vx, vz);
+    pitch = -cos(ang * 2.0 + phase) * 0.08;
+    bankRoll = 0.12;
+  }
+  // Animation Mode 9: CPU-stateful underwater swimmer (lateral body/fin undulation)
+  else if (animMode == 9u) {
+    localP.x = localP.x + sin(t * 5.8 - localP.z * 2.1 + phase) * 0.28 * aw;
+  }
 
   localP = rotY(rotX(rotZ(localP, bankRoll), pitch), yaw) * scale;
   localN = normalize(rotY(rotX(rotZ(localN, bankRoll), pitch), yaw));

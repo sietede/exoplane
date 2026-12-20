@@ -11,6 +11,8 @@ export const ANIM_MODE = {
   SPORE_DRIFT: 5,
   STATEFUL_WING: 6,
   STATEFUL_FLOAT: 7,
+  SWIM_ORBIT: 8,
+  STATEFUL_SWIM: 9,
 };
 
 export class MeshBuilder {

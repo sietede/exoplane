@@ -46,6 +46,7 @@ import { SHADOW_WGSL } from './shaders/shadow.wgsl.js';
 import { INSTANCES_WGSL } from './shaders/instances.wgsl.js';
 import { CULL_INSTANCES_WGSL } from './shaders/cull-instances.wgsl.js';
 import { SKY_AND_POST_WGSL, POST_WGSL } from './shaders/sky-and-post.wgsl.js';
+import { WATER_WGSL } from './shaders/water.wgsl.js';
 
 const UNIFORM_ALIGN = 256;
 const MAX_DYNAMIC_INSTANCES = 512;
@@ -290,6 +291,53 @@ class AlienWorldApp {
       usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT,
     });
     this.dummyView = this.dummyTex.createView();
+
+    // Concentric radially-graded ocean surface mesh (dense swells near camera, smooth out to horizon)
+    const angSegs = 128;
+    const radRings = 88;
+    const waterVerts = new Float32Array((1 + radRings * angSegs) * 2);
+    waterVerts[0] = 0.0;
+    waterVerts[1] = 0.0;
+    let vOff = 2;
+    for (let r = 1; r <= radRings; r++) {
+      const t = r / radRings;
+      const rad = Math.pow(t, 2.15);
+      for (let a = 0; a < angSegs; a++) {
+        const ang = (a / angSegs) * Math.PI * 2;
+        waterVerts[vOff++] = Math.cos(ang) * rad;
+        waterVerts[vOff++] = Math.sin(ang) * rad;
+      }
+    }
+    const waterIdx = [];
+    // Inner fan connecting center vertex 0 to first ring
+    for (let a = 0; a < angSegs; a++) {
+      const next = (a + 1) % angSegs;
+      waterIdx.push(0, 1 + next, 1 + a);
+    }
+    // Concentric rings
+    for (let r = 0; r < radRings - 1; r++) {
+      const row0 = 1 + r * angSegs;
+      const row1 = 1 + (r + 1) * angSegs;
+      for (let a = 0; a < angSegs; a++) {
+        const next = (a + 1) % angSegs;
+        waterIdx.push(row0 + a, row0 + next, row1 + next);
+        waterIdx.push(row0 + a, row1 + next, row1 + a);
+      }
+    }
+    const waterIdxArr = new Uint32Array(waterIdx);
+    this.waterIndexCount = waterIdxArr.length;
+    this.waterVB = dev.createBuffer({
+      label: 'ocean-water-vb',
+      size: waterVerts.byteLength,
+      usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+    });
+    dev.queue.writeBuffer(this.waterVB, 0, waterVerts);
+    this.waterIB = dev.createBuffer({
+      label: 'ocean-water-ib',
+      size: waterIdxArr.byteLength,
+      usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+    });
+    dev.queue.writeBuffer(this.waterIB, 0, waterIdxArr);
   }
 
   _createPipelines() {
@@ -479,6 +527,39 @@ class AlienWorldApp {
       depthStencil: { format: 'depth32float', depthWriteEnabled: false, depthCompare: 'less-equal' },
     });
 
+    // 7b. Bioluminescent Ocean Water Surface Pipeline (reads scene color copy + depth for refraction & foam)
+    const waterMod = dev.createShaderModule({ label: 'water-mod', code: WATER_WGSL });
+    this.waterBGL = dev.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+        { binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
+        { binding: 4, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'comparison' } },
+        { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+        { binding: 6, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
+        { binding: 7, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+      ],
+    });
+    this.waterPipeline = dev.createRenderPipeline({
+      label: 'water-pipeline',
+      layout: dev.createPipelineLayout({ bindGroupLayouts: [this.waterBGL] }),
+      vertex: {
+        module: waterMod,
+        entryPoint: 'vs_water',
+        buffers: [{
+          arrayStride: 8,
+          attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x2' }],
+        }],
+      },
+      fragment: {
+        module: waterMod,
+        entryPoint: 'fs_water',
+        targets: [{ format: 'rgba16float' }],
+      },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+    });
+
     // 8. HDR Post-Processing Pipelines (Bright, Blur, Composite)
     const postMod = dev.createShaderModule({ label: 'post-mod', code: POST_WGSL });
     this.postBGL = dev.createBindGroupLayout({
@@ -580,7 +661,25 @@ class AlienWorldApp {
     });
 
     this.statefulPool.resize(preset.statefulCreatures);
+    this._rebuildWaterBindGroup();
     this._warmupFrames = 32;
+  }
+
+  _rebuildWaterBindGroup() {
+    if (!this.waterBGL || !this.shadowView || !this.sceneCopyView || !this.depthView) return;
+    this.waterBG = this.device.createBindGroup({
+      layout: this.waterBGL,
+      entries: [
+        { binding: 0, resource: { buffer: this.globalUniformBuffer } },
+        { binding: 1, resource: { buffer: this.biomeGpuBuffer } },
+        { binding: 2, resource: { buffer: this.celestialUniformBuffer } },
+        { binding: 3, resource: this.shadowView },
+        { binding: 4, resource: this.shadowSampler },
+        { binding: 5, resource: this.sceneCopyView },
+        { binding: 6, resource: this.depthView },
+        { binding: 7, resource: this.linearSampler },
+      ],
+    });
   }
 
   _resize() {
@@ -602,6 +701,7 @@ class AlienWorldApp {
     });
 
     if (this.hdrTex) this.hdrTex.destroy();
+    if (this.sceneCopyTex) this.sceneCopyTex.destroy();
     if (this.depthTex) this.depthTex.destroy();
     if (this.bloomATex) this.bloomATex.destroy();
     if (this.bloomBTex) this.bloomBTex.destroy();
@@ -610,9 +710,17 @@ class AlienWorldApp {
       label: 'hdr-color',
       size: [w, h],
       format: 'rgba16float',
-      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC,
     });
     this.hdrView = this.hdrTex.createView();
+
+    this.sceneCopyTex = this.device.createTexture({
+      label: 'hdr-scene-copy',
+      size: [w, h],
+      format: 'rgba16float',
+      usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    this.sceneCopyView = this.sceneCopyTex.createView();
 
     this.depthTex = this.device.createTexture({
       label: 'main-depth',
@@ -685,6 +793,8 @@ class AlienWorldApp {
         { binding: 5, resource: this.linearSampler },
       ],
     });
+
+    this._rebuildWaterBindGroup();
   }
 
   _bindMenuUi() {
@@ -820,6 +930,7 @@ class AlienWorldApp {
         totalGenerated: this.chunkPool.totalGenerated,
         fps: Math.round(this.fpsSmooth),
         biomeCount: this.biomeCount,
+        biomeId: REGISTERED_BIOMES[evalBiomeBlend(this.flight.worldX, this.flight.worldZ, this.worldSeed).b0].id,
         celestialTime: this.celestialTime,
         timeScale: this.timeScale,
         sunCount: this.celestialSystem.sunCount,
@@ -829,6 +940,27 @@ class AlienWorldApp {
       }),
       teleport: (wx, wz) => {
         this.flight.spawnAt(wx, wz, this.worldSeed);
+        this.statefulPool.clear();
+        this._structTimer = 0;
+        this._warmupFrames = 32;
+      },
+      findBiome: (targetId, step = 180, maxRings = 40) => {
+        const targetIdx = REGISTERED_BIOMES.findIndex((b) => b.id === targetId);
+        if (targetIdx < 0) return null;
+        for (let r = 0; r <= maxRings; r++) {
+          for (let dz = -r; dz <= r; dz++) {
+            for (let dx = -r; dx <= r; dx++) {
+              if (r > 0 && Math.abs(dx) !== r && Math.abs(dz) !== r) continue;
+              const wx = dx * step;
+              const wz = dz * step;
+              const bl = evalBiomeBlend(wx, wz, this.worldSeed);
+              if (bl.b0 === targetIdx && bl.w0 > 0.88) {
+                return { wx, wz, w0: bl.w0 };
+              }
+            }
+          }
+        }
+        return null;
       },
       setViewDistance: (val) => {
         if (!VIEW_DISTANCES[val]) return;
@@ -1023,7 +1155,7 @@ class AlienWorldApp {
     const atm = celState.atmosphere;
     const targetCave = evalCaveEnclosure(wx, wy, wz, this.worldSeed);
     this.caveEnclosureSmooth += (targetCave - this.caveEnclosureSmooth) * Math.min(1.0, dt * 3.5);
-    this.audio.update(dt, this.flight.speed, biomeBlend, this.caveEnclosureSmooth);
+    this.audio.update(dt, this.flight.speed, biomeBlend, this.caveEnclosureSmooth, wy);
 
     // 3. Update hybrid stateful SDF-aware creatures & sparse deterministic structures
     const preset = QUALITY_PRESETS[this.qualityKey];
@@ -1226,6 +1358,29 @@ class AlienWorldApp {
     mainPass.setBindGroup(0, this.skyBG);
     mainPass.draw(3);
     mainPass.end();
+
+    // 8e. Copy opaque scene HDR color for refracted translucent shallows, then render Ocean Water Surface
+    if (this.waterBG) {
+      encoder.copyTextureToTexture(
+        { texture: this.hdrTex },
+        { texture: this.sceneCopyTex },
+        [this.width, this.height, 1]
+      );
+      const waterPass = encoder.beginRenderPass({
+        label: 'ocean-water-pass',
+        colorAttachments: [{
+          view: this.hdrView,
+          loadOp: 'load',
+          storeOp: 'store',
+        }],
+      });
+      waterPass.setPipeline(this.waterPipeline);
+      waterPass.setBindGroup(0, this.waterBG);
+      waterPass.setVertexBuffer(0, this.waterVB);
+      waterPass.setIndexBuffer(this.waterIB, 'uint32');
+      waterPass.drawIndexed(this.waterIndexCount);
+      waterPass.end();
+    }
 
     // 9. Post-Processing Passes (Bright -> BlurH -> BlurV -> Composite + Volumetric Sun Shafts + ACES)
     this._writePostUniforms(viewProj, camLocal, forward, preset.volumetricsSteps, celState);

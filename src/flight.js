@@ -4,6 +4,7 @@
 
 import {
   CHUNK_WORLD_SIZE,
+  SEA_LEVEL,
   PLAYER_RADIUS,
   ALTITUDE_LIMITS,
   MIN_FLIGHT_SPEED,
@@ -397,10 +398,10 @@ export class FlightController {
     // 6. Silky-smooth low-pass filtered altitude tracking (4-point look-ahead averaging => zero bobbing)
     const nhx = -Math.sin(this.yaw);
     const nhz = -Math.cos(this.yaw);
-    const h0 = evalMacroHeight(wx, wz, seed).height;
-    const h1 = evalMacroHeight(wx + nhx * 26.0, wz + nhz * 26.0, seed).height;
-    const h2 = evalMacroHeight(wx + nhx * 56.0, wz + nhz * 56.0, seed).height;
-    const h3 = evalMacroHeight(wx + nhx * 88.0, wz + nhz * 88.0, seed).height;
+    const h0 = Math.max(SEA_LEVEL, evalMacroHeight(wx, wz, seed).height);
+    const h1 = Math.max(SEA_LEVEL, evalMacroHeight(wx + nhx * 26.0, wz + nhz * 26.0, seed).height);
+    const h2 = Math.max(SEA_LEVEL, evalMacroHeight(wx + nhx * 56.0, wz + nhz * 56.0, seed).height);
+    const h3 = Math.max(SEA_LEVEL, evalMacroHeight(wx + nhx * 88.0, wz + nhz * 88.0, seed).height);
     const avgFloor = h0 * 0.34 + h1 * 0.30 + h2 * 0.22 + h3 * 0.14;
     const safeFloor = Math.max(avgFloor, h0 - 2.0, h1 - 5.0);
 
@@ -504,8 +505,10 @@ export class FlightController {
       this.vel[0] *= s; this.vel[1] *= s; this.vel[2] *= s;
     }
 
-    // Soft altitude ceiling (135..160 m)
+    // Soft altitude ceiling (135..160 m) & ocean surface skim cushion
     const curY = this.worldY;
+    const minWaterY = SEA_LEVEL + PLAYER_RADIUS + 1.2; // 3.4 m above SEA_LEVEL (clears wave crests cleanly)
+    const waterCushionTop = minWaterY + 3.2;
     if (curY > ALTITUDE_LIMITS.softCeilingStart && this.vel[1] > 0) {
       const t = Math.max(
         0.0,
@@ -515,6 +518,10 @@ export class FlightController {
     }
     if (curY > ALTITUDE_LIMITS.softCeilingMax) {
       this.vel[1] -= (curY - ALTITUDE_LIMITS.softCeilingMax) * 4.0 * dt;
+    }
+    if (curY < waterCushionTop && this.vel[1] < 0) {
+      const t = Math.max(0.0, Math.min(1.0, (curY - minWaterY) / (waterCushionTop - minWaterY)));
+      this.vel[1] *= t * t;
     }
 
     // Integration + zero-memory SDF sphere sliding collision
@@ -541,6 +548,14 @@ export class FlightController {
         this.vel[1] -= vn * n[1];
         this.vel[2] -= vn * n[2];
       }
+    }
+
+    // Ocean surface flight boundary (smoothly skim above the waves)
+    const afterY = this.worldY;
+    if (afterY < minWaterY) {
+      this.local[1] += (minWaterY - afterY);
+      this._wrapOrigin();
+      if (this.vel[1] < 0) this.vel[1] = 0;
     }
 
     this.speed = Math.hypot(this.vel[0], this.vel[1], this.vel[2]);

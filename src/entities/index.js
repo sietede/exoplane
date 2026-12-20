@@ -3,10 +3,13 @@
 // Layer 1 (GPU-ambient) scatters thousands of instances in chunk-scatter.wgsl.js.
 // Layer 2 (CPU-stateful below) simulates a fixed pool of SDF-aware creatures around the player.
 
+import { SEA_LEVEL } from '../config.js';
 import jellyFloater from './jelly-floater.js';
 import skyRay from './sky-ray.js';
 import crystalMoth from './crystal-moth.js';
 import sporeMote from './spore-mote.js';
+import tideGlider from './tide-glider.js';
+import reefSwimmer from './reef-swimmer.js';
 
 import { REGISTERED_BIOMES, evalBiomeBlend } from '../biomes/index.js';
 import { evalDensity, evalDensityNormal, evalMacroHeight } from '../world/density.js';
@@ -16,6 +19,8 @@ export const REGISTERED_ENTITIES = [
   skyRay,
   crystalMoth,
   sporeMote,
+  tideGlider,
+  reefSwimmer,
 ];
 
 const ENTITY_MAP = new Map(REGISTERED_ENTITIES.map((e) => [e.id, e]));
@@ -94,9 +99,17 @@ export class StatefulEntityPool {
     if (!plugin || !handle || !plugin.updateStateful) return null;
 
     const { height } = evalMacroHeight(wx, wz, seed);
-    let wy = height + 10.0 + Math.random() * 24.0;
-    if (evalDensity(wx, wy, wz, seed) < 4.0) {
-      wy = height + 22.0;
+    let wy;
+    if (plugin.habitat === 'water') {
+      if (height > SEA_LEVEL - 2.6) return null;
+      const maxDepth = Math.min(6.5, (SEA_LEVEL - height) * 0.65);
+      wy = SEA_LEVEL - (1.4 + Math.random() * Math.max(0.6, maxDepth - 1.4));
+    } else {
+      const floorY = Math.max(height, SEA_LEVEL);
+      wy = floorY + 10.0 + Math.random() * 24.0;
+      if (evalDensity(wx, wy, wz, seed) < 4.0) {
+        wy = floorY + 22.0;
+      }
     }
 
     const mixT = Math.random();
