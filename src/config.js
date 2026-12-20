@@ -108,4 +108,4 @@ export const QUALITY_PRESETS = {
 // Changing MAX_SUNS or MAX_MOONS scales body counts, GPU buffers, and shader loops automatically.
 export const MAX_SUNS = 1;
 export const MAX_MOONS = 1;
-export const DAY_CYCLE_DEFAULT_SECONDS = 240.0; // baseline alien day duration (seed-varied)
+export const DAY_CYCLE_DEFAULT_SECONDS = 2400.0; // baseline ~40-min alien day at 1x (10x = ~4-min cycle)

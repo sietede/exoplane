@@ -43,6 +43,15 @@ fn evalRingDensity(rr: f32) -> f32 {
   return clamp(ringlets * cassini * encke * innerBand * outerFade * 0.82, 0.0, 0.85);
 }
 
+// Transform a world-space direction into the stationary celestial sphere frame
+fn worldToCel(v: vec3<f32>) -> vec3<f32> {
+  return normalize(vec3<f32>(
+    dot(cel.celInvRow0.xyz, v),
+    dot(cel.celInvRow1.xyz, v),
+    dot(cel.celInvRow2.xyz, v)
+  ));
+}
+
 // Smooth sub-cell jittered circular pinpoint stars (zero blocky pixel artifacts)
 fn evalStarLayer(dir: vec3<f32>, scale: f32, thresh: f32, salt: u32, time: f32) -> vec3<f32> {
   let grid = dir * scale;
@@ -70,6 +79,7 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
   let pNear = u.invViewProj * vec4<f32>(ndc, 0.0, 1.0);
   let pFar  = u.invViewProj * vec4<f32>(ndc, 1.0, 1.0);
   let dir = normalize(pFar.xyz / pFar.w - pNear.xyz / pNear.w);
+  let celDir = worldToCel(dir);
 
   let daylight = cel.env.x;
   let twilight = cel.env.y;
@@ -106,12 +116,13 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
     }
   }
 
-  // Upper-atmosphere alien nebula band & crisp circular pinpoint stars (fade out in daylight, shine at dusk & night)
+  // Upper-atmosphere alien nebula band & crisp circular pinpoint stars
+  // Evaluated in celestial space (celDir) so stars & nebula rotate rigidly with the sky!
   let starElevMask = mix(smoothstep(0.24, 0.68, dir.y), smoothstep(0.01, 0.26, dir.y), nightVis);
   let sunGlareSuppression = 1.0 - smoothstep(0.45, 0.92, maxSunDot);
   var starGlow = vec3<f32>(0.0);
   if (starElevMask > 0.001) {
-    let neb = fbm3D(dir.x * 2.6, dir.y * 2.6, dir.z * 2.6, u.worldParams.x ^ 0x55AAu, 3);
+    let neb = fbm3D(celDir.x * 2.6, celDir.y * 2.6, celDir.z * 2.6, u.worldParams.x ^ 0x55AAu, 3);
     let nebSoft = smoothstep(0.06, 0.58, neb);
     let nebBand = nebSoft * nebSoft * starElevMask * mix(0.02, 0.045, nightVis) * sunGlareSuppression;
     let nebCol = mix(
@@ -123,13 +134,13 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
 
     let starIntensity = mix(0.04, 2.25, pow(nightVis, 0.72)) * sunGlareSuppression;
     if (starIntensity > 0.01) {
-      let brightStars = evalStarLayer(dir, 190.0, 0.968, u.worldParams.x ^ 0x9911u, u.cameraLocal.w);
+      let brightStars = evalStarLayer(celDir, 190.0, 0.968, u.worldParams.x ^ 0x9911u, u.cameraLocal.w);
       starGlow = brightStars * (starIntensity * starElevMask);
     }
 
     // Rich secondary starfield emerges smoothly during dusk & night
     if (nightVis > 0.08) {
-      let fineStars = evalStarLayer(dir, 310.0, 0.974, u.worldParams.x ^ 0x44C3u, u.cameraLocal.w * 0.8);
+      let fineStars = evalStarLayer(celDir, 310.0, 0.974, u.worldParams.x ^ 0x44C3u, u.cameraLocal.w * 0.8);
       starGlow = starGlow + fineStars * (1.10 * nightVis * starElevMask * sunGlareSuppression);
     }
   }
@@ -186,16 +197,18 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
 
         let hitP = dir * tPlanet - planetPos;
         let pn = normalize(hitP);
+        // Evaluate procedural clouds/craters in celestial space so features stay locked to the planet as the sky rotates
+        let pnCel = worldToCel(pn);
         let bandY = dot(pn, ringNormal);
 
         // Procedural surface: smoothly blends rocky cratered moons (style~0) to banded gas giants (style~1)
-        let turb = fbm3D(pn.x * 3.8, pn.y * 5.2, pn.z * 3.8, mSeed ^ 123u, 3);
+        let turb = fbm3D(pnCel.x * 3.8, pnCel.y * 5.2, pnCel.z * 3.8, mSeed ^ 123u, 3);
         let storm = sin(bandY * bandFreq + turb * 2.4) * 0.5 + 0.5;
         let eqBand = sin(bandY * (bandFreq * 0.42) - turb * 1.1) * 0.5 + 0.5;
         let gasCol = mix(mix(colA * 0.78, colB * 0.92, storm), mix(colA, colB, 0.85), eqBand * 0.34);
 
-        let maria = smoothstep(-0.22, 0.48, fbm3D(pn.x * 2.4, pn.y * 2.4, pn.z * 2.4, mSeed ^ 733u, 3));
-        let craters = 1.0 - smoothstep(0.0, 0.35, abs(noise3D(pn.x * 7.5, pn.y * 7.5, pn.z * 7.5, mSeed ^ 991u)));
+        let maria = smoothstep(-0.22, 0.48, fbm3D(pnCel.x * 2.4, pnCel.y * 2.4, pnCel.z * 2.4, mSeed ^ 733u, 3));
+        let craters = 1.0 - smoothstep(0.0, 0.35, abs(noise3D(pnCel.x * 7.5, pnCel.y * 7.5, pnCel.z * 7.5, mSeed ^ 991u)));
         let rockyCol = mix(colA * (0.78 - craters * 0.16), colB * (0.94 - craters * 0.12), maria);
         let pCol = mix(rockyCol, gasCol, surfaceStyle);
 

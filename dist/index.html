@@ -408,7 +408,7 @@ const QUALITY_PRESETS = {
 // Changing MAX_SUNS or MAX_MOONS scales body counts, GPU buffers, and shader loops automatically.
 const MAX_SUNS = 1;
 const MAX_MOONS = 1;
-const DAY_CYCLE_DEFAULT_SECONDS = 240.0; // baseline alien day duration (seed-varied)
+const DAY_CYCLE_DEFAULT_SECONDS = 2400.0; // baseline ~40-min alien day at 1x (10x = ~4-min cycle)
 
 __exp.CHUNK_VOXELS = CHUNK_VOXELS; __exp.DENSITY_GRID = DENSITY_GRID; __exp.CELL_GRID = CELL_GRID; __exp.VOXEL_SIZE = VOXEL_SIZE; __exp.CHUNK_WORLD_SIZE = CHUNK_WORLD_SIZE; __exp.MIN_CHUNK_Y = MIN_CHUNK_Y; __exp.MAX_CHUNK_Y = MAX_CHUNK_Y; __exp.MAX_VERTS_PER_SLOT = MAX_VERTS_PER_SLOT; __exp.MAX_INDICES_PER_SLOT = MAX_INDICES_PER_SLOT; __exp.MAX_INSTANCES_PER_SLOT = MAX_INSTANCES_PER_SLOT; __exp.MAX_VISIBLE_PER_MESH = MAX_VISIBLE_PER_MESH; __exp.BIOME_CELL_SIZE = BIOME_CELL_SIZE; __exp.STRUCTURE_CELL_SIZE = STRUCTURE_CELL_SIZE; __exp.PLAYER_RADIUS = PLAYER_RADIUS; __exp.MAX_FLIGHT_SPEED = MAX_FLIGHT_SPEED; __exp.MIN_FLIGHT_SPEED = MIN_FLIGHT_SPEED; __exp.DEFAULT_CRUISE_SPEED = DEFAULT_CRUISE_SPEED; __exp.MAX_YAW_RATE = MAX_YAW_RATE; __exp.MAX_PITCH_RATE = MAX_PITCH_RATE; __exp.ALTITUDE_LIMITS = ALTITUDE_LIMITS; __exp.VIEW_DISTANCES = VIEW_DISTANCES; __exp.QUALITY_PRESETS = QUALITY_PRESETS; __exp.MAX_SUNS = MAX_SUNS; __exp.MAX_MOONS = MAX_MOONS; __exp.DAY_CYCLE_DEFAULT_SECONDS = DAY_CYCLE_DEFAULT_SECONDS;
 },
@@ -588,20 +588,26 @@ __exp.fnv1a32 = fnv1a32; __exp.parseSeedInput = parseSeedInput; __exp.randomSeed
 },
 /* src/celestial.js */
 2: (__req, __exp) => {
-// Deterministic seed-driven celestial system:
-// Dynamic sun(s), moon(s) (ringed gas giants & rocky/icy moons), independent orbital trajectories,
-// phase-accurate moonlight, dominant shadow-light selection, and day/twilight/night atmosphere blending.
+// Deterministic seed-driven celestial system based on a rotating player planet:
+// The player's planet spins around a seed-derived celestial pole (`spinAxis`), rotating the
+// entire celestial sphere (stars, nebula, sun(s), and ringed gas giant(s)) rigidly together.
+// Ringed gas giants stay pinned to the background stars with constant ring viewing angles
+// (with a `driftRateRadPerSec` hook ready for optional ultra-slow multi-day drift), while
+// smaller rocky/icy moons share the planetary rotation plus a slow multi-day orbital drift.
 const { MAX_SUNS, MAX_MOONS, DAY_CYCLE_DEFAULT_SECONDS } = __req(0);
 const { pcg32, hashToFloat01 } = __req(1);
 const SUN_SLOTS = Math.max(1, MAX_SUNS);
 const MOON_SLOTS = Math.max(1, MAX_MOONS);
 
 // CelestialUniforms byte layout (all vec4-aligned, exact match to WGSL CelestialUniforms):
-//   counts: vec4<u32>   (16 B)
-//   env:    vec4<f32>   (16 B)
-//   suns:   SUN_SLOTS  * 32 B (2 * vec4<f32> each)
-//   moons:  MOON_SLOTS * 96 B (6 * vec4<f32> each)
-const CELESTIAL_BUFFER_BYTES = 32 + SUN_SLOTS * 32 + MOON_SLOTS * 96;
+//   counts:     vec4<u32>   (16 B)
+//   env:        vec4<f32>   (16 B)
+//   celInvRow0: vec4<f32>   (16 B)  // xyz = row 0 of world->celestial 3x3 rotation matrix
+//   celInvRow1: vec4<f32>   (16 B)  // xyz = row 1 of world->celestial 3x3 rotation matrix
+//   celInvRow2: vec4<f32>   (16 B)  // xyz = row 2 of world->celestial 3x3 rotation matrix
+//   suns:       SUN_SLOTS  * 32 B (2 * vec4<f32> each)
+//   moons:      MOON_SLOTS * 96 B (6 * vec4<f32> each)
+const CELESTIAL_BUFFER_BYTES = 80 + SUN_SLOTS * 32 + MOON_SLOTS * 96;
 
 const TWO_PI = Math.PI * 2.0;
 
@@ -668,6 +674,35 @@ function dot3(a, b) {
   return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 }
 
+// Rodrigues 3x3 rotation matrix around unit axis `k` by angle `a` (returns 3 row vectors).
+function axisAngleMat3(k, a) {
+  const c = Math.cos(a);
+  const s = Math.sin(a);
+  const t = 1.0 - c;
+  const kx = k[0], ky = k[1], kz = k[2];
+  return [
+    [t * kx * kx + c,      t * kx * ky - s * kz, t * kx * kz + s * ky],
+    [t * kx * ky + s * kz, t * ky * ky + c,      t * ky * kz - s * kx],
+    [t * kx * kz - s * ky, t * ky * kz + s * kx, t * kz * kz + c],
+  ];
+}
+
+function mulMat3Vec3(m, v) {
+  return [
+    m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2],
+    m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2],
+    m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2],
+  ];
+}
+
+function transposeMat3(m) {
+  return [
+    [m[0][0], m[1][0], m[2][0]],
+    [m[0][1], m[1][1], m[2][1]],
+    [m[0][2], m[1][2], m[2][2]],
+  ];
+}
+
 // Independent index-keyed PRNG helper so changing MAX_SUNS/MAX_MOONS preserves earlier body indices.
 function bodyRand(seed, salt, bodyIdx, channel) {
   let h = (seed >>> 0) ^ (salt >>> 0);
@@ -676,20 +711,17 @@ function bodyRand(seed, salt, bodyIdx, channel) {
   return hashToFloat01(h);
 }
 
-// Compute unit direction on a tilted orbital great circle at angle theta.
-// theta = 0: rising on horizon; theta = pi/2: peak elevation cos(tilt); theta = pi: setting.
-function evalOrbitDir(theta, tilt, azimuth) {
-  const c = Math.cos(theta);
-  const s = Math.sin(theta);
-  const lx = c;
-  const ly = s * Math.cos(tilt);
-  const lz = s * Math.sin(tilt);
-  const ca = Math.cos(azimuth);
-  const sa = Math.sin(azimuth);
+// Convert right ascension `ra` and declination `dec` in the planet's celestial basis (e0, e1, spinAxis)
+// into a unit 3D direction in the stationary celestial sphere frame.
+function celRaDecToVec(ra, dec, e0, e1, spinAxis) {
+  const cd = Math.cos(dec);
+  const sd = Math.sin(dec);
+  const cr = Math.cos(ra);
+  const sr = Math.sin(ra);
   return normalize3(
-    lx * ca - lz * sa,
-    ly,
-    lx * sa + lz * ca
+    cd * (cr * e0[0] + sr * e1[0]) + sd * spinAxis[0],
+    cd * (cr * e0[1] + sr * e1[1]) + sd * spinAxis[1],
+    cd * (cr * e0[2] + sr * e1[2]) + sd * spinAxis[2]
   );
 }
 
@@ -707,17 +739,92 @@ function pickMoonCount(seed) {
   if (MAX_MOONS <= 0) return 0;
   const r = bodyRand(seed, 0x60A002, 0, 0);
   if (MAX_MOONS === 1) {
-    // ~82% worlds have 1 moon; ~18% are darker moonless starlit worlds
+    // ~82% worlds have 1 moon/planet; ~18% are darker moonless starlit worlds
     return r < 0.18 ? 0 : 1;
   }
   if (r < 0.14) return 0;
   const span = (r - 0.14) / 0.86;
   return 1 + Math.min(MAX_MOONS - 1, Math.floor(span * MAX_MOONS));
 }
+
+// Compute a Saturn-style fixed ringNormal in celestial space so both the viewing ellipse
+// (`|dot(ringNormal, -celDir)| in [0.34, 0.54]`) and solar illumination angle
+// (`dot(ringNormal, sunCelDir) in [0.16, 0.36]`) stay crisp and constant as the planet rotates.
+function buildCelestialRingNormal(celDir, sunCelDir, rand0, rand1) {
+  const uDir = celDir;
+  if (!sunCelDir) {
+    const refUp = Math.abs(uDir[1]) > 0.94 ? [1.0, 0.0, 0.0] : [0.0, 1.0, 0.0];
+    const rRight = normalize3(...cross3(refUp, uDir));
+    const rUp = normalize3(...cross3(uDir, rRight));
+    const tiltR = lerp(-0.42, 0.42, rand0);
+    const tiltF = lerp(0.34, 0.52, rand1);
+    return normalize3(
+      rUp[0] * 0.84 + rRight[0] * tiltR - uDir[0] * tiltF,
+      rUp[1] * 0.84 + rRight[1] * tiltR - uDir[1] * tiltF,
+      rUp[2] * 0.84 + rRight[2] * tiltR - uDir[2] * tiltF
+    );
+  }
+
+  const cosPsi = dot3(uDir, sunCelDir);
+  const sPerpRaw = [
+    sunCelDir[0] - uDir[0] * cosPsi,
+    sunCelDir[1] - uDir[1] * cosPsi,
+    sunCelDir[2] - uDir[2] * cosPsi,
+  ];
+  const sinPsi = Math.hypot(sPerpRaw[0], sPerpRaw[1], sPerpRaw[2]);
+
+  if (sinPsi < 0.12) {
+    // Fallback if sun and planet are nearly collinear
+    const refUp = Math.abs(uDir[1]) > 0.94 ? [1.0, 0.0, 0.0] : [0.0, 1.0, 0.0];
+    const u1 = normalize3(...cross3(refUp, uDir));
+    const u2 = normalize3(...cross3(uDir, u1));
+    const a = -lerp(0.36, 0.52, rand0);
+    const ang = rand1 * TWO_PI;
+    const rem = Math.sqrt(Math.max(0.05, 1.0 - a * a));
+    return normalize3(
+      a * uDir[0] + rem * (Math.cos(ang) * u1[0] + Math.sin(ang) * u2[0]),
+      a * uDir[1] + rem * (Math.cos(ang) * u1[1] + Math.sin(ang) * u2[1]),
+      a * uDir[2] + rem * (Math.cos(ang) * u1[2] + Math.sin(ang) * u2[2])
+    );
+  }
+
+  const uSunPerp = [sPerpRaw[0] / sinPsi, sPerpRaw[1] / sinPsi, sPerpRaw[2] / sinPsi];
+  const uBinorm = normalize3(...cross3(uDir, uSunPerp));
+
+  // Negative `a` => dot(ringNormal, -uDir) = +0.34..0.52 (classic open 20-31 deg ring ellipse)
+  const a = -lerp(0.34, 0.52, rand0);
+  // Target solar elevation above the visible sunlit ring face (10-21 deg => shadow cuts all the way through rings)
+  const targetSunSide = lerp(0.18, 0.36, rand1);
+  const maxB = Math.sqrt(Math.max(0.04, 0.94 - a * a));
+  const b = clamp((targetSunSide - a * cosPsi) / sinPsi, -maxB, maxB);
+  const cSign = rand1 < 0.5 ? 1.0 : -1.0;
+  const c = cSign * Math.sqrt(Math.max(0.06, 1.0 - a * a - b * b));
+
+  return normalize3(
+    a * uDir[0] + b * uSunPerp[0] + c * uBinorm[0],
+    a * uDir[1] + b * uSunPerp[1] + c * uBinorm[1],
+    a * uDir[2] + b * uSunPerp[2] + c * uBinorm[2]
+  );
+}
 function createCelestialSystem(seed) {
   const s = seed >>> 0;
   const sunCount = pickSunCount(s);
   const moonCount = pickMoonCount(s);
+
+  // Player planet rotation parameters (the whole celestial sphere rotates rigidly around `spinAxis`)
+  const dayPeriodSec = DAY_CYCLE_DEFAULT_SECONDS * lerp(0.78, 1.45, bodyRand(s, 0xC00101, 0, 0));
+  const latDeg = lerp(14.0, 44.0, bodyRand(s, 0xC00101, 0, 1));
+  const lat = (latDeg * Math.PI) / 180.0;
+  const poleAz = bodyRand(s, 0xC00101, 0, 2) * TWO_PI;
+  const spinDir = bodyRand(s, 0xC00101, 0, 3) < 0.5 ? 1.0 : -1.0;
+
+  // Celestial pole unit vector (elevated by planet latitude) + celestial equatorial basis (celE0, celE1)
+  const spinAxis = normalize3(Math.cos(lat) * Math.cos(poleAz), Math.sin(lat), Math.cos(lat) * Math.sin(poleAz));
+  const celE0 = normalize3(...cross3([0.0, 1.0, 0.0], spinAxis)); // due East on horizon (y = 0)
+  const celE1 = normalize3(...cross3(spinAxis, celE0));           // highest point of celestial equator
+
+  // Start the planet's rotation so the primary sun opens comfortably above the horizon (late morning/afternoon)
+  const initialRotAngle = lerp(0.62, 1.88, bodyRand(s, 0xC00101, 0, 4));
 
   const suns = [];
   for (let i = 0; i < sunCount; i++) {
@@ -730,24 +837,15 @@ function createCelestialSystem(seed) {
       clamp(basePal[2] - hueShift, 0.42, 1.0),
     ];
 
-    const periodScale = i === 0
-      ? lerp(0.78, 1.45, bodyRand(s, 0xA11002, i, 0))
-      : lerp(0.62, 1.75, bodyRand(s, 0xA11002, i, 0));
-    const periodSec = DAY_CYCLE_DEFAULT_SECONDS * periodScale;
+    // Primary sun sits at reference RA = 0; companion suns get offset RA on the celestial sphere
+    const celRa = i === 0 ? 0.0 : lerp(0.35, TWO_PI - 0.35, bodyRand(s, 0xA11002, i, 0));
+    // Declination chosen so peak sun elevation stays between ~30 and ~72 deg and sets cleanly at night
+    const maxDecDeg = Math.min(20.0, latDeg - 18.0);
+    const minDecDeg = Math.max(-22.0, latDeg - 60.0);
+    const decDeg = lerp(minDecDeg, maxDecDeg, bodyRand(s, 0xA11002, i, 1));
+    const celDec = (decDeg * Math.PI) / 180.0;
+    const celDir = celRaDecToVec(celRa, celDec, celE0, celE1, spinAxis);
 
-    // Primary sun starts comfortably above the horizon (heading toward afternoon/sunset)
-    // so the world opens brightly lit and transitions smoothly into twilight & night.
-    const initialPhase = i === 0
-      ? lerp(0.55, 1.85, bodyRand(s, 0xA11002, i, 1))
-      : bodyRand(s, 0xA11002, i, 1) * TWO_PI;
-
-    // Tilt from zenith: 16 deg (high overhead) to 56 deg (sweeping low grazing arc)
-    const tiltDeg = lerp(16.0, 56.0, bodyRand(s, 0xA11002, i, 2));
-    const tilt = (tiltDeg * Math.PI) / 180.0;
-    const azimuth = bodyRand(s, 0xA11002, i, 3) * TWO_PI;
-    const direction = bodyRand(s, 0xA11002, i, 4) < 0.5 ? 1.0 : -1.0;
-
-    // Larger reddish stars vs tighter crisp stars
     const warmth = clamp((color[0] - color[2]) * 1.6, 0.0, 1.0);
     const angularRadius = lerp(0.024, 0.044, warmth * 0.55 + bodyRand(s, 0xA11003, i, 0) * 0.45);
     const intensity = i === 0
@@ -759,11 +857,11 @@ function createCelestialSystem(seed) {
       color,
       angularRadius,
       intensity,
-      periodSec,
-      initialPhase,
-      tilt,
-      azimuth,
-      direction,
+      celRa,
+      celDec,
+      celDir,
+      driftRateRadPerSec: 0.0, // hook for optional multi-day seasonal/binary drift
+      driftDir: 1.0,
     });
   }
 
@@ -772,8 +870,8 @@ function createCelestialSystem(seed) {
   for (let j = 0; j < moonCount; j++) {
     const isGasGiant = bodyRand(s, 0xB22001, j, 0) < 0.58;
     const hasRings = isGasGiant
-      ? bodyRand(s, 0xB22001, j, 1) < 0.84
-      : bodyRand(s, 0xB22001, j, 1) < 0.18;
+      ? bodyRand(s, 0xB22001, j, 1) < 0.86
+      : bodyRand(s, 0xB22001, j, 1) < 0.16;
 
     const palTable = isGasGiant ? GAS_GIANT_PALETTES : ROCKY_MOON_PALETTES;
     const palIdx = Math.floor(bodyRand(s, 0xB22001, j, 2) * palTable.length);
@@ -792,10 +890,10 @@ function createCelestialSystem(seed) {
     const ringColor = [rawRing[0], rawRing[1], rawRing[2]];
 
     const angularRadius = isGasGiant
-      ? lerp(0.082, 0.125, bodyRand(s, 0xB22002, j, 0))
-      : lerp(0.036, 0.072, bodyRand(s, 0xB22002, j, 0));
+      ? lerp(0.082, 0.122, bodyRand(s, 0xB22002, j, 0))
+      : lerp(0.036, 0.070, bodyRand(s, 0xB22002, j, 0));
     const ringOpacity = hasRings
-      ? (isGasGiant ? lerp(0.72, 0.94, bodyRand(s, 0xB22002, j, 1)) : lerp(0.32, 0.56, bodyRand(s, 0xB22002, j, 1)))
+      ? (isGasGiant ? lerp(0.74, 0.94, bodyRand(s, 0xB22002, j, 1)) : lerp(0.32, 0.56, bodyRand(s, 0xB22002, j, 1)))
       : 0.0;
     const surfaceStyle = isGasGiant
       ? lerp(0.78, 1.0, bodyRand(s, 0xB22002, j, 2))
@@ -807,104 +905,39 @@ function createCelestialSystem(seed) {
       ? lerp(0.30, 0.44, bodyRand(s, 0xB22002, j, 4))
       : lerp(0.24, 0.38, bodyRand(s, 0xB22002, j, 4));
 
-    // ~30% of ringed gas giants are tidally locked in the upper sky (like a moon orbiting a gas giant);
-    // all other moons follow independent inclined orbits with their own speed & bearing.
-    const tidallyLocked = isGasGiant && bodyRand(s, 0xB22003, j, 0) < 0.30;
-
-    let fixedDir = null;
-    let periodSec = DAY_CYCLE_DEFAULT_SECONDS * 1.15;
-    let initialPhase = 0.0;
-    let tilt = 0.5;
-    let azimuth = 0.0;
-    let direction = 1.0;
-
-    if (tidallyLocked) {
-      const az = (primarySun ? primarySun.azimuth + Math.PI * 0.72 : 0.0) +
-        lerp(-1.1, 1.1, bodyRand(s, 0xB22003, j, 1));
-      const elevDeg = lerp(18.0, 38.0, bodyRand(s, 0xB22003, j, 2));
-      const elev = (elevDeg * Math.PI) / 180.0;
-      fixedDir = normalize3(Math.cos(elev) * Math.cos(az), Math.sin(elev), Math.cos(elev) * Math.sin(az));
+    // Place on the celestial sphere:
+    // - RA offset from primary sun so body rises prominently at dusk/night in a sculptural gibbous/quarter phase.
+    // - Declination chosen so peak elevation sits in the dramatic 22-48 deg mid-sky band during level flight.
+    const sunRa = primarySun ? primarySun.celRa : 0.0;
+    let celRa;
+    if (j === 0 && primarySun) {
+      // Offset ~115-245 deg from sun => dramatic gibbous/quarter-plus phase + crisp planet-on-ring shadow
+      const side = bodyRand(s, 0xB22003, j, 0) < 0.5 ? 1.0 : -1.0;
+      const offset = side * lerp(1.85, 2.75, bodyRand(s, 0xB22003, j, 1));
+      celRa = (sunRa + offset + TWO_PI) % TWO_PI;
     } else {
-      // Independent period (slower or faster than primary sun) so phases & eclipses evolve naturally
-      const basePeriod = primarySun ? primarySun.periodSec : DAY_CYCLE_DEFAULT_SECONDS;
-      const speedRatio = lerp(0.62, 1.68, bodyRand(s, 0xB22003, j, 1));
-      // Avoid near-1.0 lockstep unless intentionally tidally locked
-      const adjustedRatio = Math.abs(speedRatio - 1.0) < 0.14 ? speedRatio + 0.22 : speedRatio;
-      periodSec = basePeriod * adjustedRatio;
-
-      // Offset initial phase from primary sun so the primary moon rises prominently for night
-      if (j === 0 && primarySun) {
-        initialPhase = (primarySun.initialPhase + Math.PI + lerp(-0.65, 0.65, bodyRand(s, 0xB22003, j, 2))) % TWO_PI;
-      } else {
-        initialPhase = bodyRand(s, 0xB22003, j, 2) * TWO_PI;
-      }
-
-      // Tilt from zenith: 42-68 deg => peak elevation 22-48 deg so moons stay framed in the mid-sky
-      const tiltDeg = lerp(42.0, 68.0, bodyRand(s, 0xB22003, j, 3));
-      tilt = (tiltDeg * Math.PI) / 180.0;
-      const sunAz = primarySun ? primarySun.azimuth : 0.0;
-      azimuth = sunAz + lerp(0.35, TWO_PI - 0.35, bodyRand(s, 0xB22003, j, 4));
-      direction = bodyRand(s, 0xB22003, j, 5) < 0.68 ? 1.0 : -1.0; // occasional retrograde moon
+      celRa = bodyRand(s, 0xB22003, j, 1) * TWO_PI;
     }
 
-    // Fixed 3D inertial spin axis / ring plane normal with realistic Saturn-like obliquity (14-26 deg)
-    // relative to the primary sun's orbital plane. This guarantees |dot(sunDir, ringNormal)| <= 0.44
-    // at all times so the planet's cylindrical shadow ALWAYS cuts cleanly across the rings instead of
-    // missing them pole-on, while staying 100% constant in world space (zero ring twisting).
-    const refDir = tidallyLocked && fixedDir ? fixedDir : evalOrbitDir(Math.PI * 0.5, tilt, azimuth);
-    let ringNormal;
-    if (primarySun) {
-      const sunU0 = evalOrbitDir(0.0, primarySun.tilt, primarySun.azimuth);
-      const sunU1 = evalOrbitDir(Math.PI * 0.5, primarySun.tilt, primarySun.azimuth);
-      let eclNormal = normalize3(...cross3(sunU0, sunU1));
-      if (eclNormal[1] < 0) eclNormal = [-eclNormal[0], -eclNormal[1], -eclNormal[2]];
+    // Peak elevation = 90 deg - (latDeg - decDeg) => decDeg = latDeg - zenithDistDeg
+    const zenithDistDeg = lerp(42.0, 66.0, bodyRand(s, 0xB22003, j, 2));
+    const celDec = ((latDeg - zenithDistDeg) * Math.PI) / 180.0;
+    const celDir = celRaDecToVec(celRa, celDec, celE0, celE1, spinAxis);
 
-      const obliqDeg = lerp(14.0, 26.0, bodyRand(s, 0xB22004, j, 0));
-      const obliq = (obliqDeg * Math.PI) / 180.0;
-      const obAz = bodyRand(s, 0xB22004, j, 1) * TWO_PI;
-      let tiltDir = normalize3(
-        sunU0[0] * Math.cos(obAz) + sunU1[0] * Math.sin(obAz),
-        sunU0[1] * Math.cos(obAz) + sunU1[1] * Math.sin(obAz),
-        sunU0[2] * Math.cos(obAz) + sunU1[2] * Math.sin(obAz)
-      );
+    // Ringed gas giants stay locked to the background stars (`driftRateRadPerSec = 0` for now;
+    // changing this single rate enables an ultra-slow multi-day planetary drift automatically).
+    // Rocky/icy moons orbit very slowly relative to the stars (8-20 alien days per full orbit).
+    const orbitDays = lerp(8.0, 20.0, bodyRand(s, 0xB22003, j, 3));
+    const driftRateRadPerSec = isGasGiant ? 0.0 : (TWO_PI / (dayPeriodSec * orbitDays));
+    const driftDir = bodyRand(s, 0xB22003, j, 4) < 0.72 ? 1.0 : -1.0;
 
-      // Ensure rings open into a clear 3D ellipse from the observer's mid-sky view (not edge-on)
-      // by biasing tiltDir toward/away from refDir's in-plane projection when needed.
-      let cand = normalize3(
-        eclNormal[0] * Math.cos(obliq) + tiltDir[0] * Math.sin(obliq),
-        eclNormal[1] * Math.cos(obliq) + tiltDir[1] * Math.sin(obliq),
-        eclNormal[2] * Math.cos(obliq) + tiltDir[2] * Math.sin(obliq)
-      );
-      if (Math.abs(dot3(cand, refDir)) < 0.28) {
-        const refProj = [
-          refDir[0] - eclNormal[0] * dot3(refDir, eclNormal),
-          refDir[1] - eclNormal[1] * dot3(refDir, eclNormal),
-          refDir[2] - eclNormal[2] * dot3(refDir, eclNormal),
-        ];
-        if (Math.hypot(...refProj) > 0.05) {
-          tiltDir = normalize3(...refProj);
-          const sign = dot3(eclNormal, refDir) >= 0 ? 1.0 : -1.0;
-          const boostObliq = (25.0 * Math.PI) / 180.0;
-          cand = normalize3(
-            eclNormal[0] * Math.cos(boostObliq) + sign * tiltDir[0] * Math.sin(boostObliq),
-            eclNormal[1] * Math.cos(boostObliq) + sign * tiltDir[1] * Math.sin(boostObliq),
-            eclNormal[2] * Math.cos(boostObliq) + sign * tiltDir[2] * Math.sin(boostObliq)
-          );
-        }
-      }
-      ringNormal = cand;
-    } else {
-      const ringTiltRight = lerp(-0.42, 0.42, bodyRand(s, 0xB22004, j, 0));
-      const ringTiltFront = lerp(0.30, 0.54, bodyRand(s, 0xB22004, j, 1));
-      const refUp = Math.abs(refDir[1]) > 0.94 ? [1.0, 0.0, 0.0] : [0.0, 1.0, 0.0];
-      const rRight = normalize3(...cross3(refUp, refDir));
-      const rUp = normalize3(...cross3(refDir, rRight));
-      ringNormal = normalize3(
-        rUp[0] * 0.86 + rRight[0] * ringTiltRight - refDir[0] * ringTiltFront,
-        rUp[1] * 0.86 + rRight[1] * ringTiltRight - refDir[1] * ringTiltFront,
-        rUp[2] * 0.86 + rRight[2] * ringTiltRight - refDir[2] * ringTiltFront
-      );
-    }
+    // Fixed ring normal in celestial space (rotates rigidly with the planet & stars via R_celToWorld)
+    const celRingNormal = buildCelestialRingNormal(
+      celDir,
+      primarySun ? primarySun.celDir : null,
+      bodyRand(s, 0xB22004, j, 0),
+      bodyRand(s, 0xB22004, j, 1)
+    );
     const seedOffset = Math.floor(bodyRand(s, 0xB22004, j, 2) * 10000);
 
     moons.push({
@@ -919,20 +952,26 @@ function createCelestialSystem(seed) {
       surfaceStyle,
       bandFreq,
       reflectivity,
-      tidallyLocked,
-      fixedDir,
-      periodSec,
-      initialPhase,
-      tilt,
-      azimuth,
-      direction,
-      ringNormal,
+      celRa,
+      celDec,
+      celDir,
+      celRingNormal,
+      driftRateRadPerSec,
+      driftDir,
       seedOffset,
     });
   }
 
   return {
     seed: s,
+    dayPeriodSec,
+    lat,
+    poleAz,
+    spinDir,
+    spinAxis,
+    celE0,
+    celE1,
+    initialRotAngle,
     sunCount,
     moonCount,
     suns,
@@ -940,7 +979,12 @@ function createCelestialSystem(seed) {
   };
 }
 function evaluateCelestial(system, timeSec, baseAtm) {
-  // 1. Evaluate all suns
+  // Rigid rotation of the celestial sphere caused by the player's planet spinning around `spinAxis`
+  const rotAngle = system.initialRotAngle + system.spinDir * TWO_PI * (timeSec / system.dayPeriodSec);
+  const celToWorld = axisAngleMat3(system.spinAxis, rotAngle);
+  const worldToCel = transposeMat3(celToWorld);
+
+  // 1. Evaluate all suns (rotating rigidly with the celestial sphere)
   const evalSuns = [];
   let maxSunY = -1.0;
   let totalDaylight = 0.0;
@@ -950,27 +994,24 @@ function evaluateCelestial(system, timeSec, baseAtm) {
 
   for (let i = 0; i < system.suns.length; i++) {
     const sun = system.suns[i];
-    const theta = sun.initialPhase + sun.direction * TWO_PI * (timeSec / sun.periodSec);
-    const dir = evalOrbitDir(theta, sun.tilt, sun.azimuth);
+    const celDir = sun.driftRateRadPerSec !== 0.0
+      ? celRaDecToVec(sun.celRa + sun.driftDir * sun.driftRateRadPerSec * timeSec, sun.celDec, system.celE0, system.celE1, system.spinAxis)
+      : sun.celDir;
+    const dir = normalize3(...mulMat3Vec3(celToWorld, celDir));
     const y = dir[1];
     if (y > maxSunY) maxSunY = y;
 
-    // Sky/atmospheric daylight contribution ramps up across twilight
     const skyDay = smoothstep(-0.12, 0.22, y);
     totalDaylight = Math.max(totalDaylight, skyDay * clamp(sun.intensity, 0.35, 1.0));
 
-    // Twilight peaks cleanly around sunrise & sunset (y near 0)
     const tw = Math.exp(-Math.pow((y - 0.015) / 0.115, 2.0)) * clamp(sun.intensity, 0.4, 1.0);
     if (tw > twilightPeak) twilightPeak = tw;
 
-    // Horizon reddening for low solar angles (atmospheric Rayleigh extinction)
     const lowSun = 1.0 - smoothstep(0.02, 0.34, y);
     const horizonShift = [1.0, 0.56, 0.30];
-    // Harmonize seed sun tint with biome's natural sunTint
     const blendedBase = lerp3(baseAtm.sunTint, sun.color, 0.52);
     const tinted = lerp3(blendedBase, horizonShift, lowSun * 0.58);
 
-    // Direct illumination fades cleanly to zero right as the sun dips below the horizon
     const directVis = smoothstep(-0.025, 0.085, y);
     const skyVis = smoothstep(-0.08, 0.04, y);
     const effPower = sun.intensity * directVis;
@@ -983,6 +1024,7 @@ function evaluateCelestial(system, timeSec, baseAtm) {
     evalSuns.push({
       index: sun.index,
       dir,
+      celDir,
       angularRadius: sun.angularRadius,
       color: tinted,
       rawColor: sun.color,
@@ -997,31 +1039,27 @@ function evaluateCelestial(system, timeSec, baseAtm) {
   const twilight = clamp(twilightPeak * (1.0 - daylight * 0.55), 0.0, 1.0);
   const nightVis = clamp(1.0 - smoothstep(-0.08, 0.20, maxSunY), 0.0, 1.0);
 
-  // 2. Evaluate all moons (positions, ring planes, phase lighting from all suns)
+  // 2. Evaluate all planets & moons (ringed giants locked rigidly to stars; rocky moons drift slowly)
   const evalMoons = [];
   let totalMoonAmbient = [0.0, 0.0, 0.0];
   let totalMoonBoost = 0.0;
 
   for (let j = 0; j < system.moons.length; j++) {
     const moon = system.moons[j];
-    let dir;
-    if (moon.tidallyLocked && moon.fixedDir) {
-      dir = moon.fixedDir;
-    } else {
-      const theta = moon.initialPhase + moon.direction * TWO_PI * (timeSec / moon.periodSec);
-      dir = evalOrbitDir(theta, moon.tilt, moon.azimuth);
-    }
+    const hasDrift = moon.driftRateRadPerSec !== 0.0;
+    const celDir = hasDrift
+      ? celRaDecToVec(moon.celRa + moon.driftDir * moon.driftRateRadPerSec * timeSec, moon.celDec, system.celE0, system.celE1, system.spinAxis)
+      : moon.celDir;
+    const dir = normalize3(...mulMat3Vec3(celToWorld, celDir));
+    // Rotate celestial ring normal rigidly with the planet so ring viewing angle NEVER shifts as the sky rotates!
+    const ringNormal = normalize3(...mulMat3Vec3(celToWorld, moon.celRingNormal));
 
-    // Fixed inertial 3D ring plane normal (constant in world space as the moon orbits)
-    const ringNormal = moon.ringNormal;
-
-    // Phase illumination from all suns (or fallback subtle starlight if MAX_SUNS === 0)
+    // Phase illumination from all suns (invariant when locked to stars, slowly evolving for drifting moons)
     let phaseSum = 0.0;
     let lightTint = [0.0, 0.0, 0.0];
     if (evalSuns.length > 0) {
       for (let i = 0; i < evalSuns.length; i++) {
         const sd = evalSuns[i];
-        // Full moon when moon is opposite sun (dot = -1), new moon when aligned (dot = +1)
         const phase = clamp(0.5 * (1.0 - dot3(dir, sd.dir)), 0.0, 1.0);
         const contrib = phase * sd.intensity;
         phaseSum += contrib;
@@ -1040,10 +1078,8 @@ function evaluateCelestial(system, timeSec, baseAtm) {
 
     const phaseFrac = clamp(phaseSum, 0.0, 1.0);
     const altVis = smoothstep(-0.02, 0.14, dir[1]);
-    // Keep a gentle planetshine/crescent floor so a visible moon always softly aids night visibility
     const phaseCurve = 0.20 + 0.80 * Math.pow(phaseFrac, 0.65);
 
-    // Combine moon albedo with cool nocturnal tint + reflecting sun color
     const avgAlbedo = lerp3(moon.colorA, moon.colorB, 0.55);
     const moonHue = lerp3(
       [avgAlbedo[0] * lightTint[0], avgAlbedo[1] * lightTint[1], avgAlbedo[2] * lightTint[2]],
@@ -1051,7 +1087,6 @@ function evaluateCelestial(system, timeSec, baseAtm) {
       0.34
     );
 
-    // Effective directional moonlight strength (strongest at night, softly scaled down in full daylight)
     const sizeBoost = clamp(moon.angularRadius / 0.085, 0.72, 1.32);
     const moonPower = moon.reflectivity * phaseCurve * altVis * sizeBoost * (0.35 + 0.65 * nightVis);
     const directRgb = [
@@ -1068,6 +1103,7 @@ function evaluateCelestial(system, timeSec, baseAtm) {
     evalMoons.push({
       index: moon.index,
       dir,
+      celDir,
       angularRadius: moon.angularRadius,
       ringNormal,
       ringOpacity: moon.ringOpacity,
@@ -1084,11 +1120,10 @@ function evaluateCelestial(system, timeSec, baseAtm) {
     });
   }
 
-  // Sort moons back-to-front by angularRadius (smaller/farther first, larger/closer last)
-  // so overlapping moons in multi-moon configs composite cleanly in fs_sky without GPU sorting.
+  // Sort back-to-front by angularRadius so overlapping bodies composite cleanly without GPU sorting
   evalMoons.sort((a, b) => a.angularRadius - b.angularRadius);
 
-  // 3. Pick the single dominant directional shadow-casting body (sun by day, moon by night)
+  // 3. Pick the single dominant directional shadow-casting body (sun by day, moon/planet by night)
   let primaryIsMoon = 2; // 0 = sun, 1 = moon, 2 = none (moonless night)
   let primaryIdx = 0;
   let primaryScore = 0.0;
@@ -1122,8 +1157,6 @@ function evaluateCelestial(system, timeSec, baseAtm) {
     }
   }
 
-  // Clamp shadow matrix elevation so grazing horizon angles never stretch/break shadow ortho bounds,
-  // while primaryRgb smoothly fades toward zero near the horizon.
   const shadowEnabled = primaryScore > 0.015 && primaryDir[1] > 0.01;
   let shadowDir = primaryDir;
   if (shadowEnabled && primaryDir[1] < 0.16) {
@@ -1136,7 +1169,6 @@ function evaluateCelestial(system, timeSec, baseAtm) {
   // 4. Modulate biome atmosphere smoothly across Day -> Twilight -> Night (never pitch black!)
   const moonAirglow = clamp(totalMoonBoost * 2.1, 0.0, 1.0);
 
-  // Nighttime sky, horizon & fog targets (deep atmospheric nocturnal palette tinted by biome)
   const nightZenith = [
     0.007 + baseAtm.skyZenith[0] * 0.14 + totalMoonAmbient[0] * 0.06,
     0.011 + baseAtm.skyZenith[1] * 0.14 + totalMoonAmbient[1] * 0.07,
@@ -1153,7 +1185,6 @@ function evaluateCelestial(system, timeSec, baseAtm) {
     0.056 + baseAtm.fogColor[2] * 0.16 + totalMoonAmbient[2] * 0.28,
   ];
 
-  // Twilight accent colors (harmonized with dominant sun color + biome)
   const twilightHorizon = lerp3(
     [0.72 * dominantSunTint[0], 0.34 * dominantSunTint[1], 0.26 * dominantSunTint[2] + 0.12],
     baseAtm.skyHorizon,
@@ -1174,8 +1205,6 @@ function evaluateCelestial(system, timeSec, baseAtm) {
   skyHorizon = lerp3(skyHorizon, twilightHorizon, twilight * 0.72);
   fogColor = lerp3(fogColor, twilightFog, twilight * 0.56);
 
-  // Night ambient floor: starlight + alien airglow keeps moonless nights readable,
-  // while moon(s) lift ambient bounce and add soft directional moonlight.
   const starlightSky = [
     0.052 + baseAtm.ambientSky[0] * 0.16 + totalMoonAmbient[0] * 0.95,
     0.070 + baseAtm.ambientSky[1] * 0.18 + totalMoonAmbient[1] * 1.05,
@@ -1190,7 +1219,6 @@ function evaluateCelestial(system, timeSec, baseAtm) {
   const ambientSky = lerp3(starlightSky, baseAtm.ambientSky, daylight);
   const ambientGround = lerp3(starlightGround, baseAtm.ambientGround, daylight);
 
-  // Gently lift exposure & bloom at night so moonlight silhouettes and bioluminescence shine
   const exposure = lerp(1.04 - moonAirglow * 0.04, 0.90, daylight);
   const bloomStrength = lerp(0.36, 0.28, daylight);
 
@@ -1199,12 +1227,11 @@ function evaluateCelestial(system, timeSec, baseAtm) {
   if (daylight > 0.62) {
     phaseLabel = 'Day';
   } else if (twilight > 0.28) {
-    // Check whether primary sun is rising or setting
-    const s0 = system.suns[0];
+    const s0 = evalSuns[0];
     if (s0) {
-      const th = (((s0.initialPhase + s0.direction * TWO_PI * (timeSec / s0.periodSec)) % TWO_PI) + TWO_PI) % TWO_PI;
-      const rising = (s0.direction > 0 ? Math.cos(th) > 0 : Math.cos(th) < 0);
-      phaseLabel = rising ? 'Dawn' : 'Dusk';
+      // Velocity of sun on the celestial sphere: omega * (spinAxis x dir) -> y component > 0 means rising!
+      const velY = system.spinDir * (system.spinAxis[2] * s0.dir[0] - system.spinAxis[0] * s0.dir[2]);
+      phaseLabel = velY >= 0 ? 'Dawn' : 'Dusk';
     } else {
       phaseLabel = 'Twilight';
     }
@@ -1217,6 +1244,7 @@ function evaluateCelestial(system, timeSec, baseAtm) {
     moonCount: evalMoons.length,
     suns: evalSuns,
     moons: evalMoons,
+    worldToCel,
     primaryIsMoon,
     primaryIdx,
     primaryDir,
@@ -1244,7 +1272,7 @@ function evaluateCelestial(system, timeSec, baseAtm) {
   };
 }
 function packCelestialBuffer(state, f32, u32) {
-  // Header: counts (vec4<u32>) + env (vec4<f32>)
+  // Header: counts (vec4<u32>) + env (vec4<f32>) + worldToCel rows 0..2 (3 * vec4<f32>) = 20 floats (80 B)
   u32[0] = state.sunCount >>> 0;
   u32[1] = state.moonCount >>> 0;
   u32[2] = state.primaryIdx >>> 0;
@@ -1255,8 +1283,13 @@ function packCelestialBuffer(state, f32, u32) {
   f32[6] = state.nightVis;
   f32[7] = state.shadowEnabled ? 1.0 : 0.0;
 
-  // Suns array: SUN_SLOTS * 8 floats starting at float index 8
-  const sunBase = 8;
+  const w2c = state.worldToCel;
+  f32[8]  = w2c[0][0]; f32[9]  = w2c[0][1]; f32[10] = w2c[0][2]; f32[11] = 0.0;
+  f32[12] = w2c[1][0]; f32[13] = w2c[1][1]; f32[14] = w2c[1][2]; f32[15] = 0.0;
+  f32[16] = w2c[2][0]; f32[17] = w2c[2][1]; f32[18] = w2c[2][2]; f32[19] = 0.0;
+
+  // Suns array: SUN_SLOTS * 8 floats starting at float index 20
+  const sunBase = 20;
   for (let i = 0; i < SUN_SLOTS; i++) {
     const o = sunBase + i * 8;
     if (i < state.suns.length) {
@@ -3025,6 +3058,9 @@ struct MoonGpuData {
 struct CelestialUniforms {
   counts: vec4<u32>,            // x = sunCount, y = moonCount, z = primaryIdx, w = primaryIsMoon (0=sun,1=moon,2=none)
   env: vec4<f32>,               // x = daylight (0..1), y = twilight (0..1), z = nightVis (0..1), w = shadowEnabled (0/1)
+  celInvRow0: vec4<f32>,        // xyz = row 0 of world->celestial 3x3 rotation matrix
+  celInvRow1: vec4<f32>,        // xyz = row 1 of world->celestial 3x3 rotation matrix
+  celInvRow2: vec4<f32>,        // xyz = row 2 of world->celestial 3x3 rotation matrix
   suns: array<SunGpuData, ${WGSL_SUN_SLOTS}>,
   moons: array<MoonGpuData, ${WGSL_MOON_SLOTS}>,
 };
@@ -6183,6 +6219,15 @@ fn evalRingDensity(rr: f32) -> f32 {
   return clamp(ringlets * cassini * encke * innerBand * outerFade * 0.82, 0.0, 0.85);
 }
 
+// Transform a world-space direction into the stationary celestial sphere frame
+fn worldToCel(v: vec3<f32>) -> vec3<f32> {
+  return normalize(vec3<f32>(
+    dot(cel.celInvRow0.xyz, v),
+    dot(cel.celInvRow1.xyz, v),
+    dot(cel.celInvRow2.xyz, v)
+  ));
+}
+
 // Smooth sub-cell jittered circular pinpoint stars (zero blocky pixel artifacts)
 fn evalStarLayer(dir: vec3<f32>, scale: f32, thresh: f32, salt: u32, time: f32) -> vec3<f32> {
   let grid = dir * scale;
@@ -6210,6 +6255,7 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
   let pNear = u.invViewProj * vec4<f32>(ndc, 0.0, 1.0);
   let pFar  = u.invViewProj * vec4<f32>(ndc, 1.0, 1.0);
   let dir = normalize(pFar.xyz / pFar.w - pNear.xyz / pNear.w);
+  let celDir = worldToCel(dir);
 
   let daylight = cel.env.x;
   let twilight = cel.env.y;
@@ -6246,12 +6292,13 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
     }
   }
 
-  // Upper-atmosphere alien nebula band & crisp circular pinpoint stars (fade out in daylight, shine at dusk & night)
+  // Upper-atmosphere alien nebula band & crisp circular pinpoint stars
+  // Evaluated in celestial space (celDir) so stars & nebula rotate rigidly with the sky!
   let starElevMask = mix(smoothstep(0.24, 0.68, dir.y), smoothstep(0.01, 0.26, dir.y), nightVis);
   let sunGlareSuppression = 1.0 - smoothstep(0.45, 0.92, maxSunDot);
   var starGlow = vec3<f32>(0.0);
   if (starElevMask > 0.001) {
-    let neb = fbm3D(dir.x * 2.6, dir.y * 2.6, dir.z * 2.6, u.worldParams.x ^ 0x55AAu, 3);
+    let neb = fbm3D(celDir.x * 2.6, celDir.y * 2.6, celDir.z * 2.6, u.worldParams.x ^ 0x55AAu, 3);
     let nebSoft = smoothstep(0.06, 0.58, neb);
     let nebBand = nebSoft * nebSoft * starElevMask * mix(0.02, 0.045, nightVis) * sunGlareSuppression;
     let nebCol = mix(
@@ -6263,13 +6310,13 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
 
     let starIntensity = mix(0.04, 2.25, pow(nightVis, 0.72)) * sunGlareSuppression;
     if (starIntensity > 0.01) {
-      let brightStars = evalStarLayer(dir, 190.0, 0.968, u.worldParams.x ^ 0x9911u, u.cameraLocal.w);
+      let brightStars = evalStarLayer(celDir, 190.0, 0.968, u.worldParams.x ^ 0x9911u, u.cameraLocal.w);
       starGlow = brightStars * (starIntensity * starElevMask);
     }
 
     // Rich secondary starfield emerges smoothly during dusk & night
     if (nightVis > 0.08) {
-      let fineStars = evalStarLayer(dir, 310.0, 0.974, u.worldParams.x ^ 0x44C3u, u.cameraLocal.w * 0.8);
+      let fineStars = evalStarLayer(celDir, 310.0, 0.974, u.worldParams.x ^ 0x44C3u, u.cameraLocal.w * 0.8);
       starGlow = starGlow + fineStars * (1.10 * nightVis * starElevMask * sunGlareSuppression);
     }
   }
@@ -6326,16 +6373,18 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
 
         let hitP = dir * tPlanet - planetPos;
         let pn = normalize(hitP);
+        // Evaluate procedural clouds/craters in celestial space so features stay locked to the planet as the sky rotates
+        let pnCel = worldToCel(pn);
         let bandY = dot(pn, ringNormal);
 
         // Procedural surface: smoothly blends rocky cratered moons (style~0) to banded gas giants (style~1)
-        let turb = fbm3D(pn.x * 3.8, pn.y * 5.2, pn.z * 3.8, mSeed ^ 123u, 3);
+        let turb = fbm3D(pnCel.x * 3.8, pnCel.y * 5.2, pnCel.z * 3.8, mSeed ^ 123u, 3);
         let storm = sin(bandY * bandFreq + turb * 2.4) * 0.5 + 0.5;
         let eqBand = sin(bandY * (bandFreq * 0.42) - turb * 1.1) * 0.5 + 0.5;
         let gasCol = mix(mix(colA * 0.78, colB * 0.92, storm), mix(colA, colB, 0.85), eqBand * 0.34);
 
-        let maria = smoothstep(-0.22, 0.48, fbm3D(pn.x * 2.4, pn.y * 2.4, pn.z * 2.4, mSeed ^ 733u, 3));
-        let craters = 1.0 - smoothstep(0.0, 0.35, abs(noise3D(pn.x * 7.5, pn.y * 7.5, pn.z * 7.5, mSeed ^ 991u)));
+        let maria = smoothstep(-0.22, 0.48, fbm3D(pnCel.x * 2.4, pnCel.y * 2.4, pnCel.z * 2.4, mSeed ^ 733u, 3));
+        let craters = 1.0 - smoothstep(0.0, 0.35, abs(noise3D(pnCel.x * 7.5, pnCel.y * 7.5, pnCel.z * 7.5, mSeed ^ 991u)));
         let rockyCol = mix(colA * (0.78 - craters * 0.16), colB * (0.94 - craters * 0.12), maria);
         let pCol = mix(rockyCol, gasCol, surfaceStyle);
 
