@@ -13,9 +13,9 @@ Players explore in **always-upright 6-DOF hover flight**—or toggle **Autopilot
 ## 2. Project Description
 
 ### The Experience
-When opening the page, the user sees a clean, translucent start overlay floating over the live-rendered alien landscape. They can keep the randomly generated **World Seed** or enter a known seed to revisit a specific universe, choose a **Quality Preset** (`Low` / `Medium` / `High`), toggle **Extended Horizon** mode (which switches between a high-altitude panoramic view with a ~2.5 km distant horizon and a lighter pure-3D-voxel close-mist mode), or mute the procedural soundscape.
+When opening the page, the user sees a clean, translucent start overlay floating over the live-rendered alien landscape. They can keep the randomly generated **World Seed** or enter a known seed to revisit a specific universe, choose a **Quality Preset** (`Low` / `Medium` / `High`, defaulting to `High`), pick a **View Distance** (`Short` / `Medium` / `Far`, defaulting to `Far`), toggle **Autopilot** (ON by default), or mute the procedural soundscape.
 
-Clicking **Explore** fades away the menu and hands over smooth, weightless 6-DOF hover flight (always upright so navigating caves and arches stays intuitive, with left-click-and-drag steering and no browser pointer capture). Pressing **`A`** at any time toggles **Autopilot**—a relaxed, non-deterministic autonomous explorer that glides smoothly within ~40 m of the surface, curves naturally around terrain, flies in the direction it is looking, and lets you redirect its trajectory live by click-dragging or pressing flight keys. A **minimal, toggleable (`H`) HUD** sits quietly in the screen corners displaying current biome, world seed, coordinates/altitude/compass/speed, live FPS + chunk-pool recycling telemetry, and the `[A] Autopilot · [H] HUD · [Esc] Menu` legend.
+Clicking **Explore** fades away the menu and hands over smooth, weightless 6-DOF hover flight (always upright so navigating caves and arches stays intuitive, with virtual-joystick click/touch-drag steering and no browser pointer capture). **Autopilot** starts active—a relaxed, non-deterministic autonomous explorer that glides smoothly within ~40 m of the surface, curves naturally around terrain, flies in the direction it is looking, and lets you redirect its trajectory live by dragging the virtual joystick or pressing flight keys, or toggle it anytime via **`A`** or the **`Esc`** menu. A **minimal, toggleable (`H`) HUD** sits quietly in the screen corners displaying current biome, world seed, coordinates/altitude/compass/speed, live FPS + chunk-pool recycling telemetry, and the `[A] Autopilot · [H] HUD · [Esc] Menu` legend.
 
 ### The Alien World
 Rather than a flat heightmap, the planet's surface is sculpted as **true 3D volumetric terrain** meshed in real time on the GPU via **Surface Nets**, allowing overhangs, natural rock bridges, sinkholes, and deep multi-level caves—all geologically grounded (no disconnected floating islands).
@@ -85,16 +85,14 @@ alien-world/
     ├── world/
     │   ├── mesh-handle.js            # Standard MeshHandle abstraction + procedural MeshBuilder
     │   ├── density.js                # Deterministic macro height + 3D SDF density (exact CPU mirror of WGSL)
-    │   ├── chunk-pool.js             # Fixed-capacity local GPU chunk pool, surface-first priority, recycling telemetry
-    │   └── horizon-skirt.js          # Toggleable world-grid-locked 3-level nested square clipmap (to ~2,600 m)
+    │   └── chunk-pool.js             # Fixed-capacity forward-shifted GPU chunk pool, slot stealing, spawn fade telemetry
     └── shaders/
-        ├── common.wgsl.js            # Shared structs, integer hashes, smooth ridged/FBM noise, Power-Voronoi, SDF, fog
+        ├── common.wgsl.js            # Shared structs, integer hashes, smooth ridged/FBM noise, Power-Voronoi, SDF, sky-matched fog
         ├── chunk-density.wgsl.js     # Compute Pass 1: 3D density + biome weights
         ├── chunk-surfacenets.wgsl.js # Compute Pass 2 & 3: Surface Nets vertices, normals, AO, quads, indirect args
         ├── chunk-scatter.wgsl.js     # Compute Pass 4: GPU surface & ambient scattering with organic grove clumping
         ├── cull-instances.wgsl.js    # Per-frame GPU instance frustum culling & per-MeshHandle indirect compaction
-        ├── terrain.wgsl.js           # Vertex/Fragment: 3D procedural bump, irregular strata, PCF shadows, cave flecks, fog
-        ├── horizon.wgsl.js           # Vertex/Fragment: immutable clipmap horizon, per-fragment 3-way biome blend & bump
+        ├── terrain.wgsl.js           # Vertex/Fragment: 3D procedural bump, irregular strata, PCF shadows, cave flecks, Bayer dissolve
         ├── instances.wgsl.js         # Vertex/Fragment + vs_shadow: animated props/structures/creatures with cast & receive shadows
         ├── shadow.wgsl.js            # Depth-only terrain shadow pass for world-locked directional shadow map
         └── sky-and-post.wgsl.js      # Physically ray-traced ringed planet sky dome, volumetric sun shafts, HDR bloom, ACES
@@ -289,46 +287,46 @@ Both `common.wgsl.js` and `src/world/density.js` evaluate the exact same signed 
 
 ---
 
-### 3.8 Toggleable Extended Horizon Clipmap (High Altitude vs. Pure 3D Voxels)
+### 3.8 Decoupled View Distance (`Short` / `Medium` / `Far`) & Forward-Shifted 3D Streaming
 
-Controlled by a live boolean toggle `extendedHorizon` in the start/`Esc` menu:
+Rather than mixing a 2D distant heightmap clipmap with 3D warped voxels, Exoplane renders **100% pure 3D Surface Nets terrain** with **forward-shifted ("headlight") chunk streaming**, decoupled from `Quality Preset` in the start/`Esc` menu:
 
-* **When `extendedHorizon === false` (Default — Pure 3D Voxels Close Mist Mode):**
-  * Skips the `horizon.wgsl.js` pass completely for lower GPU overhead and crisp pure-3D-voxel atmosphere.
-  * **Soft Flight Ceiling:** `160 m` (damping from `135 m` to `160 m`).
-  * **Fog Range:** Atmospheric mist dissolves the outer 3D voxel ring cleanly before chunk cutoff (`loadRad * 0.34 → loadRad - 1.05 chunks`).
-* **When `extendedHorizon === true` (Optional — High Altitude Panoramic Mode):**
-  * **Soft Flight Ceiling:** `350 m` above sea level (gentle damping from `320 m` to `350 m`).
-  * **World-Grid-Locked 3-Level Nested Square Clipmap (`src/world/horizon-skirt.js` & `horizon.wgsl.js`, `< 1.5 MB` VRAM):**
-    * Uses 3 concentric Cartesian grid rings at fixed global world spacings (`12 m`, `24 m`, `48 m`) spanning from just inside the loaded 3D voxel bubble (`innerChunks = max(1, loadRadius - 2) * 48 m`) out to `~2,600 m`, with watertight 2-to-1 border stitching (eliminating T-junction cracks).
-    * **Zero mountain swimming or morphing:** The clipmap snaps strictly to exact integer `48 m` (`= 1 CHUNK_WORLD_SIZE`) global world grid points—an exact multiple of `12 m`, `24 m`, and `48 m`—so overlapping vertices stay pinned to immutable `(worldX, worldZ)` coordinates as you fly. `evalHorizonHeight` evaluates pure world-coordinate `evalMacroHeightWithParams` with **zero camera-distance height morphing** and a fixed `8.0 m` central-difference normal step, so distant mountains never grow, boil, or shift shape as you approach.
-    * **Seamless shading:** Evaluates 3-way `evalBiomeBlend` **per-fragment** (preventing blocky triangle stair-step biome borders), applies matching multi-harmonic rock strata and distance-fading procedural bump relief, and tucks only the innermost hidden border curtain (`-6.5 m`) beneath the loaded 3D voxel ring.
-    * *Architectural tradeoff:* Distant macro silhouettes remain 100% locked and swim-free at `< 1.5 MB` VRAM, while true 3D overhangs and rock arches (which a 2D distant heightmap cannot express) resolve once a ridge enters the `~288–336 m` 3D voxel bubble.
-  * **Fog Range:** Long-range aerial perspective fading smoothly into the horizon sky (`260 m → 2,350 m`).
+* **Soft Flight Ceiling:** `160 m` above sea level (gentle damping from `135 m` to `160 m`).
+* **Forward-Shifted Loading Bubble (`src/world/chunk-pool.js`):**
+  * Because max flight speed (`30 m/s`) and max turn rate (`1.35 rad/s` ≈ `77°/s`) are bounded, the 3D chunk loading circle shifts forward along the camera's smoothed horizontal heading by `leadChunks` (~44% of radius).
+  * This extends forward 3D voxel sightlines by ~45% (and screen-edge sightlines by ~24%) at **zero extra VRAM**, while keeping a generous rear safety cushion (`134–197 m`) that refills well before a turn completes.
+  * If all slots are ever occupied during fast turns, **directional slot stealing** immediately recycles the chunk farthest behind the camera (never stalling chunks ahead of the player), and the build queue re-sorts whenever heading turns by > ~14°.
+* **View Distance Presets (all strictly under WebGPU's 128 MiB per-buffer limit with `MAX_VERTS_PER_SLOT = 9,216`):**
+  * **Short:** `224` slots, `~346 m` forward reach, sky-matched horizon dissolve `95 m → 255 m`.
+  * **Medium:** `320` slots, `~427 m` forward reach, sky-matched horizon dissolve `120 m → 325 m`.
+  * **Far (Default):** `432` slots (`121.5 MiB` vertex pool), `~504 m` forward reach (`~434 m` at 16:9 screen corners), sky-matched horizon dissolve `145 m → 390 m`.
+* **Pop-Free Horizon Dissolve & Spawn Fade:**
+  * Both `applyAerialFog` and `fs_sky` share `evalSkyBackdrop(viewDir, u)` so distant peaks fade into the exact elevation-matched sky gradient and solar Mie glow behind them—eliminating dark cutout silhouettes.
+  * Newly built live-flight chunks dissolve smoothly over `0.65 s` via a lightweight 4×4 Bayer dither (`worldChunk.w`), and fragments beyond `fogEnd` dissolve out cleanly so clouds and the ringed gas giant are never abruptly occluded.
 
 ---
 
-### 3.9 Always-Upright 6-DOF Flight, Steerable Autopilot & Zero-Memory Collision (`src/flight.js`)
+### 3.9 Always-Upright 6-DOF Flight, Virtual-Joystick Steering, Steerable Autopilot & SDF Collision (`src/flight.js`)
 
-* **Controls (Desktop — No Browser Pointer Capture):**
-  * The browser pointer is **never locked/captured**; **Left-Click + Drag** smoothly steers yaw (unbounded) and pitch (clamped to `±84°`, camera always upright with world `up = (0, 1, 0)`). Simply moving the mouse without dragging never rotates the view or alters Autopilot course.
+* **Controls (Desktop & Mobile — No Browser Pointer Capture):**
+  * The browser pointer is **never locked/captured**. **Left-Click + Drag** (or right-side touch-drag on mobile) works as a smooth **virtual joystick**: the press point sets the anchor, pulling away smoothly drives bounded yaw rate (`<= 1.35 rad/s`) and pitch rate (`<= 1.05 rad/s`, camera always upright with pitch clamped to `±84°`), accompanied by a subtle translucent cyan steering reticle that disappears on release. Plain mouse movement without clicking has zero effect.
   * `W / S` / `ArrowUp / ArrowDown` — Fly forward / backward along view direction (3D pitch-following flight).
   * `ArrowLeft / ArrowRight` (and `D`) — Strafe left / right horizontally.
   * `Space` / `E` — Ascend vertically (`+Y`); `Shift` / `Q` / `C` — Descend vertically (`-Y`).
-  * `Ctrl` or `Right-Click` — Speed boost; `Mouse Wheel` adjusts base cruise speed (`6..95 m/s`, **default `15 m/s`**).
+  * `Ctrl` or `Right-Click` — Speed boost; `Mouse Wheel` adjusts base cruise speed (`6..30 m/s`, **default `15 m/s`**, hard speed cap **`30 m/s`** across both manual flight and Autopilot).
   * **`A` — Toggle Autopilot ON / OFF** directly in-flight (**ON by default**, reflected in both the bottom-right HUD legend and the `Esc` menu).
   * `H` — Toggle minimal HUD visibility.
-  * `Esc` — Pause flight & open overlay (seed, quality [High default], Autopilot toggle, Extended Horizon toggle, audio mute).
+  * `Esc` — Pause flight & open overlay (seed, quality [High default], View Distance [Far default], Autopilot toggle, audio mute).
 * **Controls (Mobile Touch — auto-shown only on touch devices):**
-  * Left-side translucent thumbpad for movement + right-side drag to steer + vertical up/down touch pills + top Menu pill.
+  * Left-side translucent thumbpad for movement + right-side virtual-joystick drag to steer + vertical up/down touch pills + top Menu pill.
 * **Steerable Autonomous Exploration — Autopilot (`A`, ON by default):**
   * **Smooth human-like flight (non-deterministic):** Always moves in the direction it is looking, cruising mostly straight for scenic stretches (`4.5–11 s`) interspersed with eased random sweeping curves and subtle organic speed cadence.
   * **Low-altitude silky contour following (`<= 40 m` AGL):** Smoothly varies target height between `13–32 m` above ground using 4-point look-ahead terrain averaging plus double-stage exponential smoothing on target altitude and vertical velocity—producing calm, Steadicam-like altitude transitions without vertical bobbing.
   * **Proactive 3D SDF cliff avoidance:** Casts forward/left/right CPU SDF feelers (`evalDensity`) to curve smoothly around spires, ridges, and canyon walls well before collision.
-  * **Click-drag & key trajectory steering:** Simply moving the mouse without clicking has zero effect on course. **Left-Click + Drag** steers Autopilot directly onto your chosen heading (and drag pitch gently guides height); `ArrowLeft`/`ArrowRight` (or `Q`/`D`) curves left/right, `Space`/`Shift` nudges cruising height, `W`/`S` speeds up/slows down, and Mouse Wheel adjusts base cruise speed.
+  * **Virtual-joystick & key trajectory steering:** Simply moving the mouse without clicking has zero effect on course. **Left-Click + Drag** smoothly turns Autopilot via the virtual joystick onto your chosen heading (and drag pitch gently guides height); `ArrowLeft`/`ArrowRight` (or `Q`/`D`) curves left/right, `Space`/`Shift` nudges cruising height, `W`/`S` speeds up/slows down, and Mouse Wheel adjusts base cruise speed (`6–30 m/s`).
 * **Smooth Flight Physics & Zero-Memory SDF Sliding Collision:**
   * `dt`-independent exponential acceleration and hover damping.
-  * Player collision sphere (`PLAYER_RADIUS = 2.2 m`, substepped at high speeds) queries `evalDensity(pos)` on CPU (`src/world/density.js`), pushes out along `∇density`, and removes inward velocity so the player glides cleanly along walls, arches, and cave ceilings without snagging.
+  * Player collision sphere (`PLAYER_RADIUS = 2.2 m`) queries `evalDensity(pos)` on CPU (`src/world/density.js`), pushes out along `∇density`, and removes inward velocity so the player glides cleanly along walls, arches, and cave ceilings without snagging.
   * **Safe Spawn Finder:** Steps upward from `evalMacroHeight(0, 0)` until confirmed open air (`evalDensity > 10.0`).
 
 ---
@@ -363,8 +361,7 @@ Every renderable prop, creature, or structure registers a standardized **`MeshHa
      * Multi-scale 3D procedural bump mapping (angular fractures, irregular multi-harmonic geological bedding without repetitive sine stripes, fine mineral grit), slope-based upward alien moss/cover, and crevice darkening.
      * Directional alien sun (`32.7°` sculptural elevation, 3×3 PCF soft shadows) + Hemisphere sky/ground bounce modulated by voxel AO & cave depth + subtle Fresnel silhouette rim + specular mineral glints.
      * **Deep-cave bioluminescence:** Subtle crystalline mineral flecks (`pow(max(0, noise3D), 4.5)`) gated strictly inside deep caves (`cave > 0.45`)—avoiding artificial glowing contour lines on outdoor shaded hillsides.
-     * Height-modulated exponential aerial perspective fog with Mie sunward forward-scattering glow.
-   * **Horizon Clipmap (`horizon.wgsl.js`):** Rendered when `extendedHorizon` is ON with matching biome shading, rock relief, and aerial fog.
+     * Sky-matched elevation-dependent horizon dissolve (`evalSkyBackdrop`) + smooth 4×4 Bayer per-chunk spawn fade-in and far-fog discard.
    * **Instances (`instances.wgsl.js`):** Receive real directional shadows (`sampleInstShadow`), wrap lighting, crystal specular glints, soft Fresnel translucent rim light, base-to-tip root darkening, and hue-preserving curved emissive accents so glowing fungi, crystals, and creatures stay richly saturated instead of bleaching white.
    * **Alien Sky Dome (`sky-and-post.wgsl.js`):**
      * Smooth Rayleigh zenith-to-horizon gradient, alien sun + balanced Mie halo, faint upper-sky nebula, jittered circular pinpoint stars, and domain-warped wispy cirrus clouds with solar silver-lining.
@@ -389,32 +386,33 @@ Every renderable prop, creature, or structure registers a standardized **`MeshHa
     * Title + brief tagline
     * **World Seed** text/number input + Randomize (`↻`) button
     * **Quality Preset** segmented toggle: `Low` | `Medium` | `High` (**`High` default**)
+    * **View Distance** segmented toggle: `Short` | `Medium` | `Far` (**`Far` default**)
     * **Autopilot** toggle (**`ON` default**, stays synced with the in-flight `A` shortcut and HUD badge)
-    * **Extended Horizon** toggle (`ON`: 350 m ceiling + 2.5 km vista / **`OFF` default**: 160 m ceiling + pure 3D voxels)
     * **Mute Soundscape** toggle
-    * Compact keybind legend (`W/S/Arrows` Fly · `Click-Drag` Steer · `Space/Shift` Up/Down · `A` Autopilot · `Scroll` Speed · `H` HUD · `Esc` Menu)
+    * Compact keybind legend (`W/S/Arrows` Fly · `Click-Drag` Joystick Steer · `Space/Shift` Up/Down · `A` Autopilot · `Scroll` Speed · `H` HUD · `Esc` Menu)
     * Primary button: **Explore Planet** / **Resume Flight**
 * **In-Flight Minimal HUD (toggleable via `H`, crisp monospace, translucent, zero obstruction):**
   * **Top-Left:** Biome accent dot + **Biome Name** (`Biome A → Biome B` during transitions) + `SEED <id>`.
   * **Bottom-Left:** Coordinates `X / Z` (meters), Altitude `ALT` (meters), Compass Heading (`N / NE / ... · 045°`), Speed (`m/s`).
   * **Top-Right:** `FPS` + frame time (`ms`), Chunk Pool telemetry (`Slots <active>/<max> · Recycled <count>`).
   * **Bottom-Right:** `[A] Autopilot · [H] HUD · [Esc] Menu` (highlights in cyan as `[A] Autopilot ON` when active).
+  * **Virtual-Joystick Reticle:** Subtle translucent SVG anchor ring + tether knob that appears only while actively click/touch-dragging.
 
 ---
 
 ### 3.12 Phased Implementation & Verification Plan
 
 1. **Phase 1 — WebGPU Core, Streaming Pool & 3D Surface Nets:**
-   * Implement `config.js`, `math.js`, `seed.js`, `biomes/` (4 biome plugins + GPU packer + Rendezvous Power-Voronoi), `world/density.js`, `shaders/common.wgsl.js`, `chunk-density.wgsl.js`, `chunk-surfacenets.wgsl.js`, `terrain.wgsl.js`, `world/chunk-pool.js`, and `flight.js` (upright 6-DOF + steerable Autopilot + SDF collision).
+   * Implement `config.js`, `math.js`, `seed.js`, `biomes/` (4 biome plugins + GPU packer + Rendezvous Power-Voronoi), `world/density.js`, `shaders/common.wgsl.js`, `chunk-density.wgsl.js`, `chunk-surfacenets.wgsl.js`, `terrain.wgsl.js`, `world/chunk-pool.js` (forward-shifted streaming + directional slot stealing + spawn fade), and `flight.js` (upright 6-DOF + virtual-joystick steering + steerable Autopilot + SDF collision).
    * *Milestone check:* Fly infinitely through seamless 3D caves/arches/canyons with zero cracks, smooth wall-sliding collision, and verify `Slots` never exceeds `maxSlots` while `Recycled` climbs steadily.
-2. **Phase 2 — Multi-Biome Shading, Shadows, Alien Sky & Clipmap Horizon:**
-   * Complete all 4 biome palettes, 3D bump & irregular strata shading, world-locked directional shadow map (`shadow.wgsl.js`), physically ray-traced ringed planet sky dome, aerial perspective fog, and toggleable world-locked nested clipmap (`horizon-skirt.js` + `horizon.wgsl.js`) with automatic ceiling + fog adaptation.
-   * *Milestone check:* Confirm smooth visual transitions across variable-size biomes, zero midground horizon morphing/swimming during flight, crisp sunlit landscapes + glowing deep caves, and seamless live toggling of Extended Horizon ON/OFF.
+2. **Phase 2 — Multi-Biome Shading, Shadows, Alien Sky & Sky-Matched Horizon Dissolve:**
+   * Complete all 4 biome palettes, 3D bump & irregular strata shading, world-locked directional shadow map (`shadow.wgsl.js`), physically ray-traced ringed planet sky dome, and elevation-matched sky-dissolve horizon fog (`evalSkyBackdrop`) + Bayer spawn dissolve.
+   * *Milestone check:* Confirm smooth visual transitions across variable-size biomes, zero distant mountain silhouette popping, and crisp sunlit landscapes + glowing deep caves.
 3. **Phase 3 — Procedural Life, Instanced Shadows, Moving Entities & HDR Post-Processing:**
    * Implement `world/mesh-handle.js`, `props/`, `entities/`, `structures/`, `chunk-scatter.wgsl.js`, `cull-instances.wgsl.js`, `instances.wgsl.js` (animated flora/crystals/landmarks/creatures with cast & receive shadows and outer-distance fade-in), and `sky-and-post.wgsl.js` (HDR bloom, volumetric sun shafts, ACES tonemapping).
    * *Milestone check:* Verify thousands of animated flora/creatures render at high FPS, cast proportional grounded shadows, recycle cleanly with zero near-camera pop-in, and stay strictly within WebGPU default limits.
 4. **Phase 4 — HUD, Overlay, Audio, Mobile Fallback, Polish & Single-File Bundler:**
-   * Implement minimal toggleable HUD (`H`), `[A]` Autopilot toggle & live steering, `[Esc]` overlay with live Seed switching & URL `?seed=` sync, `audio.js`, touch controls for mobile, Low/Med/High preset tuning, visual/telemetry verification, and `build-singlefile.mjs` packager.
+   * Implement minimal toggleable HUD (`H`), `[A]` Autopilot toggle & live steering, `[Esc]` overlay with live Seed switching, Quality & View Distance (`Short`/`Medium`/`Far`) selectors, URL `?seed=` sync, `audio.js`, touch controls for mobile, visual/telemetry verification, and `build-singlefile.mjs` packager.
 
 ---
 
@@ -426,5 +424,5 @@ Every renderable prop, creature, or structure registers a standardized **`MeshHa
   * Because biomes use **Rendezvous Hashing** (weighted by each biome's stable `idHash` and `rarity`), adding a new biome file later preserves roughly `(N / (N + 1))` of existing seeds' explored landscapes while organically integrating the new biome across the rest. Keeping the same biome set guarantees 100% reproducible universes per seed.
 * **Non-Goals (for this version):**
   * No terrain destruction/building, inventory, combat, multiplayer, or persistent disk save state (deterministic generation from coordinates + seed makes disk saving unnecessary).
-  * No orbital/outer-space flight (altitude softly caps at `350 m` with Extended Horizon ON or `160 m` with it OFF).
+  * No orbital/outer-space flight (altitude softly caps at `160 m`).
   * No disconnected floating islands (all 3D structures are geologically anchored).

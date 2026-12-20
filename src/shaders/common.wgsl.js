@@ -9,8 +9,8 @@ const CELL_GRID: u32 = 33u;
 const VOXEL_SIZE: f32 = 1.5;
 const CHUNK_WORLD_SIZE: f32 = 48.0;
 const BIOME_CELL_SIZE: f32 = 520.0;
-const MAX_VERTS_PER_SLOT: u32 = 12288u;
-const MAX_INDICES_PER_SLOT: u32 = 57344u;
+const MAX_VERTS_PER_SLOT: u32 = 9216u;
+const MAX_INDICES_PER_SLOT: u32 = 49152u;
 const MAX_INSTANCES_PER_SLOT: u32 = 512u;
 const MAX_VISIBLE_PER_MESH: u32 = 6144u;
 
@@ -21,7 +21,7 @@ struct GlobalUniforms {
   cameraLocal: vec4<f32>,   // xyz = pos relative to originChunk, w = time
   originChunk: vec4<i32>,   // xyz = integer render origin chunk, w = unused
   sunDir: vec4<f32>,        // xyz = normalized dir TO sun, w = sunIntensity
-  fogParams: vec4<f32>,     // x = fogStart, y = fogEnd, z = fogDensity, w = extendedHorizon (0/1)
+  fogParams: vec4<f32>,     // x = fogStart, y = fogEnd, z = fogDensity, w = unused
   screenParams: vec4<f32>,  // x = width, y = height, z = near, w = far
   worldParams: vec4<u32>,   // x = worldSeed, y = biomeCount, z = ruleCount, w = volumetricsSteps
   skyZenith: vec4<f32>,     // rgb, w = caveEnclosure (0..1)
@@ -216,7 +216,21 @@ fn packBiomeInfo(b0: u32, b1: u32, w0: f32, caveFactor: f32) -> u32 {
   return (b0 & 0xFFu) | ((b1 & 0xFFu) << 8u) | ((w0u & 0xFFu) << 16u) | ((cfu & 0xFFu) << 24u);
 }
 
-// ---------------- Atmospheric Fog Helper ----------------
+// ---------------- Atmospheric Sky-Matched Fog Helpers ----------------
+
+fn evalSkyBackdrop(dir: vec3<f32>, u: GlobalUniforms) -> vec3<f32> {
+  let h = clamp(dir.y, -0.25, 1.0);
+  let horizonCurve = pow(max(1e-5, 1.0 - clamp(h, 0.0, 1.0)), 3.2);
+  var baseSky = mix(u.skyZenith.rgb, u.skyHorizon.rgb, horizonCurve);
+  if (dir.y < 0.0) {
+    baseSky = mix(u.skyHorizon.rgb, u.fogColor.rgb * 0.78, smoothstep(0.0, -0.25, dir.y));
+  }
+  let sunDir = normalize(u.sunDir.xyz);
+  let sunDot = max(1e-5, dot(dir, sunDir));
+  let mieWide = pow(sunDot, 6.0) * 0.24;
+  let mieTight = pow(sunDot, 56.0) * 0.72;
+  return baseSky + u.sunTint.rgb * (mieWide + mieTight);
+}
 
 fn applyAerialFog(
   color: vec3<f32>,
@@ -229,17 +243,20 @@ fn applyAerialFog(
   let fogEnd = u.fogParams.y;
   let fogDensity = u.fogParams.z;
 
-  // Height-modulated exponential aerial perspective + smooth horizon ramp
+  // Height-modulated exponential aerial perspective + smooth dissolve reaching 1.0 at fogEnd
   let heightFactor = exp(-max(0.0, worldY - 10.0) * 0.0042);
-  let expFog = 1.0 - exp(-max(0.0, dist - fogStart * 0.25) * fogDensity * (0.65 + 0.55 * heightFactor));
+  let expFog = 1.0 - exp(-max(0.0, dist - fogStart * 0.20) * fogDensity * (0.60 + 0.50 * heightFactor));
   let rangeFog = smoothstep(fogStart, fogEnd, dist);
-  let fogAmt = clamp(max(expFog * 0.85, rangeFog), 0.0, 1.0);
+  let dissolve = rangeFog * rangeFog * (1.8 - 0.8 * rangeFog);
+  let fogAmt = clamp(max(expFog * 0.72, dissolve), 0.0, 1.0);
 
-  // Mie forward-scattering sun glow in the haze
-  let sunDot = max(1e-5, dot(viewDir, u.sunDir.xyz));
-  let mie = pow(sunDot, 5.0) * 0.55 + pow(sunDot, 24.0) * 0.45;
-  let horizonMix = mix(u.fogColor.rgb, u.skyHorizon.rgb, smoothstep(fogStart * 0.5, fogEnd, dist) * 0.65);
-  let finalFogColor = horizonMix + u.sunTint.rgb * mie * 0.48 * (1.0 - u.skyZenith.w * 0.8);
+  // Match exact sky gradient behind tall peaks so mountains dissolve invisibly instead of popping as silhouettes
+  let skyBackdrop = evalSkyBackdrop(viewDir, u);
+  let sunDot = max(1e-5, dot(viewDir, normalize(u.sunDir.xyz)));
+  let mie = pow(sunDot, 5.0) * 0.50 + pow(sunDot, 24.0) * 0.40;
+  let nearFogColor = u.fogColor.rgb + u.sunTint.rgb * mie * 0.36 * (1.0 - u.skyZenith.w * 0.8);
+  let skyMatchT = smoothstep(fogStart * 0.42, fogEnd * 0.94, dist);
+  let finalFogColor = mix(nearFogColor, skyBackdrop, skyMatchT);
 
   return mix(color, finalFogColor, fogAmt);
 }

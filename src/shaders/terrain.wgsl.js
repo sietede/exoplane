@@ -10,7 +10,7 @@ ${COMMON_WGSL}
 
 struct ChunkDrawUniform {
   offsetRel: vec4<f32>,  // xyz = (chunkCoord - originChunk) * CHUNK_WORLD_SIZE, w = worldChunkY * CHUNK_WORLD_SIZE
-  worldChunk: vec4<i32>, // xyz = integer chunkCoord
+  worldChunk: vec4<i32>, // xyz = integer chunkCoord, w = spawn fade fixed-point [0..1000]
 };
 
 @group(0) @binding(0) var<uniform> u: GlobalUniforms;
@@ -34,6 +34,7 @@ struct VSOut {
   @location(4) @interpolate(flat) biomeIds: vec2<u32>,
   @location(5) biomeW0: f32,
   @location(6) worldY: f32,
+  @location(7) @interpolate(flat) chunkFade: f32,
 };
 
 @vertex
@@ -63,6 +64,7 @@ fn vs_main(v: VSIn) -> VSOut {
   out.biomeIds = vec2<u32>(b0, b1);
   out.biomeW0 = w0;
   out.worldY = worldY;
+  out.chunkFade = clamp(f32(chunkDraw.worldChunk.w) * 0.001, 0.0, 1.0);
   return out;
 }
 
@@ -97,6 +99,18 @@ fn sampleShadow(relPos: vec3<f32>, nrm: vec3<f32>) -> f32 {
   return mix(shadow, 1.0, fade);
 }
 
+fn bayer4x4(pos: vec2<u32>) -> f32 {
+  let idx = ((pos.y & 3u) << 2u) | (pos.x & 3u);
+  var m: u32 = 0u;
+  switch (idx) {
+    case 0u:  { m = 0u; }  case 1u:  { m = 8u; }  case 2u:  { m = 2u; }  case 3u:  { m = 10u; }
+    case 4u:  { m = 12u; } case 5u:  { m = 4u; }  case 6u:  { m = 14u; } case 7u:  { m = 6u; }
+    case 8u:  { m = 3u; }  case 9u:  { m = 11u; } case 10u: { m = 1u; }  case 11u: { m = 9u; }
+    case 12u: { m = 15u; } case 13u: { m = 7u; }  case 14u: { m = 13u; } default:  { m = 5u; }
+  }
+  return (f32(m) + 0.5) / 16.0;
+}
+
 // Multi-scale 3D rocky height function for crisp procedural bump mapping & natural strata relief
 fn rockReliefHeight(p: vec3<f32>, strataScale: f32) -> f32 {
   let warp = noise3D(p.x * 0.028, p.y * 0.018, p.z * 0.028, 5197u) * 4.8;
@@ -112,9 +126,19 @@ fn rockReliefHeight(p: vec3<f32>, strataScale: f32) -> f32 {
 
 @fragment
 fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
-  let nrm = normalize(in.normal);
   let toCam = u.cameraLocal.xyz - in.relPos;
   let dist = length(toCam);
+
+  // Smooth per-chunk spawn fade-in + outer sky-dissolve prevents sudden pop-in or cloud/planet occlusion snaps
+  let distFade = 1.0 - smoothstep(u.fogParams.y - 6.0, u.fogParams.y + 14.0, dist);
+  let visAlpha = in.chunkFade * distFade;
+  if (visAlpha < 0.999) {
+    if (visAlpha <= bayer4x4(vec2<u32>(in.clipPos.xy))) {
+      discard;
+    }
+  }
+
+  let nrm = normalize(in.normal);
   let viewDir = -toCam / max(dist, 0.001);
 
   let B0 = biomes[in.biomeIds.x];

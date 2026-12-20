@@ -1,15 +1,30 @@
-// Always-upright 6-DOF hover flight controller + Floating Origin + Zero-Memory SDF Collision
-// Includes lightweight touch fallback controls for mobile devices.
+// Always-upright 6-DOF hover flight controller + Floating Origin + Zero-Memory SDF Collision.
+// Uses virtual-joystick click-drag / touch-drag steering (never locks browser pointer)
+// with bounded turn speed and 30 m/s max flight speed so forward-shifted 3D chunk streaming stays pop-free.
 
-import { CHUNK_WORLD_SIZE, PLAYER_RADIUS, HORIZON_MODES } from './config.js';
+import {
+  CHUNK_WORLD_SIZE,
+  PLAYER_RADIUS,
+  ALTITUDE_LIMITS,
+  MIN_FLIGHT_SPEED,
+  MAX_FLIGHT_SPEED,
+  DEFAULT_CRUISE_SPEED,
+  MAX_YAW_RATE,
+  MAX_PITCH_RATE,
+} from './config.js';
 import { evalDensity, evalDensityNormal, evalMacroHeight, findSafeSpawnY } from './world/density.js';
 
+const JOYSTICK_DEADZONE_PX = 6.0;
+const JOYSTICK_MAX_RADIUS_PX = 115.0;
+const RETICLE_MAX_RADIUS_PX = 46.0;
+
 export class FlightController {
-  constructor(canvas, onPauseRequest, onToggleHud, onAutoFlightChange = null) {
+  constructor(canvas, onPauseRequest, onToggleHud, onAutoFlightChange = null, onSteerUi = null) {
     this.canvas = canvas;
     this.onPauseRequest = onPauseRequest;
     this.onToggleHud = onToggleHud;
     this.onAutoFlightChange = onAutoFlightChange;
+    this.onSteerUi = onSteerUi;
 
     // Floating-origin world coordinates: exact integer chunk + local float offset in [0, CHUNK_WORLD_SIZE)
     this.chunkX = 0;
@@ -18,16 +33,27 @@ export class FlightController {
     this.local = new Float32Array([0, 40, 0]);
 
     this.vel = new Float32Array([0, 0, 0]);
-    this.yaw = 0.45;   // radians (0 = -Z North)
+    this.yaw = 0.45;    // radians (0 = -Z North)
     this.pitch = -0.14; // radians clamped to [-84°, +84°]
-    this.cruiseSpeed = 15.0; // m/s (adjustable via mouse wheel)
+    this.cruiseSpeed = DEFAULT_CRUISE_SPEED; // 15 m/s (adjustable 6..30 m/s via scroll)
     this.speed = 0.0;
     this.boosting = false;
-    this.active = false; // true while flying
+    this.active = false;    // true while flying
     this.autoFlight = true; // smooth autonomous exploration mode (ON by default, toggled via A or Esc menu)
     this.isTouchDevice = ('ontouchstart' in window) || (navigator.maxTouchPoints > 0);
 
-    // Smooth non-deterministic Autopilot state (moves in look direction; click-drag redirects course)
+    // Virtual-joystick click-drag / touch-drag state (no pointer lock!)
+    this._steerActive = false;
+    this._steerAnchorX = 0;
+    this._steerAnchorY = 0;
+    this._steerCurX = 0;
+    this._steerCurY = 0;
+    this._steerStickX = 0; // [-1..+1] right
+    this._steerStickY = 0; // [-1..+1] down
+    this._steerYawRate = 0;
+    this._steerPitchRate = 0;
+
+    // Smooth non-deterministic Autopilot state (moves in look direction; joystick drag redirects course)
     this._autoTime = Math.random() * 100.0;
     this._autoYawRate = 0.0;
     this._autoTargetYawRate = 0.0;
@@ -39,13 +65,10 @@ export class FlightController {
     this._autoSpeedFactor = 0.92;
     this._autoSpeedTimer = 7.0 + Math.random() * 6.0;
     this._autoUserDragTimer = 0.0;
-    this._dragging = false;
 
     this.keys = new Set();
     this.touchMove = { x: 0, y: 0, up: 0 };
     this._lookTouchId = null;
-    this._lastTouchX = 0;
-    this._lastTouchY = 0;
 
     this._bindEvents();
   }
@@ -92,14 +115,74 @@ export class FlightController {
 
   requestControl() {
     this.active = true;
-    // Never capture/lock the browser pointer — mouse steers smoothly on click-and-drag only
+    // Never capture/lock the browser pointer — click/touch-drag acts as a smooth virtual joystick
   }
 
   releaseControl() {
     this.active = false;
-    this._dragging = false;
+    this._endSteer();
     this.boosting = false;
     this.keys.clear();
+  }
+
+  _beginSteer(x, y) {
+    this._steerActive = true;
+    this._steerAnchorX = x;
+    this._steerAnchorY = y;
+    this._steerCurX = x;
+    this._steerCurY = y;
+    this._steerStickX = 0;
+    this._steerStickY = 0;
+    this._emitSteerUi();
+  }
+
+  _moveSteer(x, y) {
+    if (!this._steerActive) return;
+    this._steerCurX = x;
+    this._steerCurY = y;
+    const dx = x - this._steerAnchorX;
+    const dy = y - this._steerAnchorY;
+    const dist = Math.hypot(dx, dy);
+
+    if (dist <= JOYSTICK_DEADZONE_PX) {
+      this._steerStickX = 0;
+      this._steerStickY = 0;
+    } else {
+      const linear = Math.min(1.0, (dist - JOYSTICK_DEADZONE_PX) / (JOYSTICK_MAX_RADIUS_PX - JOYSTICK_DEADZONE_PX));
+      // Smooth nonlinear curve: fine precision near center, full bounded turn speed at outer rim
+      const curved = linear * (0.42 + 0.58 * linear);
+      this._steerStickX = (dx / dist) * curved;
+      this._steerStickY = (dy / dist) * curved;
+    }
+    this._emitSteerUi();
+  }
+
+  _endSteer() {
+    const wasActive = this._steerActive;
+    this._steerActive = false;
+    this._steerStickX = 0;
+    this._steerStickY = 0;
+    this._lookTouchId = null;
+    if (wasActive) this._emitSteerUi();
+  }
+
+  _emitSteerUi() {
+    if (!this.onSteerUi) return;
+    if (!this._steerActive) {
+      this.onSteerUi({ active: false, anchorX: 0, anchorY: 0, knobX: 0, knobY: 0 });
+      return;
+    }
+    const dx = this._steerCurX - this._steerAnchorX;
+    const dy = this._steerCurY - this._steerAnchorY;
+    const dist = Math.hypot(dx, dy);
+    const scale = dist > RETICLE_MAX_RADIUS_PX ? (RETICLE_MAX_RADIUS_PX / dist) : 1.0;
+    this.onSteerUi({
+      active: true,
+      anchorX: this._steerAnchorX,
+      anchorY: this._steerAnchorY,
+      knobX: this._steerAnchorX + dx * scale,
+      knobY: this._steerAnchorY + dy * scale,
+    });
   }
 
   _bindEvents() {
@@ -132,92 +215,63 @@ export class FlightController {
     });
 
     window.addEventListener('blur', () => {
-      this._dragging = false;
+      this._endSteer();
       this.boosting = false;
       this.keys.clear();
     });
 
-    let lastDragX = 0;
-    let lastDragY = 0;
     this.canvas.addEventListener('mousedown', (e) => {
       if (!this.active) return;
       if (e.button === 2) {
         this.boosting = true;
       } else if (e.button === 0) {
-        this._dragging = true;
-        lastDragX = e.clientX;
-        lastDragY = e.clientY;
+        this._beginSteer(e.clientX, e.clientY);
       }
     });
     window.addEventListener('mouseup', (e) => {
       if (e.button === 2) this.boosting = false;
-      if (e.button === 0) this._dragging = false;
+      if (e.button === 0) this._endSteer();
     });
     this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
     window.addEventListener('mousemove', (e) => {
-      if (!this.active || !this._dragging) return;
+      if (!this.active || !this._steerActive) return;
       if (typeof e.buttons === 'number' && (e.buttons & 1) === 0) {
-        this._dragging = false;
+        this._endSteer();
         return;
       }
-      const dx = e.clientX - lastDragX;
-      const dy = e.clientY - lastDragY;
-      lastDragX = e.clientX;
-      lastDragY = e.clientY;
-      const sens = 0.0032;
-      this.yaw -= dx * sens;
-      this.pitch = Math.max(-1.46, Math.min(1.46, this.pitch - dy * sens));
-      if (this.autoFlight && (Math.abs(dx) > 0 || Math.abs(dy) > 0)) {
-        // Click-drag directly steers Autopilot onto the new heading
-        this._autoTargetYawRate = 0.0;
-        this._autoYawRate *= 0.5;
-        this._autoTurnTimer = Math.max(this._autoTurnTimer, 4.5 + Math.random() * 3.0);
-        this._autoUserDragTimer = 2.2;
-      }
+      this._moveSteer(e.clientX, e.clientY);
     });
 
     window.addEventListener('wheel', (e) => {
       if (!this.active) return;
       const factor = e.deltaY < 0 ? 1.12 : 0.89;
-      this.cruiseSpeed = Math.max(6.0, Math.min(95.0, this.cruiseSpeed * factor));
+      this.cruiseSpeed = Math.max(MIN_FLIGHT_SPEED, Math.min(MAX_FLIGHT_SPEED, this.cruiseSpeed * factor));
     }, { passive: true });
 
-    // Touch drag on right half of canvas
+    // Mobile virtual-joystick steering on right portion of canvas
     this.canvas.addEventListener('touchstart', (e) => {
       if (!this.active) return;
       for (const t of e.changedTouches) {
         if (this._lookTouchId === null && t.clientX > window.innerWidth * 0.35) {
           this._lookTouchId = t.identifier;
-          this._lastTouchX = t.clientX;
-          this._lastTouchY = t.clientY;
+          this._beginSteer(t.clientX, t.clientY);
         }
       }
     }, { passive: true });
 
     this.canvas.addEventListener('touchmove', (e) => {
-      if (!this.active) return;
+      if (!this.active || this._lookTouchId === null) return;
       for (const t of e.changedTouches) {
         if (t.identifier === this._lookTouchId) {
-          const dx = t.clientX - this._lastTouchX;
-          const dy = t.clientY - this._lastTouchY;
-          this._lastTouchX = t.clientX;
-          this._lastTouchY = t.clientY;
-          this.yaw -= dx * 0.0042;
-          this.pitch = Math.max(-1.46, Math.min(1.46, this.pitch - dy * 0.0042));
-          if (this.autoFlight) {
-            this._autoTargetYawRate = 0.0;
-            this._autoYawRate *= 0.5;
-            this._autoTurnTimer = Math.max(this._autoTurnTimer, 4.5);
-            this._autoUserDragTimer = 2.2;
-          }
+          this._moveSteer(t.clientX, t.clientY);
         }
       }
     }, { passive: true });
 
     const endLook = (e) => {
       for (const t of e.changedTouches) {
-        if (t.identifier === this._lookTouchId) this._lookTouchId = null;
+        if (t.identifier === this._lookTouchId) this._endSteer();
       }
     };
     this.canvas.addEventListener('touchend', endLook, { passive: true });
@@ -234,16 +288,25 @@ export class FlightController {
     return { forward, right, up };
   }
 
-  _updateAutoPilot(dt, seed, extendedHorizon) {
+  _updateJoystickRates(dt) {
+    const targetYawRate = -this._steerStickX * MAX_YAW_RATE;
+    const targetPitchRate = -this._steerStickY * MAX_PITCH_RATE;
+    const rateAlpha = 1.0 - Math.exp(-9.5 * dt);
+    this._steerYawRate += (targetYawRate - this._steerYawRate) * rateAlpha;
+    this._steerPitchRate += (targetPitchRate - this._steerPitchRate) * rateAlpha;
+    if (!this._steerActive && Math.abs(this._steerYawRate) < 1e-4) this._steerYawRate = 0;
+    if (!this._steerActive && Math.abs(this._steerPitchRate) < 1e-4) this._steerPitchRate = 0;
+  }
+
+  _updateAutoPilot(dt, seed) {
     this._autoTime += dt;
     if (this._autoUserDragTimer > 0) this._autoUserDragTimer = Math.max(0, this._autoUserDragTimer - dt);
 
-    const mode = extendedHorizon ? HORIZON_MODES.extended : HORIZON_MODES.pureVoxels;
     const wx = this.worldX;
     const wy = this.worldY;
     const wz = this.worldZ;
 
-    // 1. Live user course adjustments (click-drag steers yaw/pitch; keys curve, climb/descend, or adjust speed)
+    // 1. Live user course adjustments (virtual joystick steers yaw/pitch; keys curve, climb/descend, or adjust speed)
     const slowDown = this.keys.has('KeyS') || this.keys.has('ArrowDown') || this.touchMove.y < -0.25;
     const speedUp  = this.keys.has('KeyW') || this.keys.has('ArrowUp')   || this.touchMove.y > 0.25;
 
@@ -257,9 +320,11 @@ export class FlightController {
     if (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.keys.has('KeyC')) userAltNudge -= 1;
     userAltNudge += this.touchMove.up;
 
-    if (Math.abs(userSteerYaw) > 0.05) {
+    const userDragging = this._steerActive && (Math.abs(this._steerStickX) > 0.01 || Math.abs(this._steerStickY) > 0.01);
+    if (userDragging || Math.abs(userSteerYaw) > 0.05) {
       this._autoTargetYawRate = 0.0;
       this._autoTurnTimer = Math.max(this._autoTurnTimer, 4.5 + Math.random() * 3.0);
+      if (userDragging) this._autoUserDragTimer = 2.4;
     }
     if (Math.abs(userAltNudge) > 0.05) {
       this._autoTargetAGL = Math.max(10.0, Math.min(40.0, this._autoTargetAGL + userAltNudge * 14.0 * dt));
@@ -321,14 +386,15 @@ export class FlightController {
       avoidClimb = 3.5 + 8.0 * urgency;
     }
 
-    // Ease heading smoothly along look direction
-    const desiredYawRate = this._autoTargetYawRate + avoidYaw + userSteerYaw * 0.95;
-    this._autoYawRate += (desiredYawRate - this._autoYawRate) * Math.min(1.0, dt * 1.6);
-    if (!this._dragging) {
-      this.yaw += this._autoYawRate * dt;
-    }
+    // Combine Autopilot + joystick + keys, strictly bounded by MAX_YAW_RATE so forward streaming stays pop-free
+    const autoDesired = this._steerActive ? (avoidYaw * 0.45) : (this._autoTargetYawRate + avoidYaw);
+    const rawYawRate = autoDesired + this._steerYawRate + userSteerYaw * 0.95;
+    const clampedYawRate = Math.max(-MAX_YAW_RATE, Math.min(MAX_YAW_RATE, rawYawRate));
+    const yawEase = this._steerActive ? 6.5 : 1.8;
+    this._autoYawRate += (clampedYawRate - this._autoYawRate) * Math.min(1.0, dt * yawEase);
+    this.yaw += this._autoYawRate * dt;
 
-    // 6. Silky-smooth low-pass filtered altitude tracking (4-point look-ahead averaging => zero bobbing!)
+    // 6. Silky-smooth low-pass filtered altitude tracking (4-point look-ahead averaging => zero bobbing)
     const nhx = -Math.sin(this.yaw);
     const nhz = -Math.cos(this.yaw);
     const h0 = evalMacroHeight(wx, wz, seed).height;
@@ -338,7 +404,7 @@ export class FlightController {
     const avgFloor = h0 * 0.34 + h1 * 0.30 + h2 * 0.22 + h3 * 0.14;
     const safeFloor = Math.max(avgFloor, h0 - 2.0, h1 - 5.0);
 
-    const maxSafeY = mode.softCeilingStart - 16.0;
+    const maxSafeY = ALTITUDE_LIMITS.softCeilingStart - 16.0;
     const desiredAGL = Math.min(35.0, this._autoTargetAGL);
     const rawTargetY = Math.min(maxSafeY, Math.min(h0 + 38.0, safeFloor + desiredAGL));
 
@@ -349,14 +415,17 @@ export class FlightController {
     }
 
     const boostActive = this.boosting || this.keys.has('ControlLeft') || this.keys.has('ControlRight');
-    const turnCalm = 1.0 - Math.min(0.22, Math.abs(this._autoYawRate) * 0.45);
-    let speedMult = boostActive ? 1.85 : this._autoSpeedFactor;
+    const turnCalm = 1.0 - Math.min(0.22, Math.abs(this._autoYawRate) * 0.35);
+    let speedMult = boostActive ? 1.65 : this._autoSpeedFactor;
     if (speedUp && !boostActive) speedMult *= 1.35;
     if (slowDown) speedMult *= 0.55;
-    const targetSpeed = this.cruiseSpeed * speedMult * turnCalm;
+    const targetSpeed = Math.min(MAX_FLIGHT_SPEED, this.cruiseSpeed * speedMult * turnCalm);
 
-    if (this._dragging || this._autoUserDragTimer > 0.01) {
-      // While user click-drags pitch, let pitch gently guide cruising height too
+    // Apply virtual-joystick pitch smoothly while dragging
+    if (this._steerActive || Math.abs(this._steerPitchRate) > 1e-4) {
+      this.pitch = Math.max(-1.46, Math.min(1.46, this.pitch + this._steerPitchRate * dt));
+    }
+    if (this._steerActive || this._autoUserDragTimer > 0.01) {
       const pitchNudge = Math.sin(this.pitch) * targetSpeed * 0.45;
       this._autoSmoothTargetY = Math.max(h0 + 11.0, Math.min(h0 + 38.0, this._autoSmoothTargetY + pitchNudge * dt));
     }
@@ -366,7 +435,7 @@ export class FlightController {
     const vyAlpha = 1.0 - Math.exp(-1.9 * dt);
     this._autoSmoothVy += (rawDesiredVy - this._autoSmoothVy) * vyAlpha;
 
-    if (!this._dragging && this._autoUserDragTimer <= 0.01) {
+    if (!this._steerActive && this._autoUserDragTimer <= 0.01) {
       const gazeDrift = Math.sin(this._autoTime * 0.20) * 0.045 + Math.cos(this._autoTime * 0.09) * 0.03;
       const targetPitch = Math.max(-0.30, Math.min(0.22, -0.10 + (this._autoSmoothVy / Math.max(12.0, targetSpeed)) * 0.32 + gazeDrift));
       this.pitch += (targetPitch - this.pitch) * Math.min(1.0, dt * 0.85);
@@ -380,9 +449,7 @@ export class FlightController {
     this.vel[2] = this.vel[2] * dampH + nhz * targetSpeed * (1.0 - dampH);
   }
 
-  update(dt, seed, extendedHorizon) {
-    const { forward, right } = this.getBasis();
-
+  update(dt, seed) {
     // Gentle scenic idle drift when paused on start screen
     if (!this.active) {
       this.yaw += dt * 0.055;
@@ -390,9 +457,17 @@ export class FlightController {
       return;
     }
 
+    this._updateJoystickRates(dt);
+
     if (this.autoFlight) {
-      this._updateAutoPilot(dt, seed, extendedHorizon);
+      this._updateAutoPilot(dt, seed);
     } else {
+      // Virtual-joystick bounded turning in manual flight
+      this.yaw += this._steerYawRate * dt;
+      this.pitch = Math.max(-1.46, Math.min(1.46, this.pitch + this._steerPitchRate * dt));
+
+      const { forward, right } = this.getBasis();
+
       let moveF = 0, moveR = 0, moveU = 0;
       if (this.keys.has('KeyW') || this.keys.has('ArrowUp'))    moveF += 1;
       if (this.keys.has('KeyS') || this.keys.has('ArrowDown'))  moveF -= 1;
@@ -406,7 +481,7 @@ export class FlightController {
       moveU += this.touchMove.up;
 
       const boostActive = this.boosting || this.keys.has('ControlLeft') || this.keys.has('ControlRight');
-      const targetSpeed = this.cruiseSpeed * (boostActive ? 2.15 : 1.0);
+      const targetSpeed = Math.min(MAX_FLIGHT_SPEED, this.cruiseSpeed * (boostActive ? 1.65 : 1.0));
 
       let ax = forward[0] * moveF + right[0] * moveR;
       let ay = forward[1] * moveF + moveU;
@@ -420,55 +495,51 @@ export class FlightController {
       this.vel[0] = this.vel[0] * damp + ax * targetSpeed * (1.0 - damp) * (accel / 3.4);
       this.vel[1] = this.vel[1] * damp + ay * targetSpeed * (1.0 - damp) * (accel / 3.4);
       this.vel[2] = this.vel[2] * damp + az * targetSpeed * (1.0 - damp) * (accel / 3.4);
-
-      // Clamp max velocity cleanly
-      const curSpd = Math.hypot(this.vel[0], this.vel[1], this.vel[2]);
-      if (curSpd > targetSpeed * 1.15) {
-        const s = (targetSpeed * 1.15) / curSpd;
-        this.vel[0] *= s; this.vel[1] *= s; this.vel[2] *= s;
-      }
     }
 
+    // Strict hard speed clamp (<= 30 m/s) across both manual and Autopilot modes
     const curSpd = Math.hypot(this.vel[0], this.vel[1], this.vel[2]);
+    if (curSpd > MAX_FLIGHT_SPEED) {
+      const s = MAX_FLIGHT_SPEED / curSpd;
+      this.vel[0] *= s; this.vel[1] *= s; this.vel[2] *= s;
+    }
 
-    // Soft altitude ceiling (adaptive to Extended Horizon toggle)
-    const mode = extendedHorizon ? HORIZON_MODES.extended : HORIZON_MODES.pureVoxels;
+    // Soft altitude ceiling (135..160 m)
     const curY = this.worldY;
-    if (curY > mode.softCeilingStart && this.vel[1] > 0) {
-      const t = Math.max(0.0, Math.min(1.0, (mode.softCeilingMax - curY) / (mode.softCeilingMax - mode.softCeilingStart)));
+    if (curY > ALTITUDE_LIMITS.softCeilingStart && this.vel[1] > 0) {
+      const t = Math.max(
+        0.0,
+        Math.min(1.0, (ALTITUDE_LIMITS.softCeilingMax - curY) / (ALTITUDE_LIMITS.softCeilingMax - ALTITUDE_LIMITS.softCeilingStart))
+      );
       this.vel[1] *= t * t;
     }
-    if (curY > mode.softCeilingMax) {
-      this.vel[1] -= (curY - mode.softCeilingMax) * 4.0 * dt;
+    if (curY > ALTITUDE_LIMITS.softCeilingMax) {
+      this.vel[1] -= (curY - ALTITUDE_LIMITS.softCeilingMax) * 4.0 * dt;
     }
 
-    // Substepped integration + zero-memory SDF sphere sliding collision
-    const substeps = curSpd > 35.0 ? 2 : 1;
-    const subDt = dt / substeps;
-    for (let s = 0; s < substeps; s++) {
-      this.local[0] += this.vel[0] * subDt;
-      this.local[1] += this.vel[1] * subDt;
-      this.local[2] += this.vel[2] * subDt;
+    // Integration + zero-memory SDF sphere sliding collision
+    this.local[0] += this.vel[0] * dt;
+    this.local[1] += this.vel[1] * dt;
+    this.local[2] += this.vel[2] * dt;
+    this._wrapOrigin();
+
+    const wx = this.worldX;
+    const wy = this.worldY;
+    const wz = this.worldZ;
+    const d = evalDensity(wx, wy, wz, seed);
+    if (d < PLAYER_RADIUS) {
+      const n = evalDensityNormal(wx, wy, wz, seed, 0.45);
+      const push = (PLAYER_RADIUS - d) + 0.04;
+      this.local[0] += n[0] * push;
+      this.local[1] += n[1] * push;
+      this.local[2] += n[2] * push;
       this._wrapOrigin();
 
-      const wx = this.worldX;
-      const wy = this.worldY;
-      const wz = this.worldZ;
-      const d = evalDensity(wx, wy, wz, seed);
-      if (d < PLAYER_RADIUS) {
-        const n = evalDensityNormal(wx, wy, wz, seed, 0.45);
-        const push = (PLAYER_RADIUS - d) + 0.04;
-        this.local[0] += n[0] * push;
-        this.local[1] += n[1] * push;
-        this.local[2] += n[2] * push;
-        this._wrapOrigin();
-
-        const vn = this.vel[0] * n[0] + this.vel[1] * n[1] + this.vel[2] * n[2];
-        if (vn < 0) {
-          this.vel[0] -= vn * n[0];
-          this.vel[1] -= vn * n[1];
-          this.vel[2] -= vn * n[2];
-        }
+      const vn = this.vel[0] * n[0] + this.vel[1] * n[1] + this.vel[2] * n[2];
+      if (vn < 0) {
+        this.vel[0] -= vn * n[0];
+        this.vel[1] -= vn * n[1];
+        this.vel[2] -= vn * n[2];
       }
     }
 

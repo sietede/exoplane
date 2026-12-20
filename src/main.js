@@ -5,7 +5,7 @@ import {
   MAX_INSTANCES_PER_SLOT,
   MAX_VISIBLE_PER_MESH,
   QUALITY_PRESETS,
-  HORIZON_MODES,
+  VIEW_DISTANCES,
   SUN_DIRECTION,
 } from './config.js';
 import {
@@ -25,7 +25,6 @@ import { registerAllProps } from './props/index.js';
 import { registerAllEntities, StatefulEntityPool } from './entities/index.js';
 import { registerAllStructures, gatherNearbyStructures } from './structures/index.js';
 import { ChunkPool } from './world/chunk-pool.js';
-import { HorizonSkirt } from './world/horizon-skirt.js';
 import { evalCaveEnclosure } from './world/density.js';
 import { FlightController } from './flight.js';
 import { ProceduralAudio } from './audio.js';
@@ -40,7 +39,6 @@ import {
 
 import { TERRAIN_WGSL } from './shaders/terrain.wgsl.js';
 import { SHADOW_WGSL } from './shaders/shadow.wgsl.js';
-import { HORIZON_WGSL } from './shaders/horizon.wgsl.js';
 import { INSTANCES_WGSL } from './shaders/instances.wgsl.js';
 import { CULL_INSTANCES_WGSL } from './shaders/cull-instances.wgsl.js';
 import { SKY_AND_POST_WGSL, POST_WGSL } from './shaders/sky-and-post.wgsl.js';
@@ -56,7 +54,7 @@ class AlienWorldApp {
     this.errorBox = document.getElementById('webgpu-error');
 
     this.qualityKey = this._detectDefaultQuality();
-    this.extendedHorizon = false;
+    this.viewDistanceKey = 'far';
     this.hudVisible = true;
     this.worldSeed = readSeedFromUrl() ?? randomSeed();
     syncSeedToUrl(this.worldSeed);
@@ -69,14 +67,15 @@ class AlienWorldApp {
     this._hudTimer = 0;
     this._structTimer = 0;
     this._cachedStructures = [];
-    this._warmupFrames = 18; // Fast initial burst so opening view populates immediately
+    this._warmupFrames = 32; // Fast initial burst so opening view populates immediately
 
     this.audio = new ProceduralAudio();
     this.flight = new FlightController(
       this.canvas,
       () => this._showMenu(true),
       () => this._toggleHud(),
-      () => this._updateAutoFlyHud()
+      () => this._updateAutoFlyHud(),
+      (state) => this._updateSteerReticle(state)
     );
   }
 
@@ -342,45 +341,7 @@ class AlienWorldApp {
       depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' },
     });
 
-    // 4. Toggleable Extended Horizon Skirt Pipeline
-    const horizonMod = dev.createShaderModule({ label: 'horizon-mod', code: HORIZON_WGSL });
-    const horizonGlobalBGL = dev.createBindGroupLayout({
-      entries: [
-        { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
-      ],
-    });
-    this.horizonLocalBGL = dev.createBindGroupLayout({
-      entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } }],
-    });
-    this.horizonGlobalBG = dev.createBindGroup({
-      layout: horizonGlobalBGL,
-      entries: [
-        { binding: 0, resource: { buffer: this.globalUniformBuffer } },
-        { binding: 1, resource: { buffer: this.biomeGpuBuffer } },
-      ],
-    });
-    this.horizonPipeline = dev.createRenderPipeline({
-      label: 'horizon-pipeline',
-      layout: dev.createPipelineLayout({ bindGroupLayouts: [horizonGlobalBGL, this.horizonLocalBGL] }),
-      vertex: {
-        module: horizonMod,
-        entryPoint: 'vs_main',
-        buffers: [{
-          arrayStride: 16,
-          attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }],
-        }],
-      },
-      fragment: {
-        module: horizonMod,
-        entryPoint: 'fs_main',
-        targets: [{ format: 'rgba16float' }],
-      },
-      primitive: { topology: 'triangle-list', cullMode: 'back' },
-      depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' },
-    });
-
-    // 5. GPU Instance Culling Compute Pipelines
+    // 4. GPU Instance Culling Compute Pipelines
     const cullMod = dev.createShaderModule({ label: 'cull-mod', code: CULL_INSTANCES_WGSL });
     this.cullBGL = dev.createBindGroupLayout({
       entries: [
@@ -530,12 +491,14 @@ class AlienWorldApp {
 
   _applyQualityResources() {
     const preset = QUALITY_PRESETS[this.qualityKey];
+    const viewPreset = VIEW_DISTANCES[this.viewDistanceKey];
     if (this.chunkPool) this.chunkPool.destroy();
     if (this.shadowTex) this.shadowTex.destroy();
 
     this.chunkPool = new ChunkPool(
       this.device,
       preset,
+      viewPreset,
       this.biomeGpuBuffer,
       this.ruleGpuBuffer,
       this.biomeCount,
@@ -588,19 +551,8 @@ class AlienWorldApp {
       ],
     });
 
-    // Rebuild world-locked HorizonSkirt clipmap sized to current loadRadiusChunks
-    if (!this.horizonSkirt) {
-      this.horizonSkirt = new HorizonSkirt(this.device, preset.loadRadiusChunks, HORIZON_MODES.extended.horizonOuterRadius);
-      this.horizonLocalBG = this.device.createBindGroup({
-        layout: this.horizonLocalBGL,
-        entries: [{ binding: 0, resource: { buffer: this.horizonSkirt.uniformBuffer } }],
-      });
-    } else {
-      this.horizonSkirt.rebuildMesh(preset.loadRadiusChunks, HORIZON_MODES.extended.horizonOuterRadius);
-    }
-
     this.statefulPool.resize(preset.statefulCreatures);
-    this._warmupFrames = 24;
+    this._warmupFrames = 32;
   }
 
   _resize() {
@@ -711,22 +663,13 @@ class AlienWorldApp {
     const seedInput = document.getElementById('seed-input');
     const seedRandBtn = document.getElementById('seed-rand');
     const qualityBtns = document.querySelectorAll('[data-quality]');
+    const viewDistBtns = document.querySelectorAll('[data-view-distance]');
+    const viewDistDesc = document.getElementById('view-dist-desc');
     const autopilotToggle = document.getElementById('autopilot-toggle');
-    const horizonToggle = document.getElementById('horizon-toggle');
-    const horizonDesc = document.getElementById('horizon-desc');
     const muteToggle = document.getElementById('mute-toggle');
     const exploreBtn = document.getElementById('explore-btn');
 
     seedInput.value = String(this.worldSeed);
-
-    const updateHorizonDesc = () => {
-      horizonToggle.checked = this.extendedHorizon;
-      horizonDesc.textContent = this.extendedHorizon
-        ? '2.5 km vista · 350 m ceiling'
-        : 'Pure 3D voxels · 160 m ceiling';
-    };
-    updateHorizonDesc();
-    this._updateAutoFlyHud();
 
     const setActiveQualityBtn = () => {
       qualityBtns.forEach((btn) => {
@@ -734,6 +677,18 @@ class AlienWorldApp {
       });
     };
     setActiveQualityBtn();
+
+    const setActiveViewDistBtn = () => {
+      const vp = VIEW_DISTANCES[this.viewDistanceKey];
+      viewDistBtns.forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.viewDistance === this.viewDistanceKey);
+      });
+      if (viewDistDesc) {
+        viewDistDesc.textContent = `${vp.label} · ~${Math.round(vp.fogEnd)} m vista`;
+      }
+    };
+    setActiveViewDistBtn();
+    this._updateAutoFlyHud();
 
     const applySeed = (raw) => {
       const nextSeed = parseSeedInput(raw);
@@ -745,7 +700,7 @@ class AlienWorldApp {
       this.statefulPool.clear();
       this._cachedStructures = [];
       this.flight.spawnAt(0, 0, this.worldSeed);
-      this._warmupFrames = 24;
+      this._warmupFrames = 32;
     };
 
     seedRandBtn.addEventListener('click', () => {
@@ -767,13 +722,18 @@ class AlienWorldApp {
       });
     });
 
-    autopilotToggle.addEventListener('change', () => {
-      this.flight.setAutoFlight(autopilotToggle.checked);
+    viewDistBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const vd = btn.dataset.viewDistance;
+        if (!VIEW_DISTANCES[vd] || vd === this.viewDistanceKey) return;
+        this.viewDistanceKey = vd;
+        setActiveViewDistBtn();
+        this._applyQualityResources();
+      });
     });
 
-    horizonToggle.addEventListener('change', () => {
-      this.extendedHorizon = horizonToggle.checked;
-      updateHorizonDesc();
+    autopilotToggle.addEventListener('change', () => {
+      this.flight.setAutoFlight(autopilotToggle.checked);
     });
 
     muteToggle.addEventListener('change', () => {
@@ -793,8 +753,8 @@ class AlienWorldApp {
       getTelemetry: () => ({
         seed: this.worldSeed,
         quality: this.qualityKey,
+        viewDistance: this.viewDistanceKey,
         autoFlight: this.flight.autoFlight,
-        extendedHorizon: this.extendedHorizon,
         worldX: this.flight.worldX,
         worldY: this.flight.worldY,
         worldZ: this.flight.worldZ,
@@ -808,9 +768,11 @@ class AlienWorldApp {
       teleport: (wx, wz) => {
         this.flight.spawnAt(wx, wz, this.worldSeed);
       },
-      setExtendedHorizon: (val) => {
-        this.extendedHorizon = Boolean(val);
-        updateHorizonDesc();
+      setViewDistance: (val) => {
+        if (!VIEW_DISTANCES[val]) return;
+        this.viewDistanceKey = val;
+        setActiveViewDistBtn();
+        this._applyQualityResources();
       },
     };
   }
@@ -895,6 +857,29 @@ class AlienWorldApp {
     }
   }
 
+  _updateSteerReticle(state) {
+    const svg = document.getElementById('steer-reticle');
+    if (!svg) return;
+    if (!state.active) {
+      svg.classList.remove('visible');
+      return;
+    }
+    svg.classList.add('visible');
+    const ax = state.anchorX.toFixed(1);
+    const ay = state.anchorY.toFixed(1);
+    const kx = state.knobX.toFixed(1);
+    const ky = state.knobY.toFixed(1);
+    const ring = document.getElementById('steer-ring');
+    const line = document.getElementById('steer-line');
+    const anchor = document.getElementById('steer-anchor');
+    const knob = document.getElementById('steer-knob');
+    ring.setAttribute('cx', ax); ring.setAttribute('cy', ay);
+    anchor.setAttribute('cx', ax); anchor.setAttribute('cy', ay);
+    line.setAttribute('x1', ax); line.setAttribute('y1', ay);
+    line.setAttribute('x2', kx); line.setAttribute('y2', ky);
+    knob.setAttribute('cx', kx); knob.setAttribute('cy', ky);
+  }
+
   _uploadDynamicInstances(originChunkX, originChunkY, originChunkZ) {
     let count = 0;
     const ox = originChunkX * CHUNK_WORLD_SIZE;
@@ -944,8 +929,8 @@ class AlienWorldApp {
     this.frameMsSmooth = this.frameMsSmooth * 0.92 + instMs * 0.08;
     this.fpsSmooth = 1000 / this.frameMsSmooth;
 
-    // 1. Update upright 6-DOF flight + zero-memory SDF collision
-    this.flight.update(dt, this.worldSeed, this.extendedHorizon);
+    // 1. Update upright 6-DOF flight + virtual-joystick steering + zero-memory SDF collision
+    this.flight.update(dt, this.worldSeed);
 
     const wx = this.flight.worldX;
     const wy = this.flight.worldY;
@@ -964,19 +949,19 @@ class AlienWorldApp {
     this.audio.update(dt, this.flight.speed, biomeBlend, this.caveEnclosureSmooth);
 
     // 3. Update hybrid stateful SDF-aware creatures & sparse deterministic structures
+    const preset = QUALITY_PRESETS[this.qualityKey];
+    const viewPreset = VIEW_DISTANCES[this.viewDistanceKey];
     this.statefulPool.update(dt, this.time, wx, wy, wz, this.worldSeed, forward);
     this._structTimer -= dt;
     if (this._structTimer <= 0) {
       this._structTimer = 0.65;
-      const structRad = Math.max(96.0, this.chunkPool.loadRadius * CHUNK_WORLD_SIZE - 24.0);
+      const structRad = Math.max(96.0, viewPreset.fogEnd - 30.0);
       this._cachedStructures = gatherNearbyStructures(wx, wz, structRad, this.worldSeed, this.meshRegistry);
     }
 
     // 4. Camera & Shadow matrices (WebGPU [0, 1] clip depth)
-    const preset = QUALITY_PRESETS[this.qualityKey];
-    const hMode = this.extendedHorizon ? HORIZON_MODES.extended : HORIZON_MODES.pureVoxels;
     const near = 0.4;
-    const far = this.extendedHorizon ? 3200.0 : 650.0;
+    const far = viewPreset.farClip;
     const aspect = this.width / Math.max(1, this.height);
     const proj = mat4PerspectiveZO((64 * Math.PI) / 180, aspect, near, far);
     const target = [camLocal[0] + forward[0], camLocal[1] + forward[1], camLocal[2] + forward[2]];
@@ -988,11 +973,11 @@ class AlienWorldApp {
       camLocal, SUN_DIRECTION, 165.0, this.shadowSize, [originX, originY, originZ], CHUNK_WORLD_SIZE
     );
 
-    // Compute fog parameters tailored to Extended Horizon vs Pure 3D Voxels mode
-    const loadRadMeters = preset.loadRadiusChunks * CHUNK_WORLD_SIZE;
-    const fogStart = this.extendedHorizon ? 260.0 : loadRadMeters * hMode.fogStartFactor;
-    const fogEnd = this.extendedHorizon ? hMode.fogEnd : Math.max(90.0, loadRadMeters - CHUNK_WORLD_SIZE * 1.05);
-    const fogDensity = this.extendedHorizon ? atm.fogDensity * 0.82 : atm.fogDensity * 1.35;
+    // Sky-matched horizon dissolve tailored to chosen View Distance (always well inside forward-shifted 3D bubble)
+    const forwardReachMeters = (viewPreset.loadRadiusChunks + viewPreset.leadChunks) * CHUNK_WORLD_SIZE;
+    const fogStart = viewPreset.fogStart;
+    const fogEnd = viewPreset.fogEnd;
+    const fogDensity = atm.fogDensity * 1.15;
 
     // 5. Upload GlobalUniforms (384 bytes)
     const gf = this._globalF32;
@@ -1005,12 +990,12 @@ class AlienWorldApp {
     gf[48] = camLocal[0]; gf[49] = camLocal[1]; gf[50] = camLocal[2]; gf[51] = this.time;
     gi[52] = originX;     gi[53] = originY;     gi[54] = originZ;     gi[55] = 0;
     gf[56] = SUN_DIRECTION[0]; gf[57] = SUN_DIRECTION[1]; gf[58] = SUN_DIRECTION[2]; gf[59] = 1.0;
-    gf[60] = fogStart;    gf[61] = fogEnd;      gf[62] = fogDensity;  gf[63] = this.extendedHorizon ? 1.0 : 0.0;
+    gf[60] = fogStart;    gf[61] = fogEnd;      gf[62] = fogDensity;  gf[63] = 0.0;
     gf[64] = this.width;  gf[65] = this.height; gf[66] = near;        gf[67] = far;
     gu[68] = this.worldSeed >>> 0; gu[69] = this.biomeCount >>> 0; gu[70] = this.ruleCount >>> 0; gu[71] = preset.volumetricsSteps >>> 0;
 
     gf[72] = atm.skyZenith[0];    gf[73] = atm.skyZenith[1];    gf[74] = atm.skyZenith[2];    gf[75] = this.caveEnclosureSmooth;
-    gf[76] = atm.skyHorizon[0];   gf[77] = atm.skyHorizon[1];   gf[78] = atm.skyHorizon[2];   gf[79] = loadRadMeters;
+    gf[76] = atm.skyHorizon[0];   gf[77] = atm.skyHorizon[1];   gf[78] = atm.skyHorizon[2];   gf[79] = forwardReachMeters;
     gf[80] = atm.fogColor[0];     gf[81] = atm.fogColor[1];     gf[82] = atm.fogColor[2];     gf[83] = 1.0; // shadowEnabled
     gf[84] = atm.sunTint[0];      gf[85] = atm.sunTint[1];      gf[86] = atm.sunTint[2];      gf[87] = 0.28; // bloomStrength
     gf[88] = atm.ambientSky[0];   gf[89] = atm.ambientSky[1];   gf[90] = atm.ambientSky[2];   gf[91] = 0.90; // exposure
@@ -1020,14 +1005,14 @@ class AlienWorldApp {
     // 6. Begin GPU Command Encoder
     const encoder = this.device.createCommandEncoder({ label: 'frame-encoder' });
 
-    // 6a. Local GPU Chunk Streaming & Recycling (Compute Passes 1-4)
+    // 6a. Local GPU Chunk Streaming & Recycling (Forward-shifted Compute Passes 1-4)
     const boostBuild = this._warmupFrames > 0;
     if (this._warmupFrames > 0) this._warmupFrames--;
-    this.chunkPool.update(encoder, originX, originY, originZ, forward, this.worldSeed, boostBuild);
+    this.chunkPool.update(encoder, originX, originY, originZ, forward, this.worldSeed, dt, boostBuild);
 
-    // 6b. Frustum-cull active chunks & prepare draw uniforms
+    // 6b. Frustum-cull active chunks & prepare draw uniforms (including smooth spawn fade)
     const { visible: visibleChunks, shadowVisible } = this.chunkPool.prepareDrawList(
-      originX, originY, originZ, frustumPlanes
+      originX, originY, originZ, frustumPlanes, dt
     );
 
     // 6c. GPU Instance Culling & Compaction (props, structures, GPU-ambient + CPU-stateful creatures)
@@ -1053,7 +1038,7 @@ class AlienWorldApp {
     this._cullU32[1] = dynCount;
     this._cullU32[2] = this.meshCount;
     this._cullU32[3] = 0;
-    this._cullF32[4] = loadRadMeters;
+    this._cullF32[4] = fogEnd + 32.0;
     for (let p = 0; p < 6; p++) {
       this._cullF32[8 + p * 4 + 0] = frustumPlanes[p][0];
       this._cullF32[8 + p * 4 + 1] = frustumPlanes[p][1];
@@ -1111,11 +1096,7 @@ class AlienWorldApp {
     }
     shadowPass.end();
 
-    // 8. Main HDR Scene Pass (Terrain -> Optional Horizon Skirt -> Unified Instances -> Alien Sky Dome)
-    if (this.extendedHorizon) {
-      this.horizonSkirt.updateUniforms(originX, originZ, camLocal[0], camLocal[2]);
-    }
-
+    // 8. Main HDR Scene Pass (3D Surface Nets Terrain -> Unified Instances -> Alien Sky Dome)
     const mainPass = encoder.beginRenderPass({
       label: 'main-hdr-pass',
       colorAttachments: [{
@@ -1145,17 +1126,7 @@ class AlienWorldApp {
       }
     }
 
-    // 8b. Optional Distant Macro Horizon Skirt
-    if (this.extendedHorizon) {
-      mainPass.setPipeline(this.horizonPipeline);
-      mainPass.setBindGroup(0, this.horizonGlobalBG);
-      mainPass.setBindGroup(1, this.horizonLocalBG);
-      mainPass.setVertexBuffer(0, this.horizonSkirt.vertexBuffer);
-      mainPass.setIndexBuffer(this.horizonSkirt.indexBuffer, 'uint32');
-      mainPass.drawIndexed(this.horizonSkirt.indexCount);
-    }
-
-    // 8c. Unified Instanced Flora, Crystals, Structures & Moving Creatures (only M draw calls!)
+    // 8b. Unified Instanced Flora, Crystals, Structures & Moving Creatures (only M draw calls!)
     mainPass.setPipeline(this.instancesPipeline);
     mainPass.setBindGroup(0, this.instGlobalBG);
     for (let m = 0; m < this.meshCount; m++) {

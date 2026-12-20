@@ -161,6 +161,12 @@
       color: #fff; font-size: 12px;
     }
 
+    #steer-reticle {
+      position: fixed; inset: 0; pointer-events: none; z-index: 12;
+      opacity: 0; transition: opacity 0.12s ease;
+    }
+    #steer-reticle.visible { opacity: 1; }
+
     #webgpu-error {
       position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);
       max-width: 500px; padding: 22px 26px; border-radius: 14px; z-index: 30;
@@ -171,6 +177,14 @@
 </head>
 <body>
   <canvas id="gpu-canvas"></canvas>
+
+  <!-- Subtle Virtual-Joystick Steering Reticle (shown only while click/touch-dragging) -->
+  <svg id="steer-reticle" width="100%" height="100%">
+    <circle id="steer-ring" cx="0" cy="0" r="46" fill="rgba(76,242,214,0.04)" stroke="rgba(76,242,214,0.34)" stroke-width="1.25" stroke-dasharray="4 4" />
+    <line id="steer-line" x1="0" y1="0" x2="0" y2="0" stroke="rgba(76,242,214,0.52)" stroke-width="1.5" stroke-linecap="round" />
+    <circle id="steer-anchor" cx="0" cy="0" r="3.5" fill="rgba(237,243,255,0.65)" />
+    <circle id="steer-knob" cx="0" cy="0" r="8" fill="rgba(76,242,214,0.38)" stroke="rgba(180,255,244,0.85)" stroke-width="1.5" />
+  </svg>
 
   <!-- Minimal Toggleable HUD -->
   <div id="hud">
@@ -220,20 +234,24 @@
         </div>
       </div>
 
+      <div class="field">
+        <div class="field-label">
+          <span>View Distance</span>
+          <span id="view-dist-desc">Far · ~390 m vista</span>
+        </div>
+        <div class="seg-group">
+          <button class="seg-btn" data-view-distance="short">Short</button>
+          <button class="seg-btn" data-view-distance="medium">Medium</button>
+          <button class="seg-btn active" data-view-distance="far">Far</button>
+        </div>
+      </div>
+
       <label class="toggle-row">
         <div class="toggle-meta">
           <span>Autopilot</span>
           <span class="toggle-desc">Smooth autonomous flight · toggle with [A]</span>
         </div>
         <input id="autopilot-toggle" type="checkbox" checked />
-      </label>
-
-      <label class="toggle-row">
-        <div class="toggle-meta">
-          <span>Extended Horizon</span>
-          <span id="horizon-desc" class="toggle-desc">Pure 3D voxels · 160 m ceiling</span>
-        </div>
-        <input id="horizon-toggle" type="checkbox" />
       </label>
 
       <label class="toggle-row">
@@ -247,7 +265,7 @@
       <button id="explore-btn">Explore Planet</button>
 
       <div class="controls-hint">
-        <kbd>W</kbd>/<kbd>S</kbd>/<kbd>Arrows</kbd> Fly · <kbd>Click-Drag</kbd> Steer · <kbd>Space</kbd>/<kbd>Shift</kbd> Up/Down ·
+        <kbd>W</kbd>/<kbd>S</kbd>/<kbd>Arrows</kbd> Fly · <kbd>Click-Drag</kbd> Joystick Steer · <kbd>Space</kbd>/<kbd>Shift</kbd> Up/Down ·
         <kbd>A</kbd> Autopilot · <kbd>Scroll</kbd> Speed · <kbd>H</kbd> HUD · <kbd>Esc</kbd> Menu
       </div>
     </div>

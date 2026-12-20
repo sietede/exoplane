@@ -1,6 +1,7 @@
-// Fixed-Capacity Local GPU Chunk Pool & Streaming Manager.
-// Pre-allocates a fixed number of GPU slots upfront; chunks leaving R_evict recycle their
-// slots cleanly into the free list => flat VRAM forever, zero runtime buffer allocations.
+// Fixed-Capacity Local GPU Chunk Pool & Forward-Shifted ("Headlight") Streaming Manager.
+// Pre-allocates a fixed number of GPU slots upfront; shifts the 3D loading bubble ahead of the
+// camera (enabled by bounded turn & flight speed), steals farthest-behind slots if ever full,
+// and tracks per-chunk smooth spawn fade-in => zero slot starvation, flat VRAM, zero pop-in.
 
 import {
   CHUNK_VOXELS,
@@ -18,34 +19,37 @@ import { CHUNK_DENSITY_WGSL } from '../shaders/chunk-density.wgsl.js';
 import { CHUNK_SURFACENETS_WGSL } from '../shaders/chunk-surfacenets.wgsl.js';
 import { CHUNK_SCATTER_WGSL } from '../shaders/chunk-scatter.wgsl.js';
 
-const MAX_CHUNKS_PER_FRAME = 8;
+const MAX_CHUNKS_PER_FRAME = 12;
 const UNIFORM_ALIGN = 256; // WebGPU minUniformBufferOffsetAlignment
+const CHUNK_FADE_DURATION = 0.65; // seconds for smooth newly-built chunk dissolve
 
 function chunkKey(cx, cy, cz) {
   return `${cx},${cy},${cz}`;
 }
 
 export class ChunkPool {
-  constructor(device, preset, biomeGpuBuffer, ruleGpuBuffer, biomeCount, ruleCount) {
+  constructor(device, qualityPreset, viewDistPreset, biomeGpuBuffer, ruleGpuBuffer, biomeCount, ruleCount) {
     this.device = device;
-    this.preset = preset;
+    this.qualityPreset = qualityPreset;
+    this.viewDistPreset = viewDistPreset;
     this.biomeGpuBuffer = biomeGpuBuffer;
     this.ruleGpuBuffer = ruleGpuBuffer;
     this.biomeCount = biomeCount;
     this.ruleCount = ruleCount;
 
-    this.maxSlots = preset.maxSlots;
-    this.loadRadius = preset.loadRadiusChunks;
-    this.evictRadius = preset.evictRadiusChunks;
-    this.chunksPerFrame = preset.chunksPerFrame;
-    this.scatterDensityScale = preset.scatterDensityScale;
+    this.maxSlots = viewDistPreset.maxSlots;
+    this.loadRadius = viewDistPreset.loadRadiusChunks;
+    this.evictRadius = viewDistPreset.evictRadiusChunks;
+    this.leadChunks = viewDistPreset.leadChunks;
+    this.chunksPerFrame = qualityPreset.chunksPerFrame;
+    this.scatterDensityScale = qualityPreset.scatterDensityScale;
 
     this.freeSlots = [];
     for (let i = this.maxSlots - 1; i >= 0; i--) {
       this.freeSlots.push(i);
     }
 
-    // Active chunks map: key -> { cx, cy, cz, slot, ready }
+    // Active chunks map: key -> { cx, cy, cz, slot, fade }
     this.active = new Map();
     // Known empty chunks (pure sky or pure bedrock) occupying 0 GPU slots
     this.emptySet = new Set();
@@ -53,7 +57,12 @@ export class ChunkPool {
     this.recycledCount = 0;
     this.totalGenerated = 0;
     this._everUsedSlots = new Set();
-    this._lastPlayerColKey = '';
+    this._lastQueueKey = '';
+    this._lastQueueFwdX = 0;
+    this._lastQueueFwdZ = -1;
+    this._leadDirX = 0;
+    this._leadDirZ = -1;
+    this._leadInitialized = false;
     this._pendingQueue = [];
 
     this._createBuffers();
@@ -98,7 +107,7 @@ export class ChunkPool {
       usage: GPUBufferUsage.STORAGE,
     });
 
-    // 6. Per-slot dynamic uniform buffer for rendering chunk offsets (256 bytes aligned per slot)
+    // 6. Per-slot dynamic uniform buffer for rendering chunk offsets + fade (256 bytes aligned per slot)
     this.chunkDrawUniformBuffer = dev.createBuffer({
       label: 'chunk-draw-uniforms',
       size: this.maxSlots * UNIFORM_ALIGN,
@@ -264,7 +273,8 @@ export class ChunkPool {
     }
     this._everUsedSlots.clear();
     this.recycledCount = 0;
-    this._lastPlayerColKey = '';
+    this._lastQueueKey = '';
+    this._leadInitialized = false;
     this._zeroAllSlotHeaders();
   }
 
@@ -294,58 +304,130 @@ export class ChunkPool {
     // Pure open air above highest nearby ridge/spire (generous +26 m margin for 3D overhangs)
     if (minY > hMax + 26.0) return true;
 
-    // When flying above ground, skip deep buried underground chunks (cy < 0) far away (> ~170 m)
+    // When flying above ground, skip deep buried underground chunks (cy < 0) far away (> ~145 m)
     // whose surface never dips near sea level — saves ~40% of GPU slots for outer surface vistas!
-    if (cy < 0 && playerChunkY >= 0 && distSqFromPlayer > 12 && hMin > 6.0) return true;
+    if (cy < 0 && playerChunkY >= 0 && distSqFromPlayer > 9.0 && hMin > 6.0) return true;
 
     return false;
   }
 
-  // Update active streaming bubble, evict/recycle far slots, and dispatch up to N chunk builds
-  update(encoder, playerChunkX, playerChunkY, playerChunkZ, forwardDir, seed, boostBudget = false) {
+  // Steal the single least-valuable slot (farthest behind the forward-shifted center) when pool is full
+  _stealLeastValuableSlot(centerX, centerZ, playerChunkX, playerChunkZ, hx, hz, incomingPrio) {
+    let bestKey = null;
+    let bestEntry = null;
+    let bestScore = -1;
+
+    for (const [key, entry] of this.active) {
+      const pdx = entry.cx - playerChunkX;
+      const pdz = entry.cz - playerChunkZ;
+      const pd2 = pdx * pdx + pdz * pdz;
+      // Never steal chunks immediately around the player (protects collision & near view)
+      if (pd2 < 6.25) continue;
+
+      const cdx = entry.cx - centerX;
+      const cdz = entry.cz - centerZ;
+      const cd2 = cdx * cdx + cdz * cdz;
+      const pDist = Math.sqrt(pd2);
+      const ahead = (pdx * hx + pdz * hz) / pDist;
+      // Strong preference for recycling chunks behind the camera
+      const behindBonus = ahead < 0.0 ? (1.0 - ahead) * 28.0 : 0.0;
+      const score = cd2 + behindBonus;
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestKey = key;
+        bestEntry = entry;
+      }
+    }
+
+    // Only steal if victim is clearly farther/less relevant than incoming chunk (prevents thrashing)
+    if (!bestEntry || bestScore < incomingPrio + 6.0) {
+      return -1;
+    }
+    this.active.delete(bestKey);
+    return bestEntry.slot;
+  }
+
+  // Update forward-shifted streaming bubble, recycle far slots, and dispatch up to N chunk builds
+  update(encoder, playerChunkX, playerChunkY, playerChunkZ, forwardDir, seed, dt = 0.016, boostBudget = false) {
+    // 0. Smooth horizontal heading for the forward-shifted ("headlight") loading circle
+    const fLen = Math.hypot(forwardDir[0], forwardDir[2]);
+    let hx = this._leadDirX;
+    let hz = this._leadDirZ;
+    if (fLen > 0.05) {
+      hx = forwardDir[0] / fLen;
+      hz = forwardDir[2] / fLen;
+    }
+    if (!this._leadInitialized) {
+      this._leadDirX = hx;
+      this._leadDirZ = hz;
+      this._leadInitialized = true;
+    } else {
+      const followAlpha = 1.0 - Math.exp(-3.8 * Math.min(0.1, dt));
+      this._leadDirX += (hx - this._leadDirX) * followAlpha;
+      this._leadDirZ += (hz - this._leadDirZ) * followAlpha;
+      const lLen = Math.hypot(this._leadDirX, this._leadDirZ) || 1.0;
+      this._leadDirX /= lLen;
+      this._leadDirZ /= lLen;
+    }
+
+    const centerX = playerChunkX + this._leadDirX * this.leadChunks;
+    const centerZ = playerChunkZ + this._leadDirZ * this.leadChunks;
     const evictSq = this.evictRadius * this.evictRadius;
 
-    // 1. Evict chunks outside hysteresis radius R_evict and return slots to the free pool
+    // 1. Evict chunks outside hysteresis circle centered on (centerX, centerZ)
     for (const [key, entry] of this.active) {
-      const dx = entry.cx - playerChunkX;
-      const dz = entry.cz - playerChunkZ;
-      if (dx * dx + dz * dz > evictSq) {
+      const pdx = entry.cx - playerChunkX;
+      const pdz = entry.cz - playerChunkZ;
+      if (pdx * pdx + pdz * pdz <= 5.0) continue; // always keep immediate 2.2-chunk player shell
+      const cdx = entry.cx - centerX;
+      const cdz = entry.cz - centerZ;
+      if (cdx * cdx + cdz * cdz > evictSq) {
         this.active.delete(key);
         this.freeSlots.push(entry.slot);
       }
     }
 
-    // Prune emptySet cache lazily when player changes column
-    const colKey = `${playerChunkX},${playerChunkY},${playerChunkZ}`;
-    if (colKey !== this._lastPlayerColKey || this._pendingQueue.length === 0) {
-      this._lastPlayerColKey = colKey;
-      if (this.emptySet.size > 4000) this.emptySet.clear();
+    // 2. Rebuild prioritized queue whenever player moves, headlight center shifts, or heading turns > ~14 deg
+    const qKey = `${playerChunkX},${playerChunkY},${playerChunkZ}|${Math.round(centerX * 2)},${Math.round(centerZ * 2)}`;
+    const fwdDot = hx * this._lastQueueFwdX + hz * this._lastQueueFwdZ;
+    const turnedEnough = fwdDot < 0.97;
 
-      // Build prioritized queue of missing chunks inside R_load
+    if (qKey !== this._lastQueueKey || turnedEnough || this._pendingQueue.length === 0) {
+      this._lastQueueKey = qKey;
+      this._lastQueueFwdX = hx;
+      this._lastQueueFwdZ = hz;
+      if (this.emptySet.size > 5000) this.emptySet.clear();
+
       const r = this.loadRadius;
       const rSq = r * r;
+      const minCX = Math.floor(centerX - r);
+      const maxCX = Math.ceil(centerX + r);
+      const minCZ = Math.floor(centerZ - r);
+      const maxCZ = Math.ceil(centerZ + r);
       const queue = [];
-      const fx = forwardDir[0], fz = forwardDir[2];
 
-      for (let dz = -r; dz <= r; dz++) {
-        for (let dx = -r; dx <= r; dx++) {
-          const d2 = dx * dx + dz * dz;
-          if (d2 > rSq) continue;
-          const cx = playerChunkX + dx;
-          const cz = playerChunkZ + dz;
-          // Bias toward chunks in front of camera
-          const dist = Math.sqrt(d2) || 1.0;
-          const ahead = (dx * fx + dz * fz) / dist;
-          const dirWeight = ahead > 0.15 ? 0.45 : (ahead > -0.25 ? 0.85 : 1.25);
+      for (let cz = minCZ; cz <= maxCZ; cz++) {
+        for (let cx = minCX; cx <= maxCX; cx++) {
+          const cdx = cx - centerX;
+          const cdz = cz - centerZ;
+          if (cdx * cdx + cdz * cdz > rSq) continue;
+
+          const pdx = cx - playerChunkX;
+          const pdz = cz - playerChunkZ;
+          const pd2 = pdx * pdx + pdz * pdz;
+          const pDist = Math.sqrt(pd2) || 1.0;
+          const ahead = (pdx * hx + pdz * hz) / pDist;
+          // Prioritize visible forward cone strongly so mountains ahead are ALWAYS built before entering fog
+          const dirWeight = ahead > 0.35 ? 0.30 : (ahead > -0.10 ? 0.72 : 1.55);
 
           for (let cy = MIN_CHUNK_Y; cy <= MAX_CHUNK_Y; cy++) {
             const k = chunkKey(cx, cy, cz);
             if (this.active.has(k) || this.emptySet.has(k)) continue;
-            const dy = (cy - Math.max(MIN_CHUNK_Y, Math.min(MAX_CHUNK_Y, playerChunkY)));
-            // Prioritize visible surface layers (cy >= 0) ahead of deep subterranean caves when above ground
-            const cavePenalty = (cy < 0 && playerChunkY >= 0) ? 14.0 : 0.0;
-            const prio = (d2 + dy * dy * 0.6 + cavePenalty) * dirWeight;
-            queue.push({ cx, cy, cz, key: k, prio, d2 });
+            const dy = cy - Math.max(MIN_CHUNK_Y, Math.min(MAX_CHUNK_Y, playerChunkY));
+            const cavePenalty = (cy < 0 && playerChunkY >= 0) ? 16.0 : 0.0;
+            const prio = (pd2 + dy * dy * 0.35 + cavePenalty) * dirWeight;
+            queue.push({ cx, cy, cz, key: k, prio, d2: pd2 });
           }
         }
       }
@@ -353,11 +435,12 @@ export class ChunkPool {
       this._pendingQueue = queue;
     }
 
-    // 2. Dispatch GPU generation for up to `budget` chunks this frame
-    const budget = Math.min(MAX_CHUNKS_PER_FRAME, boostBudget ? MAX_CHUNKS_PER_FRAME : this.chunksPerFrame);
+    // 3. Dispatch GPU generation for up to `budget` chunks this frame
+    const turnCatchup = turnedEnough ? MAX_CHUNKS_PER_FRAME : this.chunksPerFrame;
+    const budget = Math.min(MAX_CHUNKS_PER_FRAME, boostBudget ? MAX_CHUNKS_PER_FRAME : turnCatchup);
     const toBuild = [];
 
-    while (toBuild.length < budget && this._pendingQueue.length > 0 && this.freeSlots.length > 0) {
+    while (toBuild.length < budget && this._pendingQueue.length > 0) {
       const item = this._pendingQueue.shift();
       if (this.active.has(item.key) || this.emptySet.has(item.key)) continue;
 
@@ -366,7 +449,16 @@ export class ChunkPool {
         continue;
       }
 
-      const slot = this.freeSlots.pop();
+      let slot = -1;
+      if (this.freeSlots.length > 0) {
+        slot = this.freeSlots.pop();
+      } else {
+        slot = this._stealLeastValuableSlot(
+          centerX, centerZ, playerChunkX, playerChunkZ, hx, hz, item.prio
+        );
+        if (slot < 0) break;
+      }
+
       if (this._everUsedSlots.has(slot)) {
         this.recycledCount++;
       } else {
@@ -374,14 +466,15 @@ export class ChunkPool {
       }
       this.totalGenerated++;
 
-      const entry = { cx: item.cx, cy: item.cy, cz: item.cz, slot };
+      // Warmup chunks appear ready immediately; live-flight chunks smoothly dissolve in over 0.65 s
+      const entry = { cx: item.cx, cy: item.cy, cz: item.cz, slot, fade: boostBudget ? 1.0 : 0.0 };
       this.active.set(item.key, entry);
       toBuild.push(entry);
     }
 
     if (toBuild.length === 0) return;
 
-    // 3. Reset indirect/counter headers & upload buildParams for each chunk being built
+    // 4. Reset indirect/counter headers & upload buildParams for each chunk being built
     const zeroCounter = new Uint32Array([0, 0, 0, 0]);
     for (let i = 0; i < toBuild.length; i++) {
       const e = toBuild[i];
@@ -411,12 +504,12 @@ export class ChunkPool {
       toBuild.length * UNIFORM_ALIGN
     );
 
-    // 4. Encode all 4 compute passes sequentially per chunk (reusing scratch buffers safely)
+    // 5. Encode all 4 compute passes sequentially per chunk (reusing scratch buffers safely)
     const pass = encoder.beginComputePass({ label: 'chunk-gen-pass' });
     const densityGroups = Math.ceil(DENSITY_GRID / 4); // 9
     const vertGroups = Math.ceil(CELL_GRID / 4);       // 9
     const quadGroups = Math.ceil(CHUNK_VOXELS / 4);    // 8
-    const scatterGroups = Math.ceil(MAX_VERTS_PER_SLOT / 64); // 128
+    const scatterGroups = Math.ceil(MAX_VERTS_PER_SLOT / 64);
 
     for (let i = 0; i < toBuild.length; i++) {
       const dynOff = i * UNIFORM_ALIGN;
@@ -440,12 +533,17 @@ export class ChunkPool {
     pass.end();
   }
 
-  // Update per-slot camera-relative draw uniforms & return frustum-culled active chunk list
-  prepareDrawList(originChunkX, originChunkY, originChunkZ, frustumPlanes) {
+  // Update per-slot camera-relative draw uniforms, advance chunk spawn fades, & frustum-cull active chunks
+  prepareDrawList(originChunkX, originChunkY, originChunkZ, frustumPlanes, dt = 0.016) {
     const visible = [];
     const shadowVisible = [];
+    const fadeStep = dt / CHUNK_FADE_DURATION;
 
     for (const entry of this.active.values()) {
+      if (entry.fade < 1.0) {
+        entry.fade = Math.min(1.0, entry.fade + fadeStep);
+      }
+
       const ox = (entry.cx - originChunkX) * CHUNK_WORLD_SIZE;
       const oy = (entry.cy - originChunkY) * CHUNK_WORLD_SIZE;
       const oz = (entry.cz - originChunkZ) * CHUNK_WORLD_SIZE;
@@ -458,7 +556,8 @@ export class ChunkPool {
       this._chunkDrawI32[base + 4] = entry.cx;
       this._chunkDrawI32[base + 5] = entry.cy;
       this._chunkDrawI32[base + 6] = entry.cz;
-      this._chunkDrawI32[base + 7] = entry.slot;
+      // Pack smooth fade [0..1] as fixed-point [0..1000] in worldChunk.w (zero extra buffer bytes)
+      this._chunkDrawI32[base + 7] = Math.round(entry.fade * 1000);
 
       // Bounding sphere center & radius for chunk (half-diag ≈ 41.6 m)
       const cx = ox + CHUNK_WORLD_SIZE * 0.5;

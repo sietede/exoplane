@@ -161,6 +161,12 @@
       color: #fff; font-size: 12px;
     }
 
+    #steer-reticle {
+      position: fixed; inset: 0; pointer-events: none; z-index: 12;
+      opacity: 0; transition: opacity 0.12s ease;
+    }
+    #steer-reticle.visible { opacity: 1; }
+
     #webgpu-error {
       position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);
       max-width: 500px; padding: 22px 26px; border-radius: 14px; z-index: 30;
@@ -171,6 +177,14 @@
 </head>
 <body>
   <canvas id="gpu-canvas"></canvas>
+
+  <!-- Subtle Virtual-Joystick Steering Reticle (shown only while click/touch-dragging) -->
+  <svg id="steer-reticle" width="100%" height="100%">
+    <circle id="steer-ring" cx="0" cy="0" r="46" fill="rgba(76,242,214,0.04)" stroke="rgba(76,242,214,0.34)" stroke-width="1.25" stroke-dasharray="4 4" />
+    <line id="steer-line" x1="0" y1="0" x2="0" y2="0" stroke="rgba(76,242,214,0.52)" stroke-width="1.5" stroke-linecap="round" />
+    <circle id="steer-anchor" cx="0" cy="0" r="3.5" fill="rgba(237,243,255,0.65)" />
+    <circle id="steer-knob" cx="0" cy="0" r="8" fill="rgba(76,242,214,0.38)" stroke="rgba(180,255,244,0.85)" stroke-width="1.5" />
+  </svg>
 
   <!-- Minimal Toggleable HUD -->
   <div id="hud">
@@ -220,20 +234,24 @@
         </div>
       </div>
 
+      <div class="field">
+        <div class="field-label">
+          <span>View Distance</span>
+          <span id="view-dist-desc">Far · ~390 m vista</span>
+        </div>
+        <div class="seg-group">
+          <button class="seg-btn" data-view-distance="short">Short</button>
+          <button class="seg-btn" data-view-distance="medium">Medium</button>
+          <button class="seg-btn active" data-view-distance="far">Far</button>
+        </div>
+      </div>
+
       <label class="toggle-row">
         <div class="toggle-meta">
           <span>Autopilot</span>
           <span class="toggle-desc">Smooth autonomous flight · toggle with [A]</span>
         </div>
         <input id="autopilot-toggle" type="checkbox" checked />
-      </label>
-
-      <label class="toggle-row">
-        <div class="toggle-meta">
-          <span>Extended Horizon</span>
-          <span id="horizon-desc" class="toggle-desc">Pure 3D voxels · 160 m ceiling</span>
-        </div>
-        <input id="horizon-toggle" type="checkbox" />
       </label>
 
       <label class="toggle-row">
@@ -247,7 +265,7 @@
       <button id="explore-btn">Explore Planet</button>
 
       <div class="controls-hint">
-        <kbd>W</kbd>/<kbd>S</kbd>/<kbd>Arrows</kbd> Fly · <kbd>Click-Drag</kbd> Steer · <kbd>Space</kbd>/<kbd>Shift</kbd> Up/Down ·
+        <kbd>W</kbd>/<kbd>S</kbd>/<kbd>Arrows</kbd> Fly · <kbd>Click-Drag</kbd> Joystick Steer · <kbd>Space</kbd>/<kbd>Shift</kbd> Up/Down ·
         <kbd>A</kbd> Autopilot · <kbd>Scroll</kbd> Speed · <kbd>H</kbd> HUD · <kbd>Esc</kbd> Menu
       </div>
     </div>
@@ -270,7 +288,7 @@
 const __mods = {
 /* src/config.js */
 0: (__req, __exp) => {
-// Core engine constants, quality presets, and horizon-mode parameters.
+// Core engine constants, view-distance presets, quality presets, and altitude limits.
 const CHUNK_VOXELS = 32;
 const DENSITY_GRID = 36; // [-1 .. 34] per axis for seam-free Surface Nets + central-diff normals
 const CELL_GRID = 33;    // [0 .. 32] vertex cells per axis
@@ -281,9 +299,10 @@ const CHUNK_WORLD_SIZE = CHUNK_VOXELS * VOXEL_SIZE; // 48.0 m
 const MIN_CHUNK_Y = -1;
 const MAX_CHUNK_Y = 2;
 
-// Fixed per-slot GPU allocations (each buffer stays strictly under WebGPU's 128 MiB default limit)
-const MAX_VERTS_PER_SLOT = 12288;
-const MAX_INDICES_PER_SLOT = 57344;
+// Fixed per-slot GPU allocations (sized so even Far's 432 slots stay strictly under WebGPU's 128 MiB limit:
+// 432 * 9216 * 32 B = 121.5 MiB vertex pool, 432 * 49152 * 4 B = 81.0 MiB index pool)
+const MAX_VERTS_PER_SLOT = 9216;
+const MAX_INDICES_PER_SLOT = 49152;
 const MAX_INSTANCES_PER_SLOT = 512;
 const MAX_VISIBLE_PER_MESH = 6144;
 
@@ -292,32 +311,60 @@ const BIOME_CELL_SIZE = 520.0; // meters (before variable power-radius & domain 
 const STRUCTURE_CELL_SIZE = 220.0; // sparse deterministic POI grid spacing (m)
 const PLAYER_RADIUS = 2.2; // meters (SDF collision sphere)
 
-// Altitude ceilings & horizon parameters
-const HORIZON_MODES = {
-  extended: {
-    softCeilingStart: 320.0,
-    softCeilingMax: 350.0,
-    fogStartFactor: 0.95, // long-range aerial haze
-    fogEnd: 2350.0,
-    horizonOuterRadius: 2500.0,
+// Flight speed, turn-rate, and altitude bounds (bounded turn/flight speeds allow forward-shifted 3D streaming)
+const MAX_FLIGHT_SPEED = 30.0; // m/s hard cap (cruise & boost)
+const MIN_FLIGHT_SPEED = 6.0;  // m/s
+const DEFAULT_CRUISE_SPEED = 15.0; // m/s
+const MAX_YAW_RATE = 1.35;   // rad/s (~77 deg/s => smooth ~2.3 s 180-deg turn)
+const MAX_PITCH_RATE = 1.05; // rad/s (~60 deg/s)
+const ALTITUDE_LIMITS = {
+  softCeilingStart: 135.0,
+  softCeilingMax: 160.0,
+};
+
+// Decoupled View Distance presets (forward-shifted 3D voxel streaming bubble)
+// Each preset shifts the loading circle forward by `leadChunks` along the camera's heading,
+// giving ~45% farther forward 3D sightline and ~24% farther screen-edge coverage at zero extra VRAM.
+const VIEW_DISTANCES = {
+  short: {
+    label: 'Short',
+    loadRadiusChunks: 5.0,  // 240 m circle radius
+    evictRadiusChunks: 5.8, // 278 m hysteresis
+    leadChunks: 2.2,        // +106 m forward shift => ~346 m forward / ~298 m corners / ~134 m rear cushion
+    maxSlots: 224,
+    fogStart: 95.0,
+    fogEnd: 255.0,
+    farClip: 420.0,
   },
-  pureVoxels: {
-    softCeilingStart: 135.0,
-    softCeilingMax: 160.0,
-    fogStartFactor: 0.34, // smooth close mist dissolving outer 3D voxel edge before chunk cutoff
-    fogEnd: 340.0,
-    horizonOuterRadius: 0.0,
+  medium: {
+    label: 'Medium',
+    loadRadiusChunks: 6.2,  // 298 m circle radius
+    evictRadiusChunks: 7.0, // 336 m hysteresis
+    leadChunks: 2.7,        // +130 m forward shift => ~427 m forward / ~368 m corners / ~168 m rear cushion
+    maxSlots: 320,
+    fogStart: 120.0,
+    fogEnd: 325.0,
+    farClip: 520.0,
+  },
+  far: {
+    label: 'Far',
+    loadRadiusChunks: 7.3,  // 350 m circle radius
+    evictRadiusChunks: 8.0, // 384 m hysteresis
+    leadChunks: 3.2,        // +154 m forward shift => ~504 m forward / ~434 m corners / ~197 m rear cushion
+    maxSlots: 432,
+    fogStart: 145.0,
+    fogEnd: 390.0,
+    farClip: 620.0,
   },
 };
+
+// Quality presets control shading fidelity, resolution, shadows, and scatter density (independent of View Distance)
 const QUALITY_PRESETS = {
   low: {
     label: 'Low',
     renderScale: 0.75,
-    loadRadiusChunks: 4,   // ~192 m
-    evictRadiusChunks: 5,  // ~240 m
-    maxSlots: 140,
     shadowMapSize: 1024,
-    chunksPerFrame: 4,
+    chunksPerFrame: 6,
     scatterDensityScale: 0.60,
     statefulCreatures: 24,
     bloomEnabled: true,
@@ -326,11 +373,8 @@ const QUALITY_PRESETS = {
   medium: {
     label: 'Medium',
     renderScale: 1.0,
-    loadRadiusChunks: 6,   // ~288 m
-    evictRadiusChunks: 7,  // ~336 m
-    maxSlots: 220,
     shadowMapSize: 2048,
-    chunksPerFrame: 6,
+    chunksPerFrame: 8,
     scatterDensityScale: 0.90,
     statefulCreatures: 40,
     bloomEnabled: true,
@@ -339,11 +383,8 @@ const QUALITY_PRESETS = {
   high: {
     label: 'High',
     renderScale: 1.0,
-    loadRadiusChunks: 7,   // ~336 m
-    evictRadiusChunks: 8,  // ~384 m
-    maxSlots: 280,
     shadowMapSize: 4096,
-    chunksPerFrame: 8,
+    chunksPerFrame: 10,
     scatterDensityScale: 1.0,
     statefulCreatures: 56,
     bloomEnabled: true,
@@ -359,7 +400,7 @@ function normalize3(v) {
   return [v[0] / len, v[1] / len, v[2] / len];
 }
 
-__exp.CHUNK_VOXELS = CHUNK_VOXELS; __exp.DENSITY_GRID = DENSITY_GRID; __exp.CELL_GRID = CELL_GRID; __exp.VOXEL_SIZE = VOXEL_SIZE; __exp.CHUNK_WORLD_SIZE = CHUNK_WORLD_SIZE; __exp.MIN_CHUNK_Y = MIN_CHUNK_Y; __exp.MAX_CHUNK_Y = MAX_CHUNK_Y; __exp.MAX_VERTS_PER_SLOT = MAX_VERTS_PER_SLOT; __exp.MAX_INDICES_PER_SLOT = MAX_INDICES_PER_SLOT; __exp.MAX_INSTANCES_PER_SLOT = MAX_INSTANCES_PER_SLOT; __exp.MAX_VISIBLE_PER_MESH = MAX_VISIBLE_PER_MESH; __exp.BIOME_CELL_SIZE = BIOME_CELL_SIZE; __exp.STRUCTURE_CELL_SIZE = STRUCTURE_CELL_SIZE; __exp.PLAYER_RADIUS = PLAYER_RADIUS; __exp.HORIZON_MODES = HORIZON_MODES; __exp.QUALITY_PRESETS = QUALITY_PRESETS; __exp.SUN_DIRECTION = SUN_DIRECTION;
+__exp.CHUNK_VOXELS = CHUNK_VOXELS; __exp.DENSITY_GRID = DENSITY_GRID; __exp.CELL_GRID = CELL_GRID; __exp.VOXEL_SIZE = VOXEL_SIZE; __exp.CHUNK_WORLD_SIZE = CHUNK_WORLD_SIZE; __exp.MIN_CHUNK_Y = MIN_CHUNK_Y; __exp.MAX_CHUNK_Y = MAX_CHUNK_Y; __exp.MAX_VERTS_PER_SLOT = MAX_VERTS_PER_SLOT; __exp.MAX_INDICES_PER_SLOT = MAX_INDICES_PER_SLOT; __exp.MAX_INSTANCES_PER_SLOT = MAX_INSTANCES_PER_SLOT; __exp.MAX_VISIBLE_PER_MESH = MAX_VISIBLE_PER_MESH; __exp.BIOME_CELL_SIZE = BIOME_CELL_SIZE; __exp.STRUCTURE_CELL_SIZE = STRUCTURE_CELL_SIZE; __exp.PLAYER_RADIUS = PLAYER_RADIUS; __exp.MAX_FLIGHT_SPEED = MAX_FLIGHT_SPEED; __exp.MIN_FLIGHT_SPEED = MIN_FLIGHT_SPEED; __exp.DEFAULT_CRUISE_SPEED = DEFAULT_CRUISE_SPEED; __exp.MAX_YAW_RATE = MAX_YAW_RATE; __exp.MAX_PITCH_RATE = MAX_PITCH_RATE; __exp.ALTITUDE_LIMITS = ALTITUDE_LIMITS; __exp.VIEW_DISTANCES = VIEW_DISTANCES; __exp.QUALITY_PRESETS = QUALITY_PRESETS; __exp.SUN_DIRECTION = SUN_DIRECTION;
 },
 /* src/seed.js */
 1: (__req, __exp) => {
@@ -2211,8 +2252,8 @@ const CELL_GRID: u32 = 33u;
 const VOXEL_SIZE: f32 = 1.5;
 const CHUNK_WORLD_SIZE: f32 = 48.0;
 const BIOME_CELL_SIZE: f32 = 520.0;
-const MAX_VERTS_PER_SLOT: u32 = 12288u;
-const MAX_INDICES_PER_SLOT: u32 = 57344u;
+const MAX_VERTS_PER_SLOT: u32 = 9216u;
+const MAX_INDICES_PER_SLOT: u32 = 49152u;
 const MAX_INSTANCES_PER_SLOT: u32 = 512u;
 const MAX_VISIBLE_PER_MESH: u32 = 6144u;
 
@@ -2223,7 +2264,7 @@ struct GlobalUniforms {
   cameraLocal: vec4<f32>,   // xyz = pos relative to originChunk, w = time
   originChunk: vec4<i32>,   // xyz = integer render origin chunk, w = unused
   sunDir: vec4<f32>,        // xyz = normalized dir TO sun, w = sunIntensity
-  fogParams: vec4<f32>,     // x = fogStart, y = fogEnd, z = fogDensity, w = extendedHorizon (0/1)
+  fogParams: vec4<f32>,     // x = fogStart, y = fogEnd, z = fogDensity, w = unused
   screenParams: vec4<f32>,  // x = width, y = height, z = near, w = far
   worldParams: vec4<u32>,   // x = worldSeed, y = biomeCount, z = ruleCount, w = volumetricsSteps
   skyZenith: vec4<f32>,     // rgb, w = caveEnclosure (0..1)
@@ -2418,7 +2459,21 @@ fn packBiomeInfo(b0: u32, b1: u32, w0: f32, caveFactor: f32) -> u32 {
   return (b0 & 0xFFu) | ((b1 & 0xFFu) << 8u) | ((w0u & 0xFFu) << 16u) | ((cfu & 0xFFu) << 24u);
 }
 
-// ---------------- Atmospheric Fog Helper ----------------
+// ---------------- Atmospheric Sky-Matched Fog Helpers ----------------
+
+fn evalSkyBackdrop(dir: vec3<f32>, u: GlobalUniforms) -> vec3<f32> {
+  let h = clamp(dir.y, -0.25, 1.0);
+  let horizonCurve = pow(max(1e-5, 1.0 - clamp(h, 0.0, 1.0)), 3.2);
+  var baseSky = mix(u.skyZenith.rgb, u.skyHorizon.rgb, horizonCurve);
+  if (dir.y < 0.0) {
+    baseSky = mix(u.skyHorizon.rgb, u.fogColor.rgb * 0.78, smoothstep(0.0, -0.25, dir.y));
+  }
+  let sunDir = normalize(u.sunDir.xyz);
+  let sunDot = max(1e-5, dot(dir, sunDir));
+  let mieWide = pow(sunDot, 6.0) * 0.24;
+  let mieTight = pow(sunDot, 56.0) * 0.72;
+  return baseSky + u.sunTint.rgb * (mieWide + mieTight);
+}
 
 fn applyAerialFog(
   color: vec3<f32>,
@@ -2431,17 +2486,20 @@ fn applyAerialFog(
   let fogEnd = u.fogParams.y;
   let fogDensity = u.fogParams.z;
 
-  // Height-modulated exponential aerial perspective + smooth horizon ramp
+  // Height-modulated exponential aerial perspective + smooth dissolve reaching 1.0 at fogEnd
   let heightFactor = exp(-max(0.0, worldY - 10.0) * 0.0042);
-  let expFog = 1.0 - exp(-max(0.0, dist - fogStart * 0.25) * fogDensity * (0.65 + 0.55 * heightFactor));
+  let expFog = 1.0 - exp(-max(0.0, dist - fogStart * 0.20) * fogDensity * (0.60 + 0.50 * heightFactor));
   let rangeFog = smoothstep(fogStart, fogEnd, dist);
-  let fogAmt = clamp(max(expFog * 0.85, rangeFog), 0.0, 1.0);
+  let dissolve = rangeFog * rangeFog * (1.8 - 0.8 * rangeFog);
+  let fogAmt = clamp(max(expFog * 0.72, dissolve), 0.0, 1.0);
 
-  // Mie forward-scattering sun glow in the haze
-  let sunDot = max(1e-5, dot(viewDir, u.sunDir.xyz));
-  let mie = pow(sunDot, 5.0) * 0.55 + pow(sunDot, 24.0) * 0.45;
-  let horizonMix = mix(u.fogColor.rgb, u.skyHorizon.rgb, smoothstep(fogStart * 0.5, fogEnd, dist) * 0.65);
-  let finalFogColor = horizonMix + u.sunTint.rgb * mie * 0.48 * (1.0 - u.skyZenith.w * 0.8);
+  // Match exact sky gradient behind tall peaks so mountains dissolve invisibly instead of popping as silhouettes
+  let skyBackdrop = evalSkyBackdrop(viewDir, u);
+  let sunDot = max(1e-5, dot(viewDir, normalize(u.sunDir.xyz)));
+  let mie = pow(sunDot, 5.0) * 0.50 + pow(sunDot, 24.0) * 0.40;
+  let nearFogColor = u.fogColor.rgb + u.sunTint.rgb * mie * 0.36 * (1.0 - u.skyZenith.w * 0.8);
+  let skyMatchT = smoothstep(fogStart * 0.42, fogEnd * 0.94, dist);
+  let finalFogColor = mix(nearFogColor, skyBackdrop, skyMatchT);
 
   return mix(color, finalFogColor, fogAmt);
 }
@@ -3092,42 +3150,46 @@ __exp.CHUNK_SCATTER_WGSL = CHUNK_SCATTER_WGSL;
 },
 /* src/world/chunk-pool.js */
 20: (__req, __exp) => {
-// Fixed-Capacity Local GPU Chunk Pool & Streaming Manager.
-// Pre-allocates a fixed number of GPU slots upfront; chunks leaving R_evict recycle their
-// slots cleanly into the free list => flat VRAM forever, zero runtime buffer allocations.
+// Fixed-Capacity Local GPU Chunk Pool & Forward-Shifted ("Headlight") Streaming Manager.
+// Pre-allocates a fixed number of GPU slots upfront; shifts the 3D loading bubble ahead of the
+// camera (enabled by bounded turn & flight speed), steals farthest-behind slots if ever full,
+// and tracks per-chunk smooth spawn fade-in => zero slot starvation, flat VRAM, zero pop-in.
 const { CHUNK_VOXELS, DENSITY_GRID, CELL_GRID, CHUNK_WORLD_SIZE, MIN_CHUNK_Y, MAX_CHUNK_Y, MAX_VERTS_PER_SLOT, MAX_INDICES_PER_SLOT, MAX_INSTANCES_PER_SLOT } = __req(0);
 const { evalMacroHeight } = __req(13);
 const { CHUNK_DENSITY_WGSL } = __req(17);
 const { CHUNK_SURFACENETS_WGSL } = __req(18);
 const { CHUNK_SCATTER_WGSL } = __req(19);
 
-const MAX_CHUNKS_PER_FRAME = 8;
+const MAX_CHUNKS_PER_FRAME = 12;
 const UNIFORM_ALIGN = 256; // WebGPU minUniformBufferOffsetAlignment
+const CHUNK_FADE_DURATION = 0.65; // seconds for smooth newly-built chunk dissolve
 
 function chunkKey(cx, cy, cz) {
   return `${cx},${cy},${cz}`;
 }
 class ChunkPool {
-  constructor(device, preset, biomeGpuBuffer, ruleGpuBuffer, biomeCount, ruleCount) {
+  constructor(device, qualityPreset, viewDistPreset, biomeGpuBuffer, ruleGpuBuffer, biomeCount, ruleCount) {
     this.device = device;
-    this.preset = preset;
+    this.qualityPreset = qualityPreset;
+    this.viewDistPreset = viewDistPreset;
     this.biomeGpuBuffer = biomeGpuBuffer;
     this.ruleGpuBuffer = ruleGpuBuffer;
     this.biomeCount = biomeCount;
     this.ruleCount = ruleCount;
 
-    this.maxSlots = preset.maxSlots;
-    this.loadRadius = preset.loadRadiusChunks;
-    this.evictRadius = preset.evictRadiusChunks;
-    this.chunksPerFrame = preset.chunksPerFrame;
-    this.scatterDensityScale = preset.scatterDensityScale;
+    this.maxSlots = viewDistPreset.maxSlots;
+    this.loadRadius = viewDistPreset.loadRadiusChunks;
+    this.evictRadius = viewDistPreset.evictRadiusChunks;
+    this.leadChunks = viewDistPreset.leadChunks;
+    this.chunksPerFrame = qualityPreset.chunksPerFrame;
+    this.scatterDensityScale = qualityPreset.scatterDensityScale;
 
     this.freeSlots = [];
     for (let i = this.maxSlots - 1; i >= 0; i--) {
       this.freeSlots.push(i);
     }
 
-    // Active chunks map: key -> { cx, cy, cz, slot, ready }
+    // Active chunks map: key -> { cx, cy, cz, slot, fade }
     this.active = new Map();
     // Known empty chunks (pure sky or pure bedrock) occupying 0 GPU slots
     this.emptySet = new Set();
@@ -3135,7 +3197,12 @@ class ChunkPool {
     this.recycledCount = 0;
     this.totalGenerated = 0;
     this._everUsedSlots = new Set();
-    this._lastPlayerColKey = '';
+    this._lastQueueKey = '';
+    this._lastQueueFwdX = 0;
+    this._lastQueueFwdZ = -1;
+    this._leadDirX = 0;
+    this._leadDirZ = -1;
+    this._leadInitialized = false;
     this._pendingQueue = [];
 
     this._createBuffers();
@@ -3180,7 +3247,7 @@ class ChunkPool {
       usage: GPUBufferUsage.STORAGE,
     });
 
-    // 6. Per-slot dynamic uniform buffer for rendering chunk offsets (256 bytes aligned per slot)
+    // 6. Per-slot dynamic uniform buffer for rendering chunk offsets + fade (256 bytes aligned per slot)
     this.chunkDrawUniformBuffer = dev.createBuffer({
       label: 'chunk-draw-uniforms',
       size: this.maxSlots * UNIFORM_ALIGN,
@@ -3346,7 +3413,8 @@ class ChunkPool {
     }
     this._everUsedSlots.clear();
     this.recycledCount = 0;
-    this._lastPlayerColKey = '';
+    this._lastQueueKey = '';
+    this._leadInitialized = false;
     this._zeroAllSlotHeaders();
   }
 
@@ -3376,58 +3444,130 @@ class ChunkPool {
     // Pure open air above highest nearby ridge/spire (generous +26 m margin for 3D overhangs)
     if (minY > hMax + 26.0) return true;
 
-    // When flying above ground, skip deep buried underground chunks (cy < 0) far away (> ~170 m)
+    // When flying above ground, skip deep buried underground chunks (cy < 0) far away (> ~145 m)
     // whose surface never dips near sea level — saves ~40% of GPU slots for outer surface vistas!
-    if (cy < 0 && playerChunkY >= 0 && distSqFromPlayer > 12 && hMin > 6.0) return true;
+    if (cy < 0 && playerChunkY >= 0 && distSqFromPlayer > 9.0 && hMin > 6.0) return true;
 
     return false;
   }
 
-  // Update active streaming bubble, evict/recycle far slots, and dispatch up to N chunk builds
-  update(encoder, playerChunkX, playerChunkY, playerChunkZ, forwardDir, seed, boostBudget = false) {
+  // Steal the single least-valuable slot (farthest behind the forward-shifted center) when pool is full
+  _stealLeastValuableSlot(centerX, centerZ, playerChunkX, playerChunkZ, hx, hz, incomingPrio) {
+    let bestKey = null;
+    let bestEntry = null;
+    let bestScore = -1;
+
+    for (const [key, entry] of this.active) {
+      const pdx = entry.cx - playerChunkX;
+      const pdz = entry.cz - playerChunkZ;
+      const pd2 = pdx * pdx + pdz * pdz;
+      // Never steal chunks immediately around the player (protects collision & near view)
+      if (pd2 < 6.25) continue;
+
+      const cdx = entry.cx - centerX;
+      const cdz = entry.cz - centerZ;
+      const cd2 = cdx * cdx + cdz * cdz;
+      const pDist = Math.sqrt(pd2);
+      const ahead = (pdx * hx + pdz * hz) / pDist;
+      // Strong preference for recycling chunks behind the camera
+      const behindBonus = ahead < 0.0 ? (1.0 - ahead) * 28.0 : 0.0;
+      const score = cd2 + behindBonus;
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestKey = key;
+        bestEntry = entry;
+      }
+    }
+
+    // Only steal if victim is clearly farther/less relevant than incoming chunk (prevents thrashing)
+    if (!bestEntry || bestScore < incomingPrio + 6.0) {
+      return -1;
+    }
+    this.active.delete(bestKey);
+    return bestEntry.slot;
+  }
+
+  // Update forward-shifted streaming bubble, recycle far slots, and dispatch up to N chunk builds
+  update(encoder, playerChunkX, playerChunkY, playerChunkZ, forwardDir, seed, dt = 0.016, boostBudget = false) {
+    // 0. Smooth horizontal heading for the forward-shifted ("headlight") loading circle
+    const fLen = Math.hypot(forwardDir[0], forwardDir[2]);
+    let hx = this._leadDirX;
+    let hz = this._leadDirZ;
+    if (fLen > 0.05) {
+      hx = forwardDir[0] / fLen;
+      hz = forwardDir[2] / fLen;
+    }
+    if (!this._leadInitialized) {
+      this._leadDirX = hx;
+      this._leadDirZ = hz;
+      this._leadInitialized = true;
+    } else {
+      const followAlpha = 1.0 - Math.exp(-3.8 * Math.min(0.1, dt));
+      this._leadDirX += (hx - this._leadDirX) * followAlpha;
+      this._leadDirZ += (hz - this._leadDirZ) * followAlpha;
+      const lLen = Math.hypot(this._leadDirX, this._leadDirZ) || 1.0;
+      this._leadDirX /= lLen;
+      this._leadDirZ /= lLen;
+    }
+
+    const centerX = playerChunkX + this._leadDirX * this.leadChunks;
+    const centerZ = playerChunkZ + this._leadDirZ * this.leadChunks;
     const evictSq = this.evictRadius * this.evictRadius;
 
-    // 1. Evict chunks outside hysteresis radius R_evict and return slots to the free pool
+    // 1. Evict chunks outside hysteresis circle centered on (centerX, centerZ)
     for (const [key, entry] of this.active) {
-      const dx = entry.cx - playerChunkX;
-      const dz = entry.cz - playerChunkZ;
-      if (dx * dx + dz * dz > evictSq) {
+      const pdx = entry.cx - playerChunkX;
+      const pdz = entry.cz - playerChunkZ;
+      if (pdx * pdx + pdz * pdz <= 5.0) continue; // always keep immediate 2.2-chunk player shell
+      const cdx = entry.cx - centerX;
+      const cdz = entry.cz - centerZ;
+      if (cdx * cdx + cdz * cdz > evictSq) {
         this.active.delete(key);
         this.freeSlots.push(entry.slot);
       }
     }
 
-    // Prune emptySet cache lazily when player changes column
-    const colKey = `${playerChunkX},${playerChunkY},${playerChunkZ}`;
-    if (colKey !== this._lastPlayerColKey || this._pendingQueue.length === 0) {
-      this._lastPlayerColKey = colKey;
-      if (this.emptySet.size > 4000) this.emptySet.clear();
+    // 2. Rebuild prioritized queue whenever player moves, headlight center shifts, or heading turns > ~14 deg
+    const qKey = `${playerChunkX},${playerChunkY},${playerChunkZ}|${Math.round(centerX * 2)},${Math.round(centerZ * 2)}`;
+    const fwdDot = hx * this._lastQueueFwdX + hz * this._lastQueueFwdZ;
+    const turnedEnough = fwdDot < 0.97;
 
-      // Build prioritized queue of missing chunks inside R_load
+    if (qKey !== this._lastQueueKey || turnedEnough || this._pendingQueue.length === 0) {
+      this._lastQueueKey = qKey;
+      this._lastQueueFwdX = hx;
+      this._lastQueueFwdZ = hz;
+      if (this.emptySet.size > 5000) this.emptySet.clear();
+
       const r = this.loadRadius;
       const rSq = r * r;
+      const minCX = Math.floor(centerX - r);
+      const maxCX = Math.ceil(centerX + r);
+      const minCZ = Math.floor(centerZ - r);
+      const maxCZ = Math.ceil(centerZ + r);
       const queue = [];
-      const fx = forwardDir[0], fz = forwardDir[2];
 
-      for (let dz = -r; dz <= r; dz++) {
-        for (let dx = -r; dx <= r; dx++) {
-          const d2 = dx * dx + dz * dz;
-          if (d2 > rSq) continue;
-          const cx = playerChunkX + dx;
-          const cz = playerChunkZ + dz;
-          // Bias toward chunks in front of camera
-          const dist = Math.sqrt(d2) || 1.0;
-          const ahead = (dx * fx + dz * fz) / dist;
-          const dirWeight = ahead > 0.15 ? 0.45 : (ahead > -0.25 ? 0.85 : 1.25);
+      for (let cz = minCZ; cz <= maxCZ; cz++) {
+        for (let cx = minCX; cx <= maxCX; cx++) {
+          const cdx = cx - centerX;
+          const cdz = cz - centerZ;
+          if (cdx * cdx + cdz * cdz > rSq) continue;
+
+          const pdx = cx - playerChunkX;
+          const pdz = cz - playerChunkZ;
+          const pd2 = pdx * pdx + pdz * pdz;
+          const pDist = Math.sqrt(pd2) || 1.0;
+          const ahead = (pdx * hx + pdz * hz) / pDist;
+          // Prioritize visible forward cone strongly so mountains ahead are ALWAYS built before entering fog
+          const dirWeight = ahead > 0.35 ? 0.30 : (ahead > -0.10 ? 0.72 : 1.55);
 
           for (let cy = MIN_CHUNK_Y; cy <= MAX_CHUNK_Y; cy++) {
             const k = chunkKey(cx, cy, cz);
             if (this.active.has(k) || this.emptySet.has(k)) continue;
-            const dy = (cy - Math.max(MIN_CHUNK_Y, Math.min(MAX_CHUNK_Y, playerChunkY)));
-            // Prioritize visible surface layers (cy >= 0) ahead of deep subterranean caves when above ground
-            const cavePenalty = (cy < 0 && playerChunkY >= 0) ? 14.0 : 0.0;
-            const prio = (d2 + dy * dy * 0.6 + cavePenalty) * dirWeight;
-            queue.push({ cx, cy, cz, key: k, prio, d2 });
+            const dy = cy - Math.max(MIN_CHUNK_Y, Math.min(MAX_CHUNK_Y, playerChunkY));
+            const cavePenalty = (cy < 0 && playerChunkY >= 0) ? 16.0 : 0.0;
+            const prio = (pd2 + dy * dy * 0.35 + cavePenalty) * dirWeight;
+            queue.push({ cx, cy, cz, key: k, prio, d2: pd2 });
           }
         }
       }
@@ -3435,11 +3575,12 @@ class ChunkPool {
       this._pendingQueue = queue;
     }
 
-    // 2. Dispatch GPU generation for up to `budget` chunks this frame
-    const budget = Math.min(MAX_CHUNKS_PER_FRAME, boostBudget ? MAX_CHUNKS_PER_FRAME : this.chunksPerFrame);
+    // 3. Dispatch GPU generation for up to `budget` chunks this frame
+    const turnCatchup = turnedEnough ? MAX_CHUNKS_PER_FRAME : this.chunksPerFrame;
+    const budget = Math.min(MAX_CHUNKS_PER_FRAME, boostBudget ? MAX_CHUNKS_PER_FRAME : turnCatchup);
     const toBuild = [];
 
-    while (toBuild.length < budget && this._pendingQueue.length > 0 && this.freeSlots.length > 0) {
+    while (toBuild.length < budget && this._pendingQueue.length > 0) {
       const item = this._pendingQueue.shift();
       if (this.active.has(item.key) || this.emptySet.has(item.key)) continue;
 
@@ -3448,7 +3589,16 @@ class ChunkPool {
         continue;
       }
 
-      const slot = this.freeSlots.pop();
+      let slot = -1;
+      if (this.freeSlots.length > 0) {
+        slot = this.freeSlots.pop();
+      } else {
+        slot = this._stealLeastValuableSlot(
+          centerX, centerZ, playerChunkX, playerChunkZ, hx, hz, item.prio
+        );
+        if (slot < 0) break;
+      }
+
       if (this._everUsedSlots.has(slot)) {
         this.recycledCount++;
       } else {
@@ -3456,14 +3606,15 @@ class ChunkPool {
       }
       this.totalGenerated++;
 
-      const entry = { cx: item.cx, cy: item.cy, cz: item.cz, slot };
+      // Warmup chunks appear ready immediately; live-flight chunks smoothly dissolve in over 0.65 s
+      const entry = { cx: item.cx, cy: item.cy, cz: item.cz, slot, fade: boostBudget ? 1.0 : 0.0 };
       this.active.set(item.key, entry);
       toBuild.push(entry);
     }
 
     if (toBuild.length === 0) return;
 
-    // 3. Reset indirect/counter headers & upload buildParams for each chunk being built
+    // 4. Reset indirect/counter headers & upload buildParams for each chunk being built
     const zeroCounter = new Uint32Array([0, 0, 0, 0]);
     for (let i = 0; i < toBuild.length; i++) {
       const e = toBuild[i];
@@ -3493,12 +3644,12 @@ class ChunkPool {
       toBuild.length * UNIFORM_ALIGN
     );
 
-    // 4. Encode all 4 compute passes sequentially per chunk (reusing scratch buffers safely)
+    // 5. Encode all 4 compute passes sequentially per chunk (reusing scratch buffers safely)
     const pass = encoder.beginComputePass({ label: 'chunk-gen-pass' });
     const densityGroups = Math.ceil(DENSITY_GRID / 4); // 9
     const vertGroups = Math.ceil(CELL_GRID / 4);       // 9
     const quadGroups = Math.ceil(CHUNK_VOXELS / 4);    // 8
-    const scatterGroups = Math.ceil(MAX_VERTS_PER_SLOT / 64); // 128
+    const scatterGroups = Math.ceil(MAX_VERTS_PER_SLOT / 64);
 
     for (let i = 0; i < toBuild.length; i++) {
       const dynOff = i * UNIFORM_ALIGN;
@@ -3522,12 +3673,17 @@ class ChunkPool {
     pass.end();
   }
 
-  // Update per-slot camera-relative draw uniforms & return frustum-culled active chunk list
-  prepareDrawList(originChunkX, originChunkY, originChunkZ, frustumPlanes) {
+  // Update per-slot camera-relative draw uniforms, advance chunk spawn fades, & frustum-cull active chunks
+  prepareDrawList(originChunkX, originChunkY, originChunkZ, frustumPlanes, dt = 0.016) {
     const visible = [];
     const shadowVisible = [];
+    const fadeStep = dt / CHUNK_FADE_DURATION;
 
     for (const entry of this.active.values()) {
+      if (entry.fade < 1.0) {
+        entry.fade = Math.min(1.0, entry.fade + fadeStep);
+      }
+
       const ox = (entry.cx - originChunkX) * CHUNK_WORLD_SIZE;
       const oy = (entry.cy - originChunkY) * CHUNK_WORLD_SIZE;
       const oz = (entry.cz - originChunkZ) * CHUNK_WORLD_SIZE;
@@ -3540,7 +3696,8 @@ class ChunkPool {
       this._chunkDrawI32[base + 4] = entry.cx;
       this._chunkDrawI32[base + 5] = entry.cy;
       this._chunkDrawI32[base + 6] = entry.cz;
-      this._chunkDrawI32[base + 7] = entry.slot;
+      // Pack smooth fade [0..1] as fixed-point [0..1000] in worldChunk.w (zero extra buffer bytes)
+      this._chunkDrawI32[base + 7] = Math.round(entry.fade * 1000);
 
       // Bounding sphere center & radius for chunk (half-diag ≈ 41.6 m)
       const cx = ox + CHUNK_WORLD_SIZE * 0.5;
@@ -3577,177 +3734,24 @@ function sphereInFrustum(x, y, z, r, planes) {
 
 __exp.ChunkPool = ChunkPool;
 },
-/* src/world/horizon-skirt.js */
-21: (__req, __exp) => {
-// Toggleable Distant Macro Horizon Clipmap (world-grid-locked concentric square rings, < 1.5 MB VRAM).
-// Every vertex snaps to exact global world coordinates (multiples of 12 m / 24 m / 48 m) and advances
-// in exact 48 m (= 1 CHUNK_WORLD_SIZE) world steps => ZERO mountain swimming, boiling, or morphing!
-const { CHUNK_WORLD_SIZE } = __req(0);
-class HorizonSkirt {
-  constructor(device, loadRadiusChunks = 6, outerRadius = 2592.0) {
-    this.device = device;
-    this.snapStep = CHUNK_WORLD_SIZE; // 48.0 m — exact multiple of 12 m, 24 m, and 48 m ring spacings!
-    this.loadRadiusChunks = loadRadiusChunks;
-    this.outerRadius = outerRadius;
-
-    this.uniformBuffer = device.createBuffer({
-      label: 'horizon-uniforms',
-      size: 48, // 3 x vec4
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
-    this._uCpu = new ArrayBuffer(48);
-    this._uF32 = new Float32Array(this._uCpu);
-    this._uI32 = new Int32Array(this._uCpu);
-
-    this.rebuildMesh(loadRadiusChunks, outerRadius);
-  }
-
-  rebuildMesh(loadRadiusChunks, outerRadius = 2592.0) {
-    this.loadRadiusChunks = loadRadiusChunks;
-    this.outerRadius = outerRadius;
-    if (this.vertexBuffer) this.vertexBuffer.destroy();
-    if (this.indexBuffer) this.indexBuffer.destroy();
-
-    // Inner hollow half-width sits cleanly inside the loaded 3D voxel ring even with ±24 m snap offset
-    const innerChunks = Math.max(1, loadRadiusChunks - 2);
-    const H0 = innerChunks * CHUNK_WORLD_SIZE; // exact multiple of 48 m
-    const H1 = Math.max(H0 + 384, 576);        // Ring 0 outer (step 12 m, multiple of 48 m)
-    const H2 = Math.max(H1 + 768, 1344);       // Ring 1 outer (step 24 m, multiple of 48 m)
-    const H3 = Math.max(H2 + 1248, Math.ceil(outerRadius / 96) * 96); // Ring 2 outer (step 48 m)
-
-    this.innerHalf = H0;
-    this.outerHalf = H3;
-
-    // Vertex layout: vec4<f32>(xOffset, zOffset, innerTuckWeight, ringLevel) = 16 bytes/vert
-    const verts = [];
-    const indices = [];
-
-    const addRing = (step, innerH, outerH, ringLevel, stitchOuter, tuckInner) => {
-      const N = Math.round(outerH / step); // guaranteed even since outerH is a multiple of 48 or 96
-      const M = Math.round(innerH / step); // guaranteed even
-      const side = 2 * N + 1;
-      const baseVertex = verts.length / 4;
-
-      // Build grid vertices for [-N .. +N]^2, snapping odd outer-border verts to eliminate T-junctions
-      for (let gz = -N; gz <= N; gz++) {
-        for (let gx = -N; gx <= N; gx++) {
-          let sx = gx;
-          let sz = gz;
-          if (stitchOuter) {
-            const onLR = Math.abs(gx) === N;
-            const onTB = Math.abs(gz) === N;
-            if (onLR && (Math.abs(gz) & 1) === 1) sz = gz - 1;
-            if (onTB && (Math.abs(gx) & 1) === 1) sx = gx - 1;
-          }
-          // Inner border tuck only on the very inner 1-cell curtain hidden beneath 3D voxels
-          let tuck = 0.0;
-          if (tuckInner) {
-            const maxAbs = Math.max(Math.abs(gx), Math.abs(gz));
-            if (maxAbs === M) tuck = 1.0;
-            else if (maxAbs === M + 1) tuck = 0.35;
-          }
-          verts.push(sx * step, sz * step, tuck, ringLevel);
-        }
-      }
-
-      const vIdx = (gx, gz) => baseVertex + (gz + N) * side + (gx + N);
-
-      for (let gz = -N; gz < N; gz++) {
-        for (let gx = -N; gx < N; gx++) {
-          // Skip hollow interior covered by finer ring or 3D voxels
-          if (gx >= -M && gx < M && gz >= -M && gz < M) continue;
-
-          const p00 = vIdx(gx,     gz);
-          const p10 = vIdx(gx + 1, gz);
-          const p01 = vIdx(gx,     gz + 1);
-          const p11 = vIdx(gx + 1, gz + 1);
-
-          // Choose quad diagonal on outer stitched borders so 2-to-1 transitions are 100% watertight
-          const useAltDiag = stitchOuter && (gx === -N || gz === -N);
-          if (useAltDiag) {
-            // Diagonal (p00, p11) — CCW facing +Y
-            indices.push(p00, p01, p11, p00, p11, p10);
-          } else {
-            // Diagonal (p01, p10) — CCW facing +Y
-            indices.push(p00, p01, p10, p01, p11, p10);
-          }
-        }
-      }
-    };
-
-    addRing(12.0, H0, H1, 0.0, true,  true);
-    addRing(24.0, H1, H2, 1.0, true,  false);
-    addRing(48.0, H2, H3, 2.0, false, false);
-
-    const vertF32 = new Float32Array(verts);
-    const idxU32 = new Uint32Array(indices);
-    this.indexCount = idxU32.length;
-
-    this.vertexBuffer = this.device.createBuffer({
-      label: 'horizon-vb',
-      size: vertF32.byteLength,
-      usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
-    });
-    this.device.queue.writeBuffer(this.vertexBuffer, 0, vertF32);
-
-    this.indexBuffer = this.device.createBuffer({
-      label: 'horizon-ib',
-      size: idxU32.byteLength,
-      usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
-    });
-    this.device.queue.writeBuffer(this.indexBuffer, 0, idxU32);
-  }
-
-  updateUniforms(originChunkX, originChunkZ, camLocalX, camLocalZ) {
-    // Snap clipmap center to exact global integer chunk coordinates (nearest 48 m world grid point)
-    // so every vertex stays locked to immutable global (worldX, worldZ) coordinates as the camera flies!
-    const snapDeltaX = Math.round(camLocalX / CHUNK_WORLD_SIZE);
-    const snapDeltaZ = Math.round(camLocalZ / CHUNK_WORLD_SIZE);
-    const snapChunkX = originChunkX + snapDeltaX;
-    const snapChunkZ = originChunkZ + snapDeltaZ;
-
-    // snapOffset: xz = offset from originChunk to snapChunk in meters, y = innerHalf, w = outerHalf
-    this._uF32[0] = snapDeltaX * CHUNK_WORLD_SIZE;
-    this._uF32[1] = this.innerHalf;
-    this._uF32[2] = snapDeltaZ * CHUNK_WORLD_SIZE;
-    this._uF32[3] = this.outerHalf;
-
-    // worldSnap: reserved
-    this._uF32[4] = 0;
-    this._uF32[5] = 0;
-    this._uF32[6] = 0;
-    this._uF32[7] = 0;
-
-    // snapChunk: exact integer global chunk coordinate of clipmap center
-    this._uI32[8] = snapChunkX;
-    this._uI32[9] = 0;
-    this._uI32[10] = snapChunkZ;
-    this._uI32[11] = 0;
-
-    this.device.queue.writeBuffer(this.uniformBuffer, 0, this._uCpu);
-  }
-
-  destroy() {
-    this.vertexBuffer?.destroy();
-    this.indexBuffer?.destroy();
-    this.uniformBuffer?.destroy();
-  }
-}
-
-__exp.HorizonSkirt = HorizonSkirt;
-},
 /* src/flight.js */
-22: (__req, __exp) => {
-// Always-upright 6-DOF hover flight controller + Floating Origin + Zero-Memory SDF Collision
-// Includes lightweight touch fallback controls for mobile devices.
-const { CHUNK_WORLD_SIZE, PLAYER_RADIUS, HORIZON_MODES } = __req(0);
+21: (__req, __exp) => {
+// Always-upright 6-DOF hover flight controller + Floating Origin + Zero-Memory SDF Collision.
+// Uses virtual-joystick click-drag / touch-drag steering (never locks browser pointer)
+// with bounded turn speed and 30 m/s max flight speed so forward-shifted 3D chunk streaming stays pop-free.
+const { CHUNK_WORLD_SIZE, PLAYER_RADIUS, ALTITUDE_LIMITS, MIN_FLIGHT_SPEED, MAX_FLIGHT_SPEED, DEFAULT_CRUISE_SPEED, MAX_YAW_RATE, MAX_PITCH_RATE } = __req(0);
 const { evalDensity, evalDensityNormal, evalMacroHeight, findSafeSpawnY } = __req(13);
+
+const JOYSTICK_DEADZONE_PX = 6.0;
+const JOYSTICK_MAX_RADIUS_PX = 115.0;
+const RETICLE_MAX_RADIUS_PX = 46.0;
 class FlightController {
-  constructor(canvas, onPauseRequest, onToggleHud, onAutoFlightChange = null) {
+  constructor(canvas, onPauseRequest, onToggleHud, onAutoFlightChange = null, onSteerUi = null) {
     this.canvas = canvas;
     this.onPauseRequest = onPauseRequest;
     this.onToggleHud = onToggleHud;
     this.onAutoFlightChange = onAutoFlightChange;
+    this.onSteerUi = onSteerUi;
 
     // Floating-origin world coordinates: exact integer chunk + local float offset in [0, CHUNK_WORLD_SIZE)
     this.chunkX = 0;
@@ -3756,16 +3760,27 @@ class FlightController {
     this.local = new Float32Array([0, 40, 0]);
 
     this.vel = new Float32Array([0, 0, 0]);
-    this.yaw = 0.45;   // radians (0 = -Z North)
+    this.yaw = 0.45;    // radians (0 = -Z North)
     this.pitch = -0.14; // radians clamped to [-84°, +84°]
-    this.cruiseSpeed = 15.0; // m/s (adjustable via mouse wheel)
+    this.cruiseSpeed = DEFAULT_CRUISE_SPEED; // 15 m/s (adjustable 6..30 m/s via scroll)
     this.speed = 0.0;
     this.boosting = false;
-    this.active = false; // true while flying
+    this.active = false;    // true while flying
     this.autoFlight = true; // smooth autonomous exploration mode (ON by default, toggled via A or Esc menu)
     this.isTouchDevice = ('ontouchstart' in window) || (navigator.maxTouchPoints > 0);
 
-    // Smooth non-deterministic Autopilot state (moves in look direction; click-drag redirects course)
+    // Virtual-joystick click-drag / touch-drag state (no pointer lock!)
+    this._steerActive = false;
+    this._steerAnchorX = 0;
+    this._steerAnchorY = 0;
+    this._steerCurX = 0;
+    this._steerCurY = 0;
+    this._steerStickX = 0; // [-1..+1] right
+    this._steerStickY = 0; // [-1..+1] down
+    this._steerYawRate = 0;
+    this._steerPitchRate = 0;
+
+    // Smooth non-deterministic Autopilot state (moves in look direction; joystick drag redirects course)
     this._autoTime = Math.random() * 100.0;
     this._autoYawRate = 0.0;
     this._autoTargetYawRate = 0.0;
@@ -3777,13 +3792,10 @@ class FlightController {
     this._autoSpeedFactor = 0.92;
     this._autoSpeedTimer = 7.0 + Math.random() * 6.0;
     this._autoUserDragTimer = 0.0;
-    this._dragging = false;
 
     this.keys = new Set();
     this.touchMove = { x: 0, y: 0, up: 0 };
     this._lookTouchId = null;
-    this._lastTouchX = 0;
-    this._lastTouchY = 0;
 
     this._bindEvents();
   }
@@ -3830,14 +3842,74 @@ class FlightController {
 
   requestControl() {
     this.active = true;
-    // Never capture/lock the browser pointer — mouse steers smoothly on click-and-drag only
+    // Never capture/lock the browser pointer — click/touch-drag acts as a smooth virtual joystick
   }
 
   releaseControl() {
     this.active = false;
-    this._dragging = false;
+    this._endSteer();
     this.boosting = false;
     this.keys.clear();
+  }
+
+  _beginSteer(x, y) {
+    this._steerActive = true;
+    this._steerAnchorX = x;
+    this._steerAnchorY = y;
+    this._steerCurX = x;
+    this._steerCurY = y;
+    this._steerStickX = 0;
+    this._steerStickY = 0;
+    this._emitSteerUi();
+  }
+
+  _moveSteer(x, y) {
+    if (!this._steerActive) return;
+    this._steerCurX = x;
+    this._steerCurY = y;
+    const dx = x - this._steerAnchorX;
+    const dy = y - this._steerAnchorY;
+    const dist = Math.hypot(dx, dy);
+
+    if (dist <= JOYSTICK_DEADZONE_PX) {
+      this._steerStickX = 0;
+      this._steerStickY = 0;
+    } else {
+      const linear = Math.min(1.0, (dist - JOYSTICK_DEADZONE_PX) / (JOYSTICK_MAX_RADIUS_PX - JOYSTICK_DEADZONE_PX));
+      // Smooth nonlinear curve: fine precision near center, full bounded turn speed at outer rim
+      const curved = linear * (0.42 + 0.58 * linear);
+      this._steerStickX = (dx / dist) * curved;
+      this._steerStickY = (dy / dist) * curved;
+    }
+    this._emitSteerUi();
+  }
+
+  _endSteer() {
+    const wasActive = this._steerActive;
+    this._steerActive = false;
+    this._steerStickX = 0;
+    this._steerStickY = 0;
+    this._lookTouchId = null;
+    if (wasActive) this._emitSteerUi();
+  }
+
+  _emitSteerUi() {
+    if (!this.onSteerUi) return;
+    if (!this._steerActive) {
+      this.onSteerUi({ active: false, anchorX: 0, anchorY: 0, knobX: 0, knobY: 0 });
+      return;
+    }
+    const dx = this._steerCurX - this._steerAnchorX;
+    const dy = this._steerCurY - this._steerAnchorY;
+    const dist = Math.hypot(dx, dy);
+    const scale = dist > RETICLE_MAX_RADIUS_PX ? (RETICLE_MAX_RADIUS_PX / dist) : 1.0;
+    this.onSteerUi({
+      active: true,
+      anchorX: this._steerAnchorX,
+      anchorY: this._steerAnchorY,
+      knobX: this._steerAnchorX + dx * scale,
+      knobY: this._steerAnchorY + dy * scale,
+    });
   }
 
   _bindEvents() {
@@ -3870,92 +3942,63 @@ class FlightController {
     });
 
     window.addEventListener('blur', () => {
-      this._dragging = false;
+      this._endSteer();
       this.boosting = false;
       this.keys.clear();
     });
 
-    let lastDragX = 0;
-    let lastDragY = 0;
     this.canvas.addEventListener('mousedown', (e) => {
       if (!this.active) return;
       if (e.button === 2) {
         this.boosting = true;
       } else if (e.button === 0) {
-        this._dragging = true;
-        lastDragX = e.clientX;
-        lastDragY = e.clientY;
+        this._beginSteer(e.clientX, e.clientY);
       }
     });
     window.addEventListener('mouseup', (e) => {
       if (e.button === 2) this.boosting = false;
-      if (e.button === 0) this._dragging = false;
+      if (e.button === 0) this._endSteer();
     });
     this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
     window.addEventListener('mousemove', (e) => {
-      if (!this.active || !this._dragging) return;
+      if (!this.active || !this._steerActive) return;
       if (typeof e.buttons === 'number' && (e.buttons & 1) === 0) {
-        this._dragging = false;
+        this._endSteer();
         return;
       }
-      const dx = e.clientX - lastDragX;
-      const dy = e.clientY - lastDragY;
-      lastDragX = e.clientX;
-      lastDragY = e.clientY;
-      const sens = 0.0032;
-      this.yaw -= dx * sens;
-      this.pitch = Math.max(-1.46, Math.min(1.46, this.pitch - dy * sens));
-      if (this.autoFlight && (Math.abs(dx) > 0 || Math.abs(dy) > 0)) {
-        // Click-drag directly steers Autopilot onto the new heading
-        this._autoTargetYawRate = 0.0;
-        this._autoYawRate *= 0.5;
-        this._autoTurnTimer = Math.max(this._autoTurnTimer, 4.5 + Math.random() * 3.0);
-        this._autoUserDragTimer = 2.2;
-      }
+      this._moveSteer(e.clientX, e.clientY);
     });
 
     window.addEventListener('wheel', (e) => {
       if (!this.active) return;
       const factor = e.deltaY < 0 ? 1.12 : 0.89;
-      this.cruiseSpeed = Math.max(6.0, Math.min(95.0, this.cruiseSpeed * factor));
+      this.cruiseSpeed = Math.max(MIN_FLIGHT_SPEED, Math.min(MAX_FLIGHT_SPEED, this.cruiseSpeed * factor));
     }, { passive: true });
 
-    // Touch drag on right half of canvas
+    // Mobile virtual-joystick steering on right portion of canvas
     this.canvas.addEventListener('touchstart', (e) => {
       if (!this.active) return;
       for (const t of e.changedTouches) {
         if (this._lookTouchId === null && t.clientX > window.innerWidth * 0.35) {
           this._lookTouchId = t.identifier;
-          this._lastTouchX = t.clientX;
-          this._lastTouchY = t.clientY;
+          this._beginSteer(t.clientX, t.clientY);
         }
       }
     }, { passive: true });
 
     this.canvas.addEventListener('touchmove', (e) => {
-      if (!this.active) return;
+      if (!this.active || this._lookTouchId === null) return;
       for (const t of e.changedTouches) {
         if (t.identifier === this._lookTouchId) {
-          const dx = t.clientX - this._lastTouchX;
-          const dy = t.clientY - this._lastTouchY;
-          this._lastTouchX = t.clientX;
-          this._lastTouchY = t.clientY;
-          this.yaw -= dx * 0.0042;
-          this.pitch = Math.max(-1.46, Math.min(1.46, this.pitch - dy * 0.0042));
-          if (this.autoFlight) {
-            this._autoTargetYawRate = 0.0;
-            this._autoYawRate *= 0.5;
-            this._autoTurnTimer = Math.max(this._autoTurnTimer, 4.5);
-            this._autoUserDragTimer = 2.2;
-          }
+          this._moveSteer(t.clientX, t.clientY);
         }
       }
     }, { passive: true });
 
     const endLook = (e) => {
       for (const t of e.changedTouches) {
-        if (t.identifier === this._lookTouchId) this._lookTouchId = null;
+        if (t.identifier === this._lookTouchId) this._endSteer();
       }
     };
     this.canvas.addEventListener('touchend', endLook, { passive: true });
@@ -3972,16 +4015,25 @@ class FlightController {
     return { forward, right, up };
   }
 
-  _updateAutoPilot(dt, seed, extendedHorizon) {
+  _updateJoystickRates(dt) {
+    const targetYawRate = -this._steerStickX * MAX_YAW_RATE;
+    const targetPitchRate = -this._steerStickY * MAX_PITCH_RATE;
+    const rateAlpha = 1.0 - Math.exp(-9.5 * dt);
+    this._steerYawRate += (targetYawRate - this._steerYawRate) * rateAlpha;
+    this._steerPitchRate += (targetPitchRate - this._steerPitchRate) * rateAlpha;
+    if (!this._steerActive && Math.abs(this._steerYawRate) < 1e-4) this._steerYawRate = 0;
+    if (!this._steerActive && Math.abs(this._steerPitchRate) < 1e-4) this._steerPitchRate = 0;
+  }
+
+  _updateAutoPilot(dt, seed) {
     this._autoTime += dt;
     if (this._autoUserDragTimer > 0) this._autoUserDragTimer = Math.max(0, this._autoUserDragTimer - dt);
 
-    const mode = extendedHorizon ? HORIZON_MODES.extended : HORIZON_MODES.pureVoxels;
     const wx = this.worldX;
     const wy = this.worldY;
     const wz = this.worldZ;
 
-    // 1. Live user course adjustments (click-drag steers yaw/pitch; keys curve, climb/descend, or adjust speed)
+    // 1. Live user course adjustments (virtual joystick steers yaw/pitch; keys curve, climb/descend, or adjust speed)
     const slowDown = this.keys.has('KeyS') || this.keys.has('ArrowDown') || this.touchMove.y < -0.25;
     const speedUp  = this.keys.has('KeyW') || this.keys.has('ArrowUp')   || this.touchMove.y > 0.25;
 
@@ -3995,9 +4047,11 @@ class FlightController {
     if (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.keys.has('KeyC')) userAltNudge -= 1;
     userAltNudge += this.touchMove.up;
 
-    if (Math.abs(userSteerYaw) > 0.05) {
+    const userDragging = this._steerActive && (Math.abs(this._steerStickX) > 0.01 || Math.abs(this._steerStickY) > 0.01);
+    if (userDragging || Math.abs(userSteerYaw) > 0.05) {
       this._autoTargetYawRate = 0.0;
       this._autoTurnTimer = Math.max(this._autoTurnTimer, 4.5 + Math.random() * 3.0);
+      if (userDragging) this._autoUserDragTimer = 2.4;
     }
     if (Math.abs(userAltNudge) > 0.05) {
       this._autoTargetAGL = Math.max(10.0, Math.min(40.0, this._autoTargetAGL + userAltNudge * 14.0 * dt));
@@ -4059,14 +4113,15 @@ class FlightController {
       avoidClimb = 3.5 + 8.0 * urgency;
     }
 
-    // Ease heading smoothly along look direction
-    const desiredYawRate = this._autoTargetYawRate + avoidYaw + userSteerYaw * 0.95;
-    this._autoYawRate += (desiredYawRate - this._autoYawRate) * Math.min(1.0, dt * 1.6);
-    if (!this._dragging) {
-      this.yaw += this._autoYawRate * dt;
-    }
+    // Combine Autopilot + joystick + keys, strictly bounded by MAX_YAW_RATE so forward streaming stays pop-free
+    const autoDesired = this._steerActive ? (avoidYaw * 0.45) : (this._autoTargetYawRate + avoidYaw);
+    const rawYawRate = autoDesired + this._steerYawRate + userSteerYaw * 0.95;
+    const clampedYawRate = Math.max(-MAX_YAW_RATE, Math.min(MAX_YAW_RATE, rawYawRate));
+    const yawEase = this._steerActive ? 6.5 : 1.8;
+    this._autoYawRate += (clampedYawRate - this._autoYawRate) * Math.min(1.0, dt * yawEase);
+    this.yaw += this._autoYawRate * dt;
 
-    // 6. Silky-smooth low-pass filtered altitude tracking (4-point look-ahead averaging => zero bobbing!)
+    // 6. Silky-smooth low-pass filtered altitude tracking (4-point look-ahead averaging => zero bobbing)
     const nhx = -Math.sin(this.yaw);
     const nhz = -Math.cos(this.yaw);
     const h0 = evalMacroHeight(wx, wz, seed).height;
@@ -4076,7 +4131,7 @@ class FlightController {
     const avgFloor = h0 * 0.34 + h1 * 0.30 + h2 * 0.22 + h3 * 0.14;
     const safeFloor = Math.max(avgFloor, h0 - 2.0, h1 - 5.0);
 
-    const maxSafeY = mode.softCeilingStart - 16.0;
+    const maxSafeY = ALTITUDE_LIMITS.softCeilingStart - 16.0;
     const desiredAGL = Math.min(35.0, this._autoTargetAGL);
     const rawTargetY = Math.min(maxSafeY, Math.min(h0 + 38.0, safeFloor + desiredAGL));
 
@@ -4087,14 +4142,17 @@ class FlightController {
     }
 
     const boostActive = this.boosting || this.keys.has('ControlLeft') || this.keys.has('ControlRight');
-    const turnCalm = 1.0 - Math.min(0.22, Math.abs(this._autoYawRate) * 0.45);
-    let speedMult = boostActive ? 1.85 : this._autoSpeedFactor;
+    const turnCalm = 1.0 - Math.min(0.22, Math.abs(this._autoYawRate) * 0.35);
+    let speedMult = boostActive ? 1.65 : this._autoSpeedFactor;
     if (speedUp && !boostActive) speedMult *= 1.35;
     if (slowDown) speedMult *= 0.55;
-    const targetSpeed = this.cruiseSpeed * speedMult * turnCalm;
+    const targetSpeed = Math.min(MAX_FLIGHT_SPEED, this.cruiseSpeed * speedMult * turnCalm);
 
-    if (this._dragging || this._autoUserDragTimer > 0.01) {
-      // While user click-drags pitch, let pitch gently guide cruising height too
+    // Apply virtual-joystick pitch smoothly while dragging
+    if (this._steerActive || Math.abs(this._steerPitchRate) > 1e-4) {
+      this.pitch = Math.max(-1.46, Math.min(1.46, this.pitch + this._steerPitchRate * dt));
+    }
+    if (this._steerActive || this._autoUserDragTimer > 0.01) {
       const pitchNudge = Math.sin(this.pitch) * targetSpeed * 0.45;
       this._autoSmoothTargetY = Math.max(h0 + 11.0, Math.min(h0 + 38.0, this._autoSmoothTargetY + pitchNudge * dt));
     }
@@ -4104,7 +4162,7 @@ class FlightController {
     const vyAlpha = 1.0 - Math.exp(-1.9 * dt);
     this._autoSmoothVy += (rawDesiredVy - this._autoSmoothVy) * vyAlpha;
 
-    if (!this._dragging && this._autoUserDragTimer <= 0.01) {
+    if (!this._steerActive && this._autoUserDragTimer <= 0.01) {
       const gazeDrift = Math.sin(this._autoTime * 0.20) * 0.045 + Math.cos(this._autoTime * 0.09) * 0.03;
       const targetPitch = Math.max(-0.30, Math.min(0.22, -0.10 + (this._autoSmoothVy / Math.max(12.0, targetSpeed)) * 0.32 + gazeDrift));
       this.pitch += (targetPitch - this.pitch) * Math.min(1.0, dt * 0.85);
@@ -4118,9 +4176,7 @@ class FlightController {
     this.vel[2] = this.vel[2] * dampH + nhz * targetSpeed * (1.0 - dampH);
   }
 
-  update(dt, seed, extendedHorizon) {
-    const { forward, right } = this.getBasis();
-
+  update(dt, seed) {
     // Gentle scenic idle drift when paused on start screen
     if (!this.active) {
       this.yaw += dt * 0.055;
@@ -4128,9 +4184,17 @@ class FlightController {
       return;
     }
 
+    this._updateJoystickRates(dt);
+
     if (this.autoFlight) {
-      this._updateAutoPilot(dt, seed, extendedHorizon);
+      this._updateAutoPilot(dt, seed);
     } else {
+      // Virtual-joystick bounded turning in manual flight
+      this.yaw += this._steerYawRate * dt;
+      this.pitch = Math.max(-1.46, Math.min(1.46, this.pitch + this._steerPitchRate * dt));
+
+      const { forward, right } = this.getBasis();
+
       let moveF = 0, moveR = 0, moveU = 0;
       if (this.keys.has('KeyW') || this.keys.has('ArrowUp'))    moveF += 1;
       if (this.keys.has('KeyS') || this.keys.has('ArrowDown'))  moveF -= 1;
@@ -4144,7 +4208,7 @@ class FlightController {
       moveU += this.touchMove.up;
 
       const boostActive = this.boosting || this.keys.has('ControlLeft') || this.keys.has('ControlRight');
-      const targetSpeed = this.cruiseSpeed * (boostActive ? 2.15 : 1.0);
+      const targetSpeed = Math.min(MAX_FLIGHT_SPEED, this.cruiseSpeed * (boostActive ? 1.65 : 1.0));
 
       let ax = forward[0] * moveF + right[0] * moveR;
       let ay = forward[1] * moveF + moveU;
@@ -4158,55 +4222,51 @@ class FlightController {
       this.vel[0] = this.vel[0] * damp + ax * targetSpeed * (1.0 - damp) * (accel / 3.4);
       this.vel[1] = this.vel[1] * damp + ay * targetSpeed * (1.0 - damp) * (accel / 3.4);
       this.vel[2] = this.vel[2] * damp + az * targetSpeed * (1.0 - damp) * (accel / 3.4);
-
-      // Clamp max velocity cleanly
-      const curSpd = Math.hypot(this.vel[0], this.vel[1], this.vel[2]);
-      if (curSpd > targetSpeed * 1.15) {
-        const s = (targetSpeed * 1.15) / curSpd;
-        this.vel[0] *= s; this.vel[1] *= s; this.vel[2] *= s;
-      }
     }
 
+    // Strict hard speed clamp (<= 30 m/s) across both manual and Autopilot modes
     const curSpd = Math.hypot(this.vel[0], this.vel[1], this.vel[2]);
+    if (curSpd > MAX_FLIGHT_SPEED) {
+      const s = MAX_FLIGHT_SPEED / curSpd;
+      this.vel[0] *= s; this.vel[1] *= s; this.vel[2] *= s;
+    }
 
-    // Soft altitude ceiling (adaptive to Extended Horizon toggle)
-    const mode = extendedHorizon ? HORIZON_MODES.extended : HORIZON_MODES.pureVoxels;
+    // Soft altitude ceiling (135..160 m)
     const curY = this.worldY;
-    if (curY > mode.softCeilingStart && this.vel[1] > 0) {
-      const t = Math.max(0.0, Math.min(1.0, (mode.softCeilingMax - curY) / (mode.softCeilingMax - mode.softCeilingStart)));
+    if (curY > ALTITUDE_LIMITS.softCeilingStart && this.vel[1] > 0) {
+      const t = Math.max(
+        0.0,
+        Math.min(1.0, (ALTITUDE_LIMITS.softCeilingMax - curY) / (ALTITUDE_LIMITS.softCeilingMax - ALTITUDE_LIMITS.softCeilingStart))
+      );
       this.vel[1] *= t * t;
     }
-    if (curY > mode.softCeilingMax) {
-      this.vel[1] -= (curY - mode.softCeilingMax) * 4.0 * dt;
+    if (curY > ALTITUDE_LIMITS.softCeilingMax) {
+      this.vel[1] -= (curY - ALTITUDE_LIMITS.softCeilingMax) * 4.0 * dt;
     }
 
-    // Substepped integration + zero-memory SDF sphere sliding collision
-    const substeps = curSpd > 35.0 ? 2 : 1;
-    const subDt = dt / substeps;
-    for (let s = 0; s < substeps; s++) {
-      this.local[0] += this.vel[0] * subDt;
-      this.local[1] += this.vel[1] * subDt;
-      this.local[2] += this.vel[2] * subDt;
+    // Integration + zero-memory SDF sphere sliding collision
+    this.local[0] += this.vel[0] * dt;
+    this.local[1] += this.vel[1] * dt;
+    this.local[2] += this.vel[2] * dt;
+    this._wrapOrigin();
+
+    const wx = this.worldX;
+    const wy = this.worldY;
+    const wz = this.worldZ;
+    const d = evalDensity(wx, wy, wz, seed);
+    if (d < PLAYER_RADIUS) {
+      const n = evalDensityNormal(wx, wy, wz, seed, 0.45);
+      const push = (PLAYER_RADIUS - d) + 0.04;
+      this.local[0] += n[0] * push;
+      this.local[1] += n[1] * push;
+      this.local[2] += n[2] * push;
       this._wrapOrigin();
 
-      const wx = this.worldX;
-      const wy = this.worldY;
-      const wz = this.worldZ;
-      const d = evalDensity(wx, wy, wz, seed);
-      if (d < PLAYER_RADIUS) {
-        const n = evalDensityNormal(wx, wy, wz, seed, 0.45);
-        const push = (PLAYER_RADIUS - d) + 0.04;
-        this.local[0] += n[0] * push;
-        this.local[1] += n[1] * push;
-        this.local[2] += n[2] * push;
-        this._wrapOrigin();
-
-        const vn = this.vel[0] * n[0] + this.vel[1] * n[1] + this.vel[2] * n[2];
-        if (vn < 0) {
-          this.vel[0] -= vn * n[0];
-          this.vel[1] -= vn * n[1];
-          this.vel[2] -= vn * n[2];
-        }
+      const vn = this.vel[0] * n[0] + this.vel[1] * n[1] + this.vel[2] * n[2];
+      if (vn < 0) {
+        this.vel[0] -= vn * n[0];
+        this.vel[1] -= vn * n[1];
+        this.vel[2] -= vn * n[2];
       }
     }
 
@@ -4233,7 +4293,7 @@ function isTypingInInput(el) {
 __exp.FlightController = FlightController;
 },
 /* src/audio.js */
-23: (__req, __exp) => {
+22: (__req, __exp) => {
 // Procedural Web Audio Soundscape (zero external audio files):
 // - Flight-speed reactive stereo wind
 // - Biome-blended harmonic alien pad/drone
@@ -4411,7 +4471,7 @@ class ProceduralAudio {
 __exp.ProceduralAudio = ProceduralAudio;
 },
 /* src/math.js */
-24: (__req, __exp) => {
+23: (__req, __exp) => {
 // Lightweight 4x4 column-major matrix & frustum math tailored for WebGPU [0, 1] clip depth.
 function mat4PerspectiveZO(fovY, aspect, near, far) {
   const f = 1.0 / Math.tan(fovY * 0.5);
@@ -4577,7 +4637,7 @@ function buildSnappedShadowMatrix(camLocal, sunDir, halfExtent, shadowMapSize, o
 __exp.mat4PerspectiveZO = mat4PerspectiveZO; __exp.mat4OrthoZO = mat4OrthoZO; __exp.mat4LookAt = mat4LookAt; __exp.mat4Mul = mat4Mul; __exp.mat4Invert = mat4Invert; __exp.extractFrustumPlanesZO = extractFrustumPlanesZO; __exp.buildSnappedShadowMatrix = buildSnappedShadowMatrix;
 },
 /* src/shaders/terrain.wgsl.js */
-25: (__req, __exp) => {
+24: (__req, __exp) => {
 // Main 3D Surface Nets Terrain Render Shader:
 // Multi-scale 3D triplanar bump mapping (strata, cliff fractures, mineral grit),
 // localized crevice/cave bioluminescent veins (no uniform contour spaghetti),
@@ -4588,7 +4648,7 @@ ${COMMON_WGSL}
 
 struct ChunkDrawUniform {
   offsetRel: vec4<f32>,  // xyz = (chunkCoord - originChunk) * CHUNK_WORLD_SIZE, w = worldChunkY * CHUNK_WORLD_SIZE
-  worldChunk: vec4<i32>, // xyz = integer chunkCoord
+  worldChunk: vec4<i32>, // xyz = integer chunkCoord, w = spawn fade fixed-point [0..1000]
 };
 
 @group(0) @binding(0) var<uniform> u: GlobalUniforms;
@@ -4612,6 +4672,7 @@ struct VSOut {
   @location(4) @interpolate(flat) biomeIds: vec2<u32>,
   @location(5) biomeW0: f32,
   @location(6) worldY: f32,
+  @location(7) @interpolate(flat) chunkFade: f32,
 };
 
 @vertex
@@ -4641,6 +4702,7 @@ fn vs_main(v: VSIn) -> VSOut {
   out.biomeIds = vec2<u32>(b0, b1);
   out.biomeW0 = w0;
   out.worldY = worldY;
+  out.chunkFade = clamp(f32(chunkDraw.worldChunk.w) * 0.001, 0.0, 1.0);
   return out;
 }
 
@@ -4675,6 +4737,18 @@ fn sampleShadow(relPos: vec3<f32>, nrm: vec3<f32>) -> f32 {
   return mix(shadow, 1.0, fade);
 }
 
+fn bayer4x4(pos: vec2<u32>) -> f32 {
+  let idx = ((pos.y & 3u) << 2u) | (pos.x & 3u);
+  var m: u32 = 0u;
+  switch (idx) {
+    case 0u:  { m = 0u; }  case 1u:  { m = 8u; }  case 2u:  { m = 2u; }  case 3u:  { m = 10u; }
+    case 4u:  { m = 12u; } case 5u:  { m = 4u; }  case 6u:  { m = 14u; } case 7u:  { m = 6u; }
+    case 8u:  { m = 3u; }  case 9u:  { m = 11u; } case 10u: { m = 1u; }  case 11u: { m = 9u; }
+    case 12u: { m = 15u; } case 13u: { m = 7u; }  case 14u: { m = 13u; } default:  { m = 5u; }
+  }
+  return (f32(m) + 0.5) / 16.0;
+}
+
 // Multi-scale 3D rocky height function for crisp procedural bump mapping & natural strata relief
 fn rockReliefHeight(p: vec3<f32>, strataScale: f32) -> f32 {
   let warp = noise3D(p.x * 0.028, p.y * 0.018, p.z * 0.028, 5197u) * 4.8;
@@ -4690,9 +4764,19 @@ fn rockReliefHeight(p: vec3<f32>, strataScale: f32) -> f32 {
 
 @fragment
 fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
-  let nrm = normalize(in.normal);
   let toCam = u.cameraLocal.xyz - in.relPos;
   let dist = length(toCam);
+
+  // Smooth per-chunk spawn fade-in + outer sky-dissolve prevents sudden pop-in or cloud/planet occlusion snaps
+  let distFade = 1.0 - smoothstep(u.fogParams.y - 6.0, u.fogParams.y + 14.0, dist);
+  let visAlpha = in.chunkFade * distFade;
+  if (visAlpha < 0.999) {
+    if (visAlpha <= bayer4x4(vec2<u32>(in.clipPos.xy))) {
+      discard;
+    }
+  }
+
+  let nrm = normalize(in.normal);
   let viewDir = -toCam / max(dist, 0.001);
 
   let B0 = biomes[in.biomeIds.x];
@@ -4786,7 +4870,7 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
 __exp.TERRAIN_WGSL = TERRAIN_WGSL;
 },
 /* src/shaders/shadow.wgsl.js */
-26: (__req, __exp) => {
+25: (__req, __exp) => {
 // Depth-only shadow pass for player-following orthographic directional shadow map.
 const { COMMON_WGSL } = __req(16);
 const SHADOW_WGSL = /* wgsl */ `
@@ -4809,143 +4893,8 @@ fn vs_main(@location(0) posAndAO: vec4<f32>) -> @builtin(position) vec4<f32> {
 
 __exp.SHADOW_WGSL = SHADOW_WGSL;
 },
-/* src/shaders/horizon.wgsl.js */
-27: (__req, __exp) => {
-// Toggleable Distant Macro Horizon Skirt Shader (inner -> 2,500 m, < 2 MB VRAM).
-// Damps high-frequency spire aliasing at long range, matches voxel terrain rock strata/crevices,
-// and gently tucks the inner rim so 3D voxel terrain blends seamlessly into the horizon.
-const { COMMON_WGSL, BIOME_EVAL_WGSL } = __req(16);
-const HORIZON_WGSL = /* wgsl */ `
-${COMMON_WGSL}
-
-struct HorizonUniforms {
-  snapOffset: vec4<f32>, // xz = snapped camera offset relative to originChunk, y = innerRadius, w = outerRadius
-  worldSnap: vec4<f32>,
-  snapChunk: vec4<i32>,  // xz = integer originChunk coords
-};
-
-@group(0) @binding(0) var<uniform> u: GlobalUniforms;
-@group(0) @binding(1) var<storage, read> biomes: array<BiomeGpuData>;
-@group(1) @binding(0) var<uniform> hU: HorizonUniforms;
-
-${BIOME_EVAL_WGSL}
-
-struct VSOut {
-  @builtin(position) clipPos: vec4<f32>,
-  @location(0) relPos: vec3<f32>,
-  @location(1) normal: vec3<f32>,
-  @location(2) worldY: f32,
-  @location(3) worldXZ: vec2<f32>,
-};
-
-fn evalHorizonHeight(wx: f32, wz: f32, seed: u32, biomeCount: u32) -> f32 {
-  let bl = evalBiomeBlend(wx, wz, seed, biomeCount);
-  let tp = blendTerrain(bl);
-  return evalMacroHeightWithParams(wx, wz, tp, seed);
-}
-
-@vertex
-fn vs_main(@location(0) clipVert: vec4<f32>) -> VSOut {
-  // clipVert.xy = exact world-grid offset from snapChunk; z = inner curtain tuck (0..1)
-  let relXZ = clipVert.xy + hU.snapOffset.xz;
-  let worldX = f32(hU.snapChunk.x) * CHUNK_WORLD_SIZE + clipVert.x;
-  let worldZ = f32(hU.snapChunk.z) * CHUNK_WORLD_SIZE + clipVert.y;
-  let seed = u.worldParams.x;
-  let bCount = u.worldParams.y;
-
-  // Pure world-coordinate height (ZERO camera-distance morphing!)
-  var h = evalHorizonHeight(worldX, worldZ, seed, bCount);
-
-  // Fixed world-space central-difference normal => zero lighting wobble as camera moves
-  let eps: f32 = 8.0;
-  let hxP = evalHorizonHeight(worldX + eps, worldZ, seed, bCount);
-  let hxM = evalHorizonHeight(worldX - eps, worldZ, seed, bCount);
-  let hzP = evalHorizonHeight(worldX, worldZ + eps, seed, bCount);
-  let hzM = evalHorizonHeight(worldX, worldZ - eps, seed, bCount);
-  let nrm = normalize(vec3<f32>(hxM - hxP, 2.0 * eps, hzM - hzP));
-
-  // Tuck ONLY the hidden innermost curtain edge beneath loaded 3D voxel chunks
-  h = h - clipVert.z * 6.5;
-
-  let relPos = vec3<f32>(relXZ.x, h - f32(u.originChunk.y) * CHUNK_WORLD_SIZE, relXZ.y);
-
-  var out: VSOut;
-  out.clipPos = u.viewProj * vec4<f32>(relPos, 1.0);
-  out.relPos = relPos;
-  out.normal = nrm;
-  out.worldY = h;
-  out.worldXZ = vec2<f32>(worldX, worldZ);
-  return out;
-}
-
-fn horizonRelief(xz: vec2<f32>, y: f32, strataScale: f32) -> f32 {
-  let warp = fbm2D(xz.x * 0.014, xz.y * 0.014, 5197u, 2) * 5.5;
-  let sy = (y + warp) * strataScale * 6.28318;
-  let strata = (sin(sy) * 0.55 + sin(sy * 2.37 + 1.4) * 0.25 + sin(sy * 0.43 - 0.8) * 0.30) * 0.28;
-  let crag = (1.0 - abs(noise2D(xz.x * 0.09, xz.y * 0.09, 9137u))) * 0.55;
-  let grain = noise2D(xz.x * 0.26, xz.y * 0.26, 4219u) * 0.25;
-  return strata + crag + grain;
-}
-
-@fragment
-fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
-  let toCam = u.cameraLocal.xyz - in.relPos;
-  let dist = length(toCam);
-  let viewDir = -toCam / max(dist, 0.001);
-  let baseNrm = normalize(in.normal);
-
-  // Per-fragment 3-way biome blend completely eliminates jagged flat-triangle biome borders
-  let bl = evalBiomeBlend(in.worldXZ.x, in.worldXZ.y, u.worldParams.x, u.worldParams.y);
-  let B0 = biomes[bl.b0];
-  let B1 = biomes[bl.b1];
-  let B2 = biomes[bl.b2];
-
-  let rockPrimary   = B0.rockPrimary.rgb * bl.w0 + B1.rockPrimary.rgb * bl.w1 + B2.rockPrimary.rgb * bl.w2;
-  let rockSecondary = B0.rockSecondary.rgb * bl.w0 + B1.rockSecondary.rgb * bl.w1 + B2.rockSecondary.rgb * bl.w2;
-  let creviceColor  = B0.creviceColor.rgb * bl.w0 + B1.creviceColor.rgb * bl.w1 + B2.creviceColor.rgb * bl.w2;
-  let topCoverColor = B0.topCoverColor.rgb * bl.w0 + B1.topCoverColor.rgb * bl.w1 + B2.topCoverColor.rgb * bl.w2;
-  let strataScale   = B0.sculpt1.w * bl.w0 + B1.sculpt1.w * bl.w1 + B2.sculpt1.w * bl.w2;
-
-  // Lightweight procedural rocky bump detail matching foreground voxel terrain
-  let bumpFade = 1.0 - smoothstep(220.0, 1050.0, dist);
-  let r0 = horizonRelief(in.worldXZ, in.worldY, strataScale);
-  var nrm = baseNrm;
-  if (bumpFade > 0.01) {
-    let eps: f32 = 1.4;
-    let rx = horizonRelief(in.worldXZ + vec2<f32>(eps, 0.0), in.worldY, strataScale);
-    let rz = horizonRelief(in.worldXZ + vec2<f32>(0.0, eps), in.worldY, strataScale);
-    let grad = vec3<f32>((rx - r0) / eps, 0.0, (rz - r0) / eps);
-    let tang = grad - baseNrm * dot(grad, baseNrm);
-    nrm = normalize(baseNrm - tang * (0.85 * bumpFade));
-  }
-
-  // Irregular multi-harmonic geological bedding (softens with distance to prevent zebra stripes)
-  let warp = fbm2D(in.worldXZ.x * 0.014, in.worldXZ.y * 0.014, 5197u, 2) * 5.5;
-  let sy = (in.worldY + warp) * strataScale * 6.28318;
-  let strataRaw = sin(sy) * 0.50 + sin(sy * 2.37 + 1.4) * 0.25 + sin(sy * 0.43 - 0.8) * 0.30;
-  let strataFade = 1.0 - smoothstep(320.0, 1300.0, dist) * 0.72;
-  let macroGrain = fbm2D(in.worldXZ.x * 0.022, in.worldXZ.y * 0.022, 9137u, 2);
-
-  let strataMix = clamp(0.5 + strataRaw * 0.36 * strataFade + macroGrain * 0.34, 0.0, 1.0);
-  var albedo = mix(rockPrimary, rockSecondary, smoothstep(0.20, 0.82, strataMix));
-  let cragCavity = smoothstep(-0.25, 0.90, r0);
-  albedo = mix(creviceColor, albedo, 0.42 + 0.58 * cragCavity);
-  albedo = mix(albedo, topCoverColor, smoothstep(0.48, 0.82, nrm.y + macroGrain * 0.22) * 0.82);
-
-  let ndl = max(0.0, dot(nrm, u.sunDir.xyz));
-  let hemiT = nrm.y * 0.5 + 0.5;
-  let ambient = mix(u.ambientGround.rgb, u.ambientSky.rgb, hemiT) * 0.68;
-  var color = albedo * (u.sunTint.rgb * ndl * 2.40 + ambient);
-
-  color = applyAerialFog(color, dist, viewDir, in.worldY, u);
-  return vec4<f32>(color, 1.0);
-}
-`;
-
-__exp.HORIZON_WGSL = HORIZON_WGSL;
-},
 /* src/shaders/instances.wgsl.js */
-28: (__req, __exp) => {
+26: (__req, __exp) => {
 // Unified Instanced Renderer for all MeshHandles:
 // Procedural flora, glowing crystals, alien structures, GPU-ambient critters & CPU-stateful creatures.
 // Supports 8 GPU animation modes with zero per-instance CPU overhead.
@@ -5013,7 +4962,7 @@ fn evalInstanceTransform(v: VSIn, instIdx: u32, forShadow: bool) -> InstTransfor
   let basePos = inst.posScale.xyz;
   let camDist = length(basePos - u.cameraLocal.xyz);
   // Smooth outer distance scale-in eliminates pop-in when chunks & distant props enter view
-  let outerFade = 1.0 - smoothstep(u.skyHorizon.w * 0.74, u.skyHorizon.w * 0.96, camDist);
+  let outerFade = 1.0 - smoothstep(u.fogParams.y * 0.66, u.fogParams.y * 0.90, camDist);
   var scale = inst.posScale.w * outerFade;
 
   var yaw = inst.rotAndMeta.x;
@@ -5202,7 +5151,7 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
 __exp.INSTANCES_WGSL = INSTANCES_WGSL;
 },
 /* src/shaders/cull-instances.wgsl.js */
-29: (__req, __exp) => {
+27: (__req, __exp) => {
 // Per-frame GPU Instance Culling & Per-MeshId Compaction Compute Shader.
 // Transforms chunk-scattered instances + dynamic CPU entities/structures into camera-relative space,
 // frustum-culls them, and compacts them into contiguous per-meshId draw buffers so ALL flora,
@@ -5342,7 +5291,7 @@ fn appendDynamic(@builtin(global_invocation_id) gid: vec3<u32>) {
 __exp.CULL_INSTANCES_WGSL = CULL_INSTANCES_WGSL;
 },
 /* src/shaders/sky-and-post.wgsl.js */
-30: (__req, __exp) => {
+28: (__req, __exp) => {
 // Alien Sky Dome + HDR Bloom + Screen-Space Volumetric Sun Shafts + ACES Filmic Tonemapping.
 const { COMMON_WGSL } = __req(16);
 const SKY_AND_POST_WGSL = /* wgsl */ `
@@ -5393,23 +5342,11 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
   let pFar  = u.invViewProj * vec4<f32>(ndc, 1.0, 1.0);
   let dir = normalize(pFar.xyz / pFar.w - pNear.xyz / pNear.w);
 
-  // Smooth Rayleigh-like zenith-to-horizon alien sky gradient
-  let h = clamp(dir.y, -0.25, 1.0);
-  let horizonCurve = pow(max(1e-5, 1.0 - clamp(h, 0.0, 1.0)), 3.2);
-  var baseSky = mix(u.skyZenith.rgb, u.skyHorizon.rgb, horizonCurve);
-
-  // Subtle below-horizon ground haze
-  if (dir.y < 0.0) {
-    baseSky = mix(u.skyHorizon.rgb, u.fogColor.rgb * 0.78, smoothstep(0.0, -0.25, dir.y));
-  }
-
-  // Alien Sun + Mie atmospheric halo
+  // Smooth Rayleigh-like zenith-to-horizon alien sky gradient + sun Mie halo (shared with aerial fog)
   let sunDir = normalize(u.sunDir.xyz);
   let sunDot = max(1e-5, dot(dir, sunDir));
-  let mieWide = pow(sunDot, 6.0) * 0.24;
-  let mieTight = pow(sunDot, 56.0) * 0.72;
   let sunDisc = smoothstep(0.9985, 0.9994, sunDot) * 5.8;
-  baseSky = baseSky + u.sunTint.rgb * (mieWide + mieTight + sunDisc);
+  var baseSky = evalSkyBackdrop(dir, u) + u.sunTint.rgb * sunDisc;
 
   // Faint upper-atmosphere alien nebula band & crisp circular pinpoint stars
   let zenithVis = smoothstep(0.10, 0.58, dir.y);
@@ -5680,9 +5617,9 @@ fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
 __exp.SKY_AND_POST_WGSL = SKY_AND_POST_WGSL; __exp.POST_WGSL = POST_WGSL;
 },
 /* src/main.js */
-31: (__req, __exp) => {
+29: (__req, __exp) => {
 // Main WebGPU Application Bootstrap, Multi-Pass Renderer, HUD & Menu Controller.
-const { CHUNK_WORLD_SIZE, MAX_INSTANCES_PER_SLOT, MAX_VISIBLE_PER_MESH, QUALITY_PRESETS, HORIZON_MODES, SUN_DIRECTION } = __req(0);
+const { CHUNK_WORLD_SIZE, MAX_INSTANCES_PER_SLOT, MAX_VISIBLE_PER_MESH, QUALITY_PRESETS, VIEW_DISTANCES, SUN_DIRECTION } = __req(0);
 const { readSeedFromUrl, syncSeedToUrl, parseSeedInput, randomSeed } = __req(1);
 const { REGISTERED_BIOMES, packBiomesForGpu, evalBiomeBlend, blendAtmosphere } = __req(6);
 const { MeshRegistry } = __req(7);
@@ -5690,17 +5627,15 @@ const { registerAllProps } = __req(8);
 const { registerAllEntities, StatefulEntityPool } = __req(14);
 const { registerAllStructures, gatherNearbyStructures } = __req(15);
 const { ChunkPool } = __req(20);
-const { HorizonSkirt } = __req(21);
 const { evalCaveEnclosure } = __req(13);
-const { FlightController } = __req(22);
-const { ProceduralAudio } = __req(23);
-const { mat4PerspectiveZO, mat4LookAt, mat4Mul, mat4Invert, extractFrustumPlanesZO, buildSnappedShadowMatrix } = __req(24);
-const { TERRAIN_WGSL } = __req(25);
-const { SHADOW_WGSL } = __req(26);
-const { HORIZON_WGSL } = __req(27);
-const { INSTANCES_WGSL } = __req(28);
-const { CULL_INSTANCES_WGSL } = __req(29);
-const { SKY_AND_POST_WGSL, POST_WGSL } = __req(30);
+const { FlightController } = __req(21);
+const { ProceduralAudio } = __req(22);
+const { mat4PerspectiveZO, mat4LookAt, mat4Mul, mat4Invert, extractFrustumPlanesZO, buildSnappedShadowMatrix } = __req(23);
+const { TERRAIN_WGSL } = __req(24);
+const { SHADOW_WGSL } = __req(25);
+const { INSTANCES_WGSL } = __req(26);
+const { CULL_INSTANCES_WGSL } = __req(27);
+const { SKY_AND_POST_WGSL, POST_WGSL } = __req(28);
 
 const UNIFORM_ALIGN = 256;
 const MAX_DYNAMIC_INSTANCES = 512;
@@ -5713,7 +5648,7 @@ class AlienWorldApp {
     this.errorBox = document.getElementById('webgpu-error');
 
     this.qualityKey = this._detectDefaultQuality();
-    this.extendedHorizon = false;
+    this.viewDistanceKey = 'far';
     this.hudVisible = true;
     this.worldSeed = readSeedFromUrl() ?? randomSeed();
     syncSeedToUrl(this.worldSeed);
@@ -5726,14 +5661,15 @@ class AlienWorldApp {
     this._hudTimer = 0;
     this._structTimer = 0;
     this._cachedStructures = [];
-    this._warmupFrames = 18; // Fast initial burst so opening view populates immediately
+    this._warmupFrames = 32; // Fast initial burst so opening view populates immediately
 
     this.audio = new ProceduralAudio();
     this.flight = new FlightController(
       this.canvas,
       () => this._showMenu(true),
       () => this._toggleHud(),
-      () => this._updateAutoFlyHud()
+      () => this._updateAutoFlyHud(),
+      (state) => this._updateSteerReticle(state)
     );
   }
 
@@ -5999,45 +5935,7 @@ class AlienWorldApp {
       depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' },
     });
 
-    // 4. Toggleable Extended Horizon Skirt Pipeline
-    const horizonMod = dev.createShaderModule({ label: 'horizon-mod', code: HORIZON_WGSL });
-    const horizonGlobalBGL = dev.createBindGroupLayout({
-      entries: [
-        { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
-      ],
-    });
-    this.horizonLocalBGL = dev.createBindGroupLayout({
-      entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } }],
-    });
-    this.horizonGlobalBG = dev.createBindGroup({
-      layout: horizonGlobalBGL,
-      entries: [
-        { binding: 0, resource: { buffer: this.globalUniformBuffer } },
-        { binding: 1, resource: { buffer: this.biomeGpuBuffer } },
-      ],
-    });
-    this.horizonPipeline = dev.createRenderPipeline({
-      label: 'horizon-pipeline',
-      layout: dev.createPipelineLayout({ bindGroupLayouts: [horizonGlobalBGL, this.horizonLocalBGL] }),
-      vertex: {
-        module: horizonMod,
-        entryPoint: 'vs_main',
-        buffers: [{
-          arrayStride: 16,
-          attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }],
-        }],
-      },
-      fragment: {
-        module: horizonMod,
-        entryPoint: 'fs_main',
-        targets: [{ format: 'rgba16float' }],
-      },
-      primitive: { topology: 'triangle-list', cullMode: 'back' },
-      depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' },
-    });
-
-    // 5. GPU Instance Culling Compute Pipelines
+    // 4. GPU Instance Culling Compute Pipelines
     const cullMod = dev.createShaderModule({ label: 'cull-mod', code: CULL_INSTANCES_WGSL });
     this.cullBGL = dev.createBindGroupLayout({
       entries: [
@@ -6187,12 +6085,14 @@ class AlienWorldApp {
 
   _applyQualityResources() {
     const preset = QUALITY_PRESETS[this.qualityKey];
+    const viewPreset = VIEW_DISTANCES[this.viewDistanceKey];
     if (this.chunkPool) this.chunkPool.destroy();
     if (this.shadowTex) this.shadowTex.destroy();
 
     this.chunkPool = new ChunkPool(
       this.device,
       preset,
+      viewPreset,
       this.biomeGpuBuffer,
       this.ruleGpuBuffer,
       this.biomeCount,
@@ -6245,19 +6145,8 @@ class AlienWorldApp {
       ],
     });
 
-    // Rebuild world-locked HorizonSkirt clipmap sized to current loadRadiusChunks
-    if (!this.horizonSkirt) {
-      this.horizonSkirt = new HorizonSkirt(this.device, preset.loadRadiusChunks, HORIZON_MODES.extended.horizonOuterRadius);
-      this.horizonLocalBG = this.device.createBindGroup({
-        layout: this.horizonLocalBGL,
-        entries: [{ binding: 0, resource: { buffer: this.horizonSkirt.uniformBuffer } }],
-      });
-    } else {
-      this.horizonSkirt.rebuildMesh(preset.loadRadiusChunks, HORIZON_MODES.extended.horizonOuterRadius);
-    }
-
     this.statefulPool.resize(preset.statefulCreatures);
-    this._warmupFrames = 24;
+    this._warmupFrames = 32;
   }
 
   _resize() {
@@ -6368,22 +6257,13 @@ class AlienWorldApp {
     const seedInput = document.getElementById('seed-input');
     const seedRandBtn = document.getElementById('seed-rand');
     const qualityBtns = document.querySelectorAll('[data-quality]');
+    const viewDistBtns = document.querySelectorAll('[data-view-distance]');
+    const viewDistDesc = document.getElementById('view-dist-desc');
     const autopilotToggle = document.getElementById('autopilot-toggle');
-    const horizonToggle = document.getElementById('horizon-toggle');
-    const horizonDesc = document.getElementById('horizon-desc');
     const muteToggle = document.getElementById('mute-toggle');
     const exploreBtn = document.getElementById('explore-btn');
 
     seedInput.value = String(this.worldSeed);
-
-    const updateHorizonDesc = () => {
-      horizonToggle.checked = this.extendedHorizon;
-      horizonDesc.textContent = this.extendedHorizon
-        ? '2.5 km vista · 350 m ceiling'
-        : 'Pure 3D voxels · 160 m ceiling';
-    };
-    updateHorizonDesc();
-    this._updateAutoFlyHud();
 
     const setActiveQualityBtn = () => {
       qualityBtns.forEach((btn) => {
@@ -6391,6 +6271,18 @@ class AlienWorldApp {
       });
     };
     setActiveQualityBtn();
+
+    const setActiveViewDistBtn = () => {
+      const vp = VIEW_DISTANCES[this.viewDistanceKey];
+      viewDistBtns.forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.viewDistance === this.viewDistanceKey);
+      });
+      if (viewDistDesc) {
+        viewDistDesc.textContent = `${vp.label} · ~${Math.round(vp.fogEnd)} m vista`;
+      }
+    };
+    setActiveViewDistBtn();
+    this._updateAutoFlyHud();
 
     const applySeed = (raw) => {
       const nextSeed = parseSeedInput(raw);
@@ -6402,7 +6294,7 @@ class AlienWorldApp {
       this.statefulPool.clear();
       this._cachedStructures = [];
       this.flight.spawnAt(0, 0, this.worldSeed);
-      this._warmupFrames = 24;
+      this._warmupFrames = 32;
     };
 
     seedRandBtn.addEventListener('click', () => {
@@ -6424,13 +6316,18 @@ class AlienWorldApp {
       });
     });
 
-    autopilotToggle.addEventListener('change', () => {
-      this.flight.setAutoFlight(autopilotToggle.checked);
+    viewDistBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const vd = btn.dataset.viewDistance;
+        if (!VIEW_DISTANCES[vd] || vd === this.viewDistanceKey) return;
+        this.viewDistanceKey = vd;
+        setActiveViewDistBtn();
+        this._applyQualityResources();
+      });
     });
 
-    horizonToggle.addEventListener('change', () => {
-      this.extendedHorizon = horizonToggle.checked;
-      updateHorizonDesc();
+    autopilotToggle.addEventListener('change', () => {
+      this.flight.setAutoFlight(autopilotToggle.checked);
     });
 
     muteToggle.addEventListener('change', () => {
@@ -6450,8 +6347,8 @@ class AlienWorldApp {
       getTelemetry: () => ({
         seed: this.worldSeed,
         quality: this.qualityKey,
+        viewDistance: this.viewDistanceKey,
         autoFlight: this.flight.autoFlight,
-        extendedHorizon: this.extendedHorizon,
         worldX: this.flight.worldX,
         worldY: this.flight.worldY,
         worldZ: this.flight.worldZ,
@@ -6465,9 +6362,11 @@ class AlienWorldApp {
       teleport: (wx, wz) => {
         this.flight.spawnAt(wx, wz, this.worldSeed);
       },
-      setExtendedHorizon: (val) => {
-        this.extendedHorizon = Boolean(val);
-        updateHorizonDesc();
+      setViewDistance: (val) => {
+        if (!VIEW_DISTANCES[val]) return;
+        this.viewDistanceKey = val;
+        setActiveViewDistBtn();
+        this._applyQualityResources();
       },
     };
   }
@@ -6552,6 +6451,29 @@ class AlienWorldApp {
     }
   }
 
+  _updateSteerReticle(state) {
+    const svg = document.getElementById('steer-reticle');
+    if (!svg) return;
+    if (!state.active) {
+      svg.classList.remove('visible');
+      return;
+    }
+    svg.classList.add('visible');
+    const ax = state.anchorX.toFixed(1);
+    const ay = state.anchorY.toFixed(1);
+    const kx = state.knobX.toFixed(1);
+    const ky = state.knobY.toFixed(1);
+    const ring = document.getElementById('steer-ring');
+    const line = document.getElementById('steer-line');
+    const anchor = document.getElementById('steer-anchor');
+    const knob = document.getElementById('steer-knob');
+    ring.setAttribute('cx', ax); ring.setAttribute('cy', ay);
+    anchor.setAttribute('cx', ax); anchor.setAttribute('cy', ay);
+    line.setAttribute('x1', ax); line.setAttribute('y1', ay);
+    line.setAttribute('x2', kx); line.setAttribute('y2', ky);
+    knob.setAttribute('cx', kx); knob.setAttribute('cy', ky);
+  }
+
   _uploadDynamicInstances(originChunkX, originChunkY, originChunkZ) {
     let count = 0;
     const ox = originChunkX * CHUNK_WORLD_SIZE;
@@ -6601,8 +6523,8 @@ class AlienWorldApp {
     this.frameMsSmooth = this.frameMsSmooth * 0.92 + instMs * 0.08;
     this.fpsSmooth = 1000 / this.frameMsSmooth;
 
-    // 1. Update upright 6-DOF flight + zero-memory SDF collision
-    this.flight.update(dt, this.worldSeed, this.extendedHorizon);
+    // 1. Update upright 6-DOF flight + virtual-joystick steering + zero-memory SDF collision
+    this.flight.update(dt, this.worldSeed);
 
     const wx = this.flight.worldX;
     const wy = this.flight.worldY;
@@ -6621,19 +6543,19 @@ class AlienWorldApp {
     this.audio.update(dt, this.flight.speed, biomeBlend, this.caveEnclosureSmooth);
 
     // 3. Update hybrid stateful SDF-aware creatures & sparse deterministic structures
+    const preset = QUALITY_PRESETS[this.qualityKey];
+    const viewPreset = VIEW_DISTANCES[this.viewDistanceKey];
     this.statefulPool.update(dt, this.time, wx, wy, wz, this.worldSeed, forward);
     this._structTimer -= dt;
     if (this._structTimer <= 0) {
       this._structTimer = 0.65;
-      const structRad = Math.max(96.0, this.chunkPool.loadRadius * CHUNK_WORLD_SIZE - 24.0);
+      const structRad = Math.max(96.0, viewPreset.fogEnd - 30.0);
       this._cachedStructures = gatherNearbyStructures(wx, wz, structRad, this.worldSeed, this.meshRegistry);
     }
 
     // 4. Camera & Shadow matrices (WebGPU [0, 1] clip depth)
-    const preset = QUALITY_PRESETS[this.qualityKey];
-    const hMode = this.extendedHorizon ? HORIZON_MODES.extended : HORIZON_MODES.pureVoxels;
     const near = 0.4;
-    const far = this.extendedHorizon ? 3200.0 : 650.0;
+    const far = viewPreset.farClip;
     const aspect = this.width / Math.max(1, this.height);
     const proj = mat4PerspectiveZO((64 * Math.PI) / 180, aspect, near, far);
     const target = [camLocal[0] + forward[0], camLocal[1] + forward[1], camLocal[2] + forward[2]];
@@ -6645,11 +6567,11 @@ class AlienWorldApp {
       camLocal, SUN_DIRECTION, 165.0, this.shadowSize, [originX, originY, originZ], CHUNK_WORLD_SIZE
     );
 
-    // Compute fog parameters tailored to Extended Horizon vs Pure 3D Voxels mode
-    const loadRadMeters = preset.loadRadiusChunks * CHUNK_WORLD_SIZE;
-    const fogStart = this.extendedHorizon ? 260.0 : loadRadMeters * hMode.fogStartFactor;
-    const fogEnd = this.extendedHorizon ? hMode.fogEnd : Math.max(90.0, loadRadMeters - CHUNK_WORLD_SIZE * 1.05);
-    const fogDensity = this.extendedHorizon ? atm.fogDensity * 0.82 : atm.fogDensity * 1.35;
+    // Sky-matched horizon dissolve tailored to chosen View Distance (always well inside forward-shifted 3D bubble)
+    const forwardReachMeters = (viewPreset.loadRadiusChunks + viewPreset.leadChunks) * CHUNK_WORLD_SIZE;
+    const fogStart = viewPreset.fogStart;
+    const fogEnd = viewPreset.fogEnd;
+    const fogDensity = atm.fogDensity * 1.15;
 
     // 5. Upload GlobalUniforms (384 bytes)
     const gf = this._globalF32;
@@ -6662,12 +6584,12 @@ class AlienWorldApp {
     gf[48] = camLocal[0]; gf[49] = camLocal[1]; gf[50] = camLocal[2]; gf[51] = this.time;
     gi[52] = originX;     gi[53] = originY;     gi[54] = originZ;     gi[55] = 0;
     gf[56] = SUN_DIRECTION[0]; gf[57] = SUN_DIRECTION[1]; gf[58] = SUN_DIRECTION[2]; gf[59] = 1.0;
-    gf[60] = fogStart;    gf[61] = fogEnd;      gf[62] = fogDensity;  gf[63] = this.extendedHorizon ? 1.0 : 0.0;
+    gf[60] = fogStart;    gf[61] = fogEnd;      gf[62] = fogDensity;  gf[63] = 0.0;
     gf[64] = this.width;  gf[65] = this.height; gf[66] = near;        gf[67] = far;
     gu[68] = this.worldSeed >>> 0; gu[69] = this.biomeCount >>> 0; gu[70] = this.ruleCount >>> 0; gu[71] = preset.volumetricsSteps >>> 0;
 
     gf[72] = atm.skyZenith[0];    gf[73] = atm.skyZenith[1];    gf[74] = atm.skyZenith[2];    gf[75] = this.caveEnclosureSmooth;
-    gf[76] = atm.skyHorizon[0];   gf[77] = atm.skyHorizon[1];   gf[78] = atm.skyHorizon[2];   gf[79] = loadRadMeters;
+    gf[76] = atm.skyHorizon[0];   gf[77] = atm.skyHorizon[1];   gf[78] = atm.skyHorizon[2];   gf[79] = forwardReachMeters;
     gf[80] = atm.fogColor[0];     gf[81] = atm.fogColor[1];     gf[82] = atm.fogColor[2];     gf[83] = 1.0; // shadowEnabled
     gf[84] = atm.sunTint[0];      gf[85] = atm.sunTint[1];      gf[86] = atm.sunTint[2];      gf[87] = 0.28; // bloomStrength
     gf[88] = atm.ambientSky[0];   gf[89] = atm.ambientSky[1];   gf[90] = atm.ambientSky[2];   gf[91] = 0.90; // exposure
@@ -6677,14 +6599,14 @@ class AlienWorldApp {
     // 6. Begin GPU Command Encoder
     const encoder = this.device.createCommandEncoder({ label: 'frame-encoder' });
 
-    // 6a. Local GPU Chunk Streaming & Recycling (Compute Passes 1-4)
+    // 6a. Local GPU Chunk Streaming & Recycling (Forward-shifted Compute Passes 1-4)
     const boostBuild = this._warmupFrames > 0;
     if (this._warmupFrames > 0) this._warmupFrames--;
-    this.chunkPool.update(encoder, originX, originY, originZ, forward, this.worldSeed, boostBuild);
+    this.chunkPool.update(encoder, originX, originY, originZ, forward, this.worldSeed, dt, boostBuild);
 
-    // 6b. Frustum-cull active chunks & prepare draw uniforms
+    // 6b. Frustum-cull active chunks & prepare draw uniforms (including smooth spawn fade)
     const { visible: visibleChunks, shadowVisible } = this.chunkPool.prepareDrawList(
-      originX, originY, originZ, frustumPlanes
+      originX, originY, originZ, frustumPlanes, dt
     );
 
     // 6c. GPU Instance Culling & Compaction (props, structures, GPU-ambient + CPU-stateful creatures)
@@ -6710,7 +6632,7 @@ class AlienWorldApp {
     this._cullU32[1] = dynCount;
     this._cullU32[2] = this.meshCount;
     this._cullU32[3] = 0;
-    this._cullF32[4] = loadRadMeters;
+    this._cullF32[4] = fogEnd + 32.0;
     for (let p = 0; p < 6; p++) {
       this._cullF32[8 + p * 4 + 0] = frustumPlanes[p][0];
       this._cullF32[8 + p * 4 + 1] = frustumPlanes[p][1];
@@ -6768,11 +6690,7 @@ class AlienWorldApp {
     }
     shadowPass.end();
 
-    // 8. Main HDR Scene Pass (Terrain -> Optional Horizon Skirt -> Unified Instances -> Alien Sky Dome)
-    if (this.extendedHorizon) {
-      this.horizonSkirt.updateUniforms(originX, originZ, camLocal[0], camLocal[2]);
-    }
-
+    // 8. Main HDR Scene Pass (3D Surface Nets Terrain -> Unified Instances -> Alien Sky Dome)
     const mainPass = encoder.beginRenderPass({
       label: 'main-hdr-pass',
       colorAttachments: [{
@@ -6802,17 +6720,7 @@ class AlienWorldApp {
       }
     }
 
-    // 8b. Optional Distant Macro Horizon Skirt
-    if (this.extendedHorizon) {
-      mainPass.setPipeline(this.horizonPipeline);
-      mainPass.setBindGroup(0, this.horizonGlobalBG);
-      mainPass.setBindGroup(1, this.horizonLocalBG);
-      mainPass.setVertexBuffer(0, this.horizonSkirt.vertexBuffer);
-      mainPass.setIndexBuffer(this.horizonSkirt.indexBuffer, 'uint32');
-      mainPass.drawIndexed(this.horizonSkirt.indexCount);
-    }
-
-    // 8c. Unified Instanced Flora, Crystals, Structures & Moving Creatures (only M draw calls!)
+    // 8b. Unified Instanced Flora, Crystals, Structures & Moving Creatures (only M draw calls!)
     mainPass.setPipeline(this.instancesPipeline);
     mainPass.setBindGroup(0, this.instGlobalBG);
     for (let m = 0; m < this.meshCount; m++) {
@@ -6965,7 +6873,7 @@ function __req(id) {
   __mods[id](__req, exp);
   return exp;
 }
-__req(31);
+__req(29);
 })();
 </script>
 </body>

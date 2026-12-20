@@ -1,4 +1,4 @@
-// Core engine constants, quality presets, and horizon-mode parameters.
+// Core engine constants, view-distance presets, quality presets, and altitude limits.
 
 export const CHUNK_VOXELS = 32;
 export const DENSITY_GRID = 36; // [-1 .. 34] per axis for seam-free Surface Nets + central-diff normals
@@ -10,9 +10,10 @@ export const CHUNK_WORLD_SIZE = CHUNK_VOXELS * VOXEL_SIZE; // 48.0 m
 export const MIN_CHUNK_Y = -1;
 export const MAX_CHUNK_Y = 2;
 
-// Fixed per-slot GPU allocations (each buffer stays strictly under WebGPU's 128 MiB default limit)
-export const MAX_VERTS_PER_SLOT = 12288;
-export const MAX_INDICES_PER_SLOT = 57344;
+// Fixed per-slot GPU allocations (sized so even Far's 432 slots stay strictly under WebGPU's 128 MiB limit:
+// 432 * 9216 * 32 B = 121.5 MiB vertex pool, 432 * 49152 * 4 B = 81.0 MiB index pool)
+export const MAX_VERTS_PER_SLOT = 9216;
+export const MAX_INDICES_PER_SLOT = 49152;
 export const MAX_INSTANCES_PER_SLOT = 512;
 export const MAX_VISIBLE_PER_MESH = 6144;
 
@@ -21,33 +22,61 @@ export const BIOME_CELL_SIZE = 520.0; // meters (before variable power-radius & 
 export const STRUCTURE_CELL_SIZE = 220.0; // sparse deterministic POI grid spacing (m)
 export const PLAYER_RADIUS = 2.2; // meters (SDF collision sphere)
 
-// Altitude ceilings & horizon parameters
-export const HORIZON_MODES = {
-  extended: {
-    softCeilingStart: 320.0,
-    softCeilingMax: 350.0,
-    fogStartFactor: 0.95, // long-range aerial haze
-    fogEnd: 2350.0,
-    horizonOuterRadius: 2500.0,
+// Flight speed, turn-rate, and altitude bounds (bounded turn/flight speeds allow forward-shifted 3D streaming)
+export const MAX_FLIGHT_SPEED = 30.0; // m/s hard cap (cruise & boost)
+export const MIN_FLIGHT_SPEED = 6.0;  // m/s
+export const DEFAULT_CRUISE_SPEED = 15.0; // m/s
+export const MAX_YAW_RATE = 1.35;   // rad/s (~77 deg/s => smooth ~2.3 s 180-deg turn)
+export const MAX_PITCH_RATE = 1.05; // rad/s (~60 deg/s)
+
+export const ALTITUDE_LIMITS = {
+  softCeilingStart: 135.0,
+  softCeilingMax: 160.0,
+};
+
+// Decoupled View Distance presets (forward-shifted 3D voxel streaming bubble)
+// Each preset shifts the loading circle forward by `leadChunks` along the camera's heading,
+// giving ~45% farther forward 3D sightline and ~24% farther screen-edge coverage at zero extra VRAM.
+export const VIEW_DISTANCES = {
+  short: {
+    label: 'Short',
+    loadRadiusChunks: 5.0,  // 240 m circle radius
+    evictRadiusChunks: 5.8, // 278 m hysteresis
+    leadChunks: 2.2,        // +106 m forward shift => ~346 m forward / ~298 m corners / ~134 m rear cushion
+    maxSlots: 224,
+    fogStart: 95.0,
+    fogEnd: 255.0,
+    farClip: 420.0,
   },
-  pureVoxels: {
-    softCeilingStart: 135.0,
-    softCeilingMax: 160.0,
-    fogStartFactor: 0.34, // smooth close mist dissolving outer 3D voxel edge before chunk cutoff
-    fogEnd: 340.0,
-    horizonOuterRadius: 0.0,
+  medium: {
+    label: 'Medium',
+    loadRadiusChunks: 6.2,  // 298 m circle radius
+    evictRadiusChunks: 7.0, // 336 m hysteresis
+    leadChunks: 2.7,        // +130 m forward shift => ~427 m forward / ~368 m corners / ~168 m rear cushion
+    maxSlots: 320,
+    fogStart: 120.0,
+    fogEnd: 325.0,
+    farClip: 520.0,
+  },
+  far: {
+    label: 'Far',
+    loadRadiusChunks: 7.3,  // 350 m circle radius
+    evictRadiusChunks: 8.0, // 384 m hysteresis
+    leadChunks: 3.2,        // +154 m forward shift => ~504 m forward / ~434 m corners / ~197 m rear cushion
+    maxSlots: 432,
+    fogStart: 145.0,
+    fogEnd: 390.0,
+    farClip: 620.0,
   },
 };
 
+// Quality presets control shading fidelity, resolution, shadows, and scatter density (independent of View Distance)
 export const QUALITY_PRESETS = {
   low: {
     label: 'Low',
     renderScale: 0.75,
-    loadRadiusChunks: 4,   // ~192 m
-    evictRadiusChunks: 5,  // ~240 m
-    maxSlots: 140,
     shadowMapSize: 1024,
-    chunksPerFrame: 4,
+    chunksPerFrame: 6,
     scatterDensityScale: 0.60,
     statefulCreatures: 24,
     bloomEnabled: true,
@@ -56,11 +85,8 @@ export const QUALITY_PRESETS = {
   medium: {
     label: 'Medium',
     renderScale: 1.0,
-    loadRadiusChunks: 6,   // ~288 m
-    evictRadiusChunks: 7,  // ~336 m
-    maxSlots: 220,
     shadowMapSize: 2048,
-    chunksPerFrame: 6,
+    chunksPerFrame: 8,
     scatterDensityScale: 0.90,
     statefulCreatures: 40,
     bloomEnabled: true,
@@ -69,11 +95,8 @@ export const QUALITY_PRESETS = {
   high: {
     label: 'High',
     renderScale: 1.0,
-    loadRadiusChunks: 7,   // ~336 m
-    evictRadiusChunks: 8,  // ~384 m
-    maxSlots: 280,
     shadowMapSize: 4096,
-    chunksPerFrame: 8,
+    chunksPerFrame: 10,
     scatterDensityScale: 1.0,
     statefulCreatures: 56,
     bloomEnabled: true,

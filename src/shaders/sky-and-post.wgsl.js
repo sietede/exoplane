@@ -50,23 +50,11 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
   let pFar  = u.invViewProj * vec4<f32>(ndc, 1.0, 1.0);
   let dir = normalize(pFar.xyz / pFar.w - pNear.xyz / pNear.w);
 
-  // Smooth Rayleigh-like zenith-to-horizon alien sky gradient
-  let h = clamp(dir.y, -0.25, 1.0);
-  let horizonCurve = pow(max(1e-5, 1.0 - clamp(h, 0.0, 1.0)), 3.2);
-  var baseSky = mix(u.skyZenith.rgb, u.skyHorizon.rgb, horizonCurve);
-
-  // Subtle below-horizon ground haze
-  if (dir.y < 0.0) {
-    baseSky = mix(u.skyHorizon.rgb, u.fogColor.rgb * 0.78, smoothstep(0.0, -0.25, dir.y));
-  }
-
-  // Alien Sun + Mie atmospheric halo
+  // Smooth Rayleigh-like zenith-to-horizon alien sky gradient + sun Mie halo (shared with aerial fog)
   let sunDir = normalize(u.sunDir.xyz);
   let sunDot = max(1e-5, dot(dir, sunDir));
-  let mieWide = pow(sunDot, 6.0) * 0.24;
-  let mieTight = pow(sunDot, 56.0) * 0.72;
   let sunDisc = smoothstep(0.9985, 0.9994, sunDot) * 5.8;
-  baseSky = baseSky + u.sunTint.rgb * (mieWide + mieTight + sunDisc);
+  var baseSky = evalSkyBackdrop(dir, u) + u.sunTint.rgb * sunDisc;
 
   // Faint upper-atmosphere alien nebula band & crisp circular pinpoint stars
   let zenithVis = smoothstep(0.10, 0.58, dir.y);

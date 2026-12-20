@@ -67,7 +67,7 @@ fn evalInstanceTransform(v: VSIn, instIdx: u32, forShadow: bool) -> InstTransfor
   let basePos = inst.posScale.xyz;
   let camDist = length(basePos - u.cameraLocal.xyz);
   // Smooth outer distance scale-in eliminates pop-in when chunks & distant props enter view
-  let outerFade = 1.0 - smoothstep(u.skyHorizon.w * 0.74, u.skyHorizon.w * 0.96, camDist);
+  let outerFade = 1.0 - smoothstep(u.fogParams.y * 0.66, u.fogParams.y * 0.90, camDist);
   var scale = inst.posScale.w * outerFade;
 
   var yaw = inst.rotAndMeta.x;
