@@ -38,6 +38,9 @@ struct MoonGpuData {
 struct CelestialUniforms {
   counts: vec4<u32>,            // x = sunCount, y = moonCount, z = primaryIdx, w = primaryIsMoon (0=sun,1=moon,2=none)
   env: vec4<f32>,               // x = daylight (0..1), y = twilight (0..1), z = nightVis (0..1), w = shadowEnabled (0/1)
+  celInvRow0: vec4<f32>,        // xyz = row 0 of world->celestial 3x3 rotation matrix
+  celInvRow1: vec4<f32>,        // xyz = row 1 of world->celestial 3x3 rotation matrix
+  celInvRow2: vec4<f32>,        // xyz = row 2 of world->celestial 3x3 rotation matrix
   suns: array<SunGpuData, ${WGSL_SUN_SLOTS}>,
   moons: array<MoonGpuData, ${WGSL_MOON_SLOTS}>,
 };
