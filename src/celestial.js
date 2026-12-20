@@ -234,7 +234,7 @@ export function createCelestialSystem(seed) {
     if (tidallyLocked) {
       const az = (primarySun ? primarySun.azimuth + Math.PI * 0.72 : 0.0) +
         lerp(-1.1, 1.1, bodyRand(s, 0xB22003, j, 1));
-      const elevDeg = lerp(18.0, 42.0, bodyRand(s, 0xB22003, j, 2));
+      const elevDeg = lerp(18.0, 38.0, bodyRand(s, 0xB22003, j, 2));
       const elev = (elevDeg * Math.PI) / 180.0;
       fixedDir = normalize3(Math.cos(elev) * Math.cos(az), Math.sin(elev), Math.cos(elev) * Math.sin(az));
     } else {
@@ -252,16 +252,26 @@ export function createCelestialSystem(seed) {
         initialPhase = bodyRand(s, 0xB22003, j, 2) * TWO_PI;
       }
 
-      const tiltDeg = lerp(12.0, 54.0, bodyRand(s, 0xB22003, j, 3));
+      // Tilt from zenith: 42-68 deg => peak elevation 22-48 deg so moons stay framed in the mid-sky
+      const tiltDeg = lerp(42.0, 68.0, bodyRand(s, 0xB22003, j, 3));
       tilt = (tiltDeg * Math.PI) / 180.0;
       const sunAz = primarySun ? primarySun.azimuth : 0.0;
       azimuth = sunAz + lerp(0.35, TWO_PI - 0.35, bodyRand(s, 0xB22003, j, 4));
       direction = bodyRand(s, 0xB22003, j, 5) < 0.68 ? 1.0 : -1.0; // occasional retrograde moon
     }
 
-    // Ring orientation offsets relative to the moon's local (right, up, dir) frame
+    // Fixed 3D inertial spin axis / ring plane normal (chosen once per seed so rings never twist as the body moves)
     const ringTiltRight = lerp(-0.42, 0.42, bodyRand(s, 0xB22004, j, 0));
-    const ringTiltFront = lerp(0.28, 0.52, bodyRand(s, 0xB22004, j, 1));
+    const ringTiltFront = lerp(0.30, 0.54, bodyRand(s, 0xB22004, j, 1));
+    const refDir = tidallyLocked && fixedDir ? fixedDir : evalOrbitDir(Math.PI * 0.5, tilt, azimuth);
+    const refUp = Math.abs(refDir[1]) > 0.94 ? [1.0, 0.0, 0.0] : [0.0, 1.0, 0.0];
+    const rRight = normalize3(...cross3(refUp, refDir));
+    const rUp = normalize3(...cross3(refDir, rRight));
+    const ringNormal = normalize3(
+      rUp[0] * 0.86 + rRight[0] * ringTiltRight - refDir[0] * ringTiltFront,
+      rUp[1] * 0.86 + rRight[1] * ringTiltRight - refDir[1] * ringTiltFront,
+      rUp[2] * 0.86 + rRight[2] * ringTiltRight - refDir[2] * ringTiltFront
+    );
     const seedOffset = Math.floor(bodyRand(s, 0xB22004, j, 2) * 10000);
 
     moons.push({
@@ -283,8 +293,7 @@ export function createCelestialSystem(seed) {
       tilt,
       azimuth,
       direction,
-      ringTiltRight,
-      ringTiltFront,
+      ringNormal,
       seedOffset,
     });
   }
@@ -371,15 +380,8 @@ export function evaluateCelestial(system, timeSec, baseAtm) {
       dir = evalOrbitDir(theta, moon.tilt, moon.azimuth);
     }
 
-    // Build stable local ring plane normal so lower ring arc crosses in front of sphere
-    const refUp = Math.abs(dir[1]) > 0.94 ? [1.0, 0.0, 0.0] : [0.0, 1.0, 0.0];
-    const pRight = normalize3(...cross3(refUp, dir));
-    const pUp = normalize3(...cross3(dir, pRight));
-    const ringNormal = normalize3(
-      pUp[0] * 0.86 + pRight[0] * moon.ringTiltRight - dir[0] * moon.ringTiltFront,
-      pUp[1] * 0.86 + pRight[1] * moon.ringTiltRight - dir[1] * moon.ringTiltFront,
-      pUp[2] * 0.86 + pRight[2] * moon.ringTiltRight - dir[2] * moon.ringTiltFront
-    );
+    // Fixed inertial 3D ring plane normal (constant in world space as the moon orbits)
+    const ringNormal = moon.ringNormal;
 
     // Phase illumination from all suns (or fallback subtle starlight if MAX_SUNS === 0)
     let phaseSum = 0.0;

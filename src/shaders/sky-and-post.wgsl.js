@@ -106,12 +106,13 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
     }
   }
 
-  // Upper-atmosphere alien nebula band & crisp circular pinpoint stars (brighten richly at night)
-  let starElevMask = mix(smoothstep(0.10, 0.58, dir.y), smoothstep(0.01, 0.26, dir.y), nightVis);
+  // Upper-atmosphere alien nebula band & crisp circular pinpoint stars (fade out in daylight, shine at dusk & night)
+  let starElevMask = mix(smoothstep(0.24, 0.68, dir.y), smoothstep(0.01, 0.26, dir.y), nightVis);
+  let sunGlareSuppression = 1.0 - smoothstep(0.45, 0.92, maxSunDot);
   var starGlow = vec3<f32>(0.0);
   if (starElevMask > 0.001) {
     let neb = fbm3D(dir.x * 2.6, dir.y * 2.6, dir.z * 2.6, u.worldParams.x ^ 0x55AAu, 3);
-    let nebBand = smoothstep(0.02, 0.55, neb) * starElevMask * mix(0.13, 0.24, nightVis);
+    let nebBand = smoothstep(0.02, 0.55, neb) * starElevMask * mix(0.03, 0.24, nightVis) * sunGlareSuppression;
     let nebCol = mix(
       mix(u.skyHorizon.rgb, vec3<f32>(0.62, 0.44, 0.92), 0.5),
       vec3<f32>(0.36, 0.52, 0.92),
@@ -119,13 +120,16 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
     );
     baseSky = baseSky + nebCol * nebBand;
 
-    let brightStars = evalStarLayer(dir, 190.0, 0.968, u.worldParams.x ^ 0x9911u, u.cameraLocal.w);
-    starGlow = brightStars * (mix(1.15, 2.25, nightVis) * starElevMask);
+    let starIntensity = mix(0.04, 2.25, pow(nightVis, 0.72)) * sunGlareSuppression;
+    if (starIntensity > 0.01) {
+      let brightStars = evalStarLayer(dir, 190.0, 0.968, u.worldParams.x ^ 0x9911u, u.cameraLocal.w);
+      starGlow = brightStars * (starIntensity * starElevMask);
+    }
 
     // Rich secondary starfield emerges smoothly during dusk & night
-    if (nightVis > 0.05) {
+    if (nightVis > 0.08) {
       let fineStars = evalStarLayer(dir, 310.0, 0.974, u.worldParams.x ^ 0x44C3u, u.cameraLocal.w * 0.8);
-      starGlow = starGlow + fineStars * (1.10 * nightVis * starElevMask);
+      starGlow = starGlow + fineStars * (1.10 * nightVis * starElevMask * sunGlareSuppression);
     }
   }
 
@@ -138,13 +142,13 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
       let planetDir = normalize(mn.dirAndRadius.xyz);
       let planetAngR = max(mn.dirAndRadius.w, 0.005);
 
-      // Subtle atmospheric moonlight halo around visible moons (never turns night into day)
+      // Subtle atmospheric moonlight halo around visible lit moons (never turns night into day)
       let mDot = max(1e-5, dot(dir, planetDir));
       let mVis = mn.lightAndPhase.w;
-      if (mVis > 0.002 && dir.y > -0.05) {
-        let moonHalo = pow(mDot, 16.0) * 0.22 + pow(mDot, 64.0) * 0.18;
+      if (mVis > 0.01 && dir.y > -0.05) {
+        let moonHalo = pow(mDot, 16.0) * 0.20 + pow(mDot, 64.0) * 0.16;
         let haloTint = mn.lightAndPhase.rgb + vec3<f32>(0.10, 0.14, 0.22) * mVis;
-        baseSky = baseSky + haloTint * (moonHalo * (0.20 + 0.80 * nightVis));
+        baseSky = baseSky + haloTint * (moonHalo * (0.12 + 0.88 * nightVis));
       }
 
       // Fast frustum rejection for rays pointing away from this moon or moons deep below horizon
@@ -217,8 +221,8 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
             }
 
             let sunFacing = dot(pn, sDir);
-            let lit = smoothstep(-0.08, 0.32, sunFacing) * planetRingShadow;
-            let rim = pow(max(1e-5, 1.0 - max(0.0, dot(pn, -dir))), 3.4) * smoothstep(-0.18, 0.35, sunFacing) * 0.34;
+            let lit = smoothstep(-0.06, 0.32, sunFacing) * planetRingShadow;
+            let rim = pow(max(1e-5, 1.0 - max(0.0, dot(pn, -dir))), 3.6) * smoothstep(-0.02, 0.38, sunFacing) * 0.32;
             totalLit = totalLit + sCol * lit;
             totalRim = totalRim + sCol * rim;
           }
@@ -227,9 +231,10 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
           totalLit = vec3<f32>(0.22, 0.28, 0.42);
         }
 
-        // Subtle ring-shine / night-side ambient keeps unlit side dark so it cleanly occludes stars
-        let nightShine = (0.015 + (1.0 - abs(bandY)) * 0.032 * select(0.25, 1.0, ringOpt > 0.01));
-        planetLit = pCol * (vec3<f32>(nightShine) + totalLit * 1.12) + totalRim;
+        // Zero daytime glow on the unlit hemisphere so it blends cleanly into foreground sky haze;
+        // faint night-side ring-shine only emerges at night while keeping dark limb occluding stars.
+        let nightShine = (0.006 + (1.0 - abs(bandY)) * 0.016 * select(0.25, 1.0, ringOpt > 0.01)) * nightVis;
+        planetLit = pCol * (vec3<f32>(nightShine) + totalLit * 1.18) + totalRim;
       }
 
       // Ray-plane intersection for planetary rings (only when this moon has rings)
@@ -250,18 +255,31 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
 
               let rFrac = clamp((rr - 1.30) / 1.04, 0.0, 1.0);
               let ringAlbedo = mix(ringAlbedoBase, ringAlbedoBase * vec3<f32>(0.80, 0.78, 0.84), rFrac);
+              let viewSide = -denom; // dot(-dir, ringNormal)
 
-              var ringLightSum = vec3<f32>(0.012);
+              // Shadowed/unlit rings drop to 0 in daylight so they never glow against bright sky
+              var ringLightSum = vec3<f32>(0.003 * nightVis);
               if (MAX_SUNS > 0u && cel.counts.x > 0u) {
                 let sunCount = min(cel.counts.x, MAX_SUNS);
                 for (var si: u32 = 0u; si < sunCount; si = si + 1u) {
                   let sDir = normalize(cel.suns[si].dirAndRadius.xyz);
                   let sCol = cel.suns[si].colorAndPower.rgb * cel.suns[si].colorAndPower.w;
-                  // Exact cylindrical umbra shadow cast by the moon sphere onto its rings
+
+                  // Exact cylindrical umbra shadow cast by the planet sphere onto its rings
                   let proj = dot(hitR, sDir);
                   let perpSq = max(0.0, dot(hitR, hitR) - proj * proj);
                   let ringSunVis = select(1.0, smoothstep(0.96, 1.03, sqrt(perpSq)), proj < 0.0);
-                  ringLightSum = ringLightSum + sCol * (1.12 * ringSunVis);
+
+                  // Physical solar incidence on ring plane + front-lit reflection vs. backlit transmission
+                  let sunSide = dot(sDir, ringNormal);
+                  let sunInc = smoothstep(0.0, 0.25, abs(sunSide)) * (0.28 + 0.72 * sqrt(abs(sunSide)));
+                  let sameSide = (viewSide * sunSide) > 0.0;
+                  let sunViewDot = dot(dir, sDir);
+                  let frontPhase = 0.60 + 0.40 * clamp(0.5 * (1.0 - sunViewDot), 0.0, 1.0);
+                  let backTrans = (0.05 + 0.14 * pow(max(0.0, sunViewDot), 3.0)) * (1.0 - dens * 0.75);
+                  let ringScat = select(backTrans, frontPhase, sameSide) * sunInc;
+
+                  ringLightSum = ringLightSum + sCol * (1.15 * ringSunVis * ringScat);
                 }
               }
               ringLit = ringAlbedo * ringLightSum;
