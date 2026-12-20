@@ -233,9 +233,9 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
           totalLit = vec3<f32>(0.22, 0.28, 0.42);
         }
 
-        // Zero daytime glow on the unlit hemisphere; whisper-faint night-side floor keeps dark limb occluding stars cleanly
-        let nightShine = (0.0015 + (1.0 - abs(bandY)) * 0.003 * select(0.25, 1.0, ringOpt > 0.01)) * nightVis;
-        planetLit = pCol * (vec3<f32>(nightShine) + totalLit * 0.88) + totalRim;
+        // Pure zero radiance on the unlit hemisphere so it occludes stars/back-rings cleanly
+        // without creating a pale grey circular cutout against the night or day sky.
+        planetLit = pCol * (totalLit * 0.88) + totalRim;
       }
 
       // Ray-plane intersection for planetary rings (only when this moon has rings)
@@ -258,8 +258,8 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
               let ringAlbedo = mix(ringAlbedoBase, ringAlbedoBase * vec3<f32>(0.80, 0.78, 0.84), rFrac);
               let viewSide = -denom; // dot(-dir, ringNormal)
 
-              // Shadowed/unlit rings drop to 0 in daylight so they never glow against bright sky
-              var ringLightSum = vec3<f32>(0.002 * nightVis);
+              // Shadowed rings drop cleanly to 0 so planet umbra cuts a razor-sharp dark shadow
+              var ringLightSum = vec3<f32>(0.0);
               if (MAX_SUNS > 0u && cel.counts.x > 0u) {
                 let sunCount = min(cel.counts.x, MAX_SUNS);
                 for (var si: u32 = 0u; si < sunCount; si = si + 1u) {

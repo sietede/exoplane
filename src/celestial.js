@@ -260,18 +260,64 @@ export function createCelestialSystem(seed) {
       direction = bodyRand(s, 0xB22003, j, 5) < 0.68 ? 1.0 : -1.0; // occasional retrograde moon
     }
 
-    // Fixed 3D inertial spin axis / ring plane normal (chosen once per seed so rings never twist as the body moves)
-    const ringTiltRight = lerp(-0.42, 0.42, bodyRand(s, 0xB22004, j, 0));
-    const ringTiltFront = lerp(0.30, 0.54, bodyRand(s, 0xB22004, j, 1));
+    // Fixed 3D inertial spin axis / ring plane normal with realistic Saturn-like obliquity (14-26 deg)
+    // relative to the primary sun's orbital plane. This guarantees |dot(sunDir, ringNormal)| <= 0.44
+    // at all times so the planet's cylindrical shadow ALWAYS cuts cleanly across the rings instead of
+    // missing them pole-on, while staying 100% constant in world space (zero ring twisting).
     const refDir = tidallyLocked && fixedDir ? fixedDir : evalOrbitDir(Math.PI * 0.5, tilt, azimuth);
-    const refUp = Math.abs(refDir[1]) > 0.94 ? [1.0, 0.0, 0.0] : [0.0, 1.0, 0.0];
-    const rRight = normalize3(...cross3(refUp, refDir));
-    const rUp = normalize3(...cross3(refDir, rRight));
-    const ringNormal = normalize3(
-      rUp[0] * 0.86 + rRight[0] * ringTiltRight - refDir[0] * ringTiltFront,
-      rUp[1] * 0.86 + rRight[1] * ringTiltRight - refDir[1] * ringTiltFront,
-      rUp[2] * 0.86 + rRight[2] * ringTiltRight - refDir[2] * ringTiltFront
-    );
+    let ringNormal;
+    if (primarySun) {
+      const sunU0 = evalOrbitDir(0.0, primarySun.tilt, primarySun.azimuth);
+      const sunU1 = evalOrbitDir(Math.PI * 0.5, primarySun.tilt, primarySun.azimuth);
+      let eclNormal = normalize3(...cross3(sunU0, sunU1));
+      if (eclNormal[1] < 0) eclNormal = [-eclNormal[0], -eclNormal[1], -eclNormal[2]];
+
+      const obliqDeg = lerp(14.0, 26.0, bodyRand(s, 0xB22004, j, 0));
+      const obliq = (obliqDeg * Math.PI) / 180.0;
+      const obAz = bodyRand(s, 0xB22004, j, 1) * TWO_PI;
+      let tiltDir = normalize3(
+        sunU0[0] * Math.cos(obAz) + sunU1[0] * Math.sin(obAz),
+        sunU0[1] * Math.cos(obAz) + sunU1[1] * Math.sin(obAz),
+        sunU0[2] * Math.cos(obAz) + sunU1[2] * Math.sin(obAz)
+      );
+
+      // Ensure rings open into a clear 3D ellipse from the observer's mid-sky view (not edge-on)
+      // by biasing tiltDir toward/away from refDir's in-plane projection when needed.
+      let cand = normalize3(
+        eclNormal[0] * Math.cos(obliq) + tiltDir[0] * Math.sin(obliq),
+        eclNormal[1] * Math.cos(obliq) + tiltDir[1] * Math.sin(obliq),
+        eclNormal[2] * Math.cos(obliq) + tiltDir[2] * Math.sin(obliq)
+      );
+      if (Math.abs(dot3(cand, refDir)) < 0.28) {
+        const refProj = [
+          refDir[0] - eclNormal[0] * dot3(refDir, eclNormal),
+          refDir[1] - eclNormal[1] * dot3(refDir, eclNormal),
+          refDir[2] - eclNormal[2] * dot3(refDir, eclNormal),
+        ];
+        if (Math.hypot(...refProj) > 0.05) {
+          tiltDir = normalize3(...refProj);
+          const sign = dot3(eclNormal, refDir) >= 0 ? 1.0 : -1.0;
+          const boostObliq = (25.0 * Math.PI) / 180.0;
+          cand = normalize3(
+            eclNormal[0] * Math.cos(boostObliq) + sign * tiltDir[0] * Math.sin(boostObliq),
+            eclNormal[1] * Math.cos(boostObliq) + sign * tiltDir[1] * Math.sin(boostObliq),
+            eclNormal[2] * Math.cos(boostObliq) + sign * tiltDir[2] * Math.sin(boostObliq)
+          );
+        }
+      }
+      ringNormal = cand;
+    } else {
+      const ringTiltRight = lerp(-0.42, 0.42, bodyRand(s, 0xB22004, j, 0));
+      const ringTiltFront = lerp(0.30, 0.54, bodyRand(s, 0xB22004, j, 1));
+      const refUp = Math.abs(refDir[1]) > 0.94 ? [1.0, 0.0, 0.0] : [0.0, 1.0, 0.0];
+      const rRight = normalize3(...cross3(refUp, refDir));
+      const rUp = normalize3(...cross3(refDir, rRight));
+      ringNormal = normalize3(
+        rUp[0] * 0.86 + rRight[0] * ringTiltRight - refDir[0] * ringTiltFront,
+        rUp[1] * 0.86 + rRight[1] * ringTiltRight - refDir[1] * ringTiltFront,
+        rUp[2] * 0.86 + rRight[2] * ringTiltRight - refDir[2] * ringTiltFront
+      );
+    }
     const seedOffset = Math.floor(bodyRand(s, 0xB22004, j, 2) * 10000);
 
     moons.push({

@@ -993,8 +993,11 @@ class AlienWorldApp {
     const rawDt = (ts - this.lastFrameTs) * 0.001;
     this.lastFrameTs = ts;
     const dt = Math.min(0.05, Math.max(0.001, rawDt));
-    this.time += dt;
-    this.celestialTime += dt * this.timeScale;
+    const paused = !this.flight.active;
+    if (!paused) {
+      this.time += dt;
+      this.celestialTime += dt * this.timeScale;
+    }
 
     // Smooth FPS / frame time telemetry
     const instMs = Math.max(0.5, rawDt * 1000);
@@ -1002,6 +1005,7 @@ class AlienWorldApp {
     this.fpsSmooth = 1000 / this.frameMsSmooth;
 
     // 1. Update upright 6-DOF flight + virtual-joystick steering + zero-memory SDF collision
+    // (When menu is open, flight.update keeps only the gentle scenic camera yaw drift.)
     this.flight.update(dt, this.worldSeed);
 
     const wx = this.flight.worldX;
@@ -1026,7 +1030,9 @@ class AlienWorldApp {
     // 3. Update hybrid stateful SDF-aware creatures & sparse deterministic structures
     const preset = QUALITY_PRESETS[this.qualityKey];
     const viewPreset = VIEW_DISTANCES[this.viewDistanceKey];
-    this.statefulPool.update(dt, this.time, wx, wy, wz, this.worldSeed, forward);
+    if (!paused || this.statefulPool.entities.length === 0) {
+      this.statefulPool.update(paused ? 0 : dt, this.time, wx, wy, wz, this.worldSeed, forward);
+    }
     this._structTimer -= dt;
     if (this._structTimer <= 0) {
       this._structTimer = 0.65;
