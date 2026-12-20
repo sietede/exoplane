@@ -1,0 +1,186 @@
+// Entity Registry & Hybrid Stateful Creature Simulator.
+// To add a new animal/entity: create src/entities/<name>.js and add it to REGISTERED_ENTITIES.
+// Layer 1 (GPU-ambient) scatters thousands of instances in chunk-scatter.wgsl.js.
+// Layer 2 (CPU-stateful below) simulates a fixed pool of SDF-aware creatures around the player.
+
+import jellyFloater from './jelly-floater.js';
+import skyRay from './sky-ray.js';
+import crystalMoth from './crystal-moth.js';
+import sporeMote from './spore-mote.js';
+
+import { REGISTERED_BIOMES, evalBiomeBlend } from '../biomes/index.js';
+import { evalDensity, evalDensityNormal, evalMacroHeight } from '../world/density.js';
+
+export const REGISTERED_ENTITIES = [
+  jellyFloater,
+  skyRay,
+  crystalMoth,
+  sporeMote,
+];
+
+const ENTITY_MAP = new Map(REGISTERED_ENTITIES.map((e) => [e.id, e]));
+
+export function registerAllEntities(meshRegistry) {
+  for (const ent of REGISTERED_ENTITIES) {
+    meshRegistry.register(ent.id, ent.ambientAnimMode, () => ent.buildMesh());
+  }
+}
+
+function smoothstep01(edge0, edge1, x) {
+  const t = Math.max(0.0, Math.min(1.0, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3.0 - 2.0 * t);
+}
+
+export class StatefulEntityPool {
+  constructor(meshRegistry, maxCount = 40) {
+    this.meshRegistry = meshRegistry;
+    this.maxCount = maxCount;
+    this.entities = [];
+    this.spawnRadius = 205.0;
+    this.despawnRadius = 225.0;
+    this._initialized = false;
+  }
+
+  resize(maxCount) {
+    this.maxCount = maxCount;
+    if (this.entities.length > maxCount) {
+      this.entities.length = maxCount;
+    }
+  }
+
+  clear() {
+    this.entities.length = 0;
+    this._initialized = false;
+  }
+
+  _spawnOne(playerX, playerY, playerZ, seed, forwardDir = null, initial = false) {
+    let ang;
+    let dist;
+    if (initial) {
+      // Initial world populate: spread gently across mid-to-far range, never right in your face
+      ang = Math.random() * Math.PI * 2;
+      dist = 58.0 + Math.random() * (this.spawnRadius - 68.0);
+    } else {
+      // Live flight recycling: ALWAYS spawn far out in the mist ring (165..205 m), biased ahead of flight
+      if (forwardDir && Math.random() < 0.72) {
+        const baseAng = Math.atan2(forwardDir[2], forwardDir[0]);
+        ang = baseAng + (Math.random() - 0.5) * 1.9;
+      } else {
+        ang = Math.random() * Math.PI * 2;
+      }
+      dist = 165.0 + Math.random() * (this.spawnRadius - 165.0);
+    }
+
+    const wx = playerX + Math.cos(ang) * dist;
+    const wz = playerZ + Math.sin(ang) * dist;
+
+    const blend = evalBiomeBlend(wx, wz, seed);
+    const biome = REGISTERED_BIOMES[blend.b0];
+    const choices = biome.statefulEntities || [];
+    if (choices.length === 0) return null;
+
+    // Weighted pick from biome's registered stateful creatures
+    let totalW = 0;
+    for (const c of choices) totalW += c.weight ?? 1.0;
+    let r = Math.random() * totalW;
+    let spec = choices[0];
+    for (const c of choices) {
+      r -= c.weight ?? 1.0;
+      if (r <= 0) { spec = c; break; }
+    }
+
+    const plugin = ENTITY_MAP.get(spec.id);
+    const handle = this.meshRegistry.get(spec.id);
+    if (!plugin || !handle || !plugin.updateStateful) return null;
+
+    const { height } = evalMacroHeight(wx, wz, seed);
+    let wy = height + 10.0 + Math.random() * 24.0;
+    if (evalDensity(wx, wy, wz, seed) < 4.0) {
+      wy = height + 22.0;
+    }
+
+    const mixT = Math.random();
+    const color = [
+      spec.colorA[0] + (spec.colorB[0] - spec.colorA[0]) * mixT,
+      spec.colorA[1] + (spec.colorB[1] - spec.colorA[1]) * mixT,
+      spec.colorA[2] + (spec.colorB[2] - spec.colorA[2]) * mixT,
+    ];
+
+    const ent = {
+      plugin,
+      meshId: handle.meshId,
+      animMode: plugin.statefulAnimMode,
+      wx, wy, wz,
+      vx: 0, vy: 0, vz: 0,
+      yaw: Math.random() * Math.PI * 2,
+      pitch: 0,
+      scale: 1.0,
+      baseScale: 1.0,
+      age: initial ? 3.0 : 0.0,
+      speed: 5.0,
+      phase: Math.random() * Math.PI * 2,
+      orbitRadius: 0,
+      color,
+      glow: spec.glow ?? 1.8,
+    };
+
+    if (plugin.initStateful) {
+      plugin.initStateful(ent, Math.random);
+    }
+    ent.baseScale = ent.scale;
+    if (!initial) {
+      ent.scale = 0.001;
+    }
+    return ent;
+  }
+
+  update(dt, time, playerX, playerY, playerZ, seed, forwardDir = null) {
+    const env = {
+      time,
+      evalDensity: (x, y, z) => evalDensity(x, y, z, seed),
+      evalNormal: (x, y, z) => evalDensityNormal(x, y, z, seed, 0.7),
+    };
+
+    // Populate initial flock once around spawn so the sky feels alive immediately
+    if (!this._initialized) {
+      this._initialized = true;
+      for (let i = 0; i < this.maxCount; i++) {
+        const ent = this._spawnOne(playerX, playerY, playerZ, seed, forwardDir, true);
+        if (ent) this.entities.push(ent);
+      }
+    }
+
+    const despawnSq = this.despawnRadius * this.despawnRadius;
+    for (let i = this.entities.length - 1; i >= 0; i--) {
+      const e = this.entities[i];
+      e.age += dt;
+      e.plugin.updateStateful(e, dt, env);
+      const dx = e.wx - playerX;
+      const dz = e.wz - playerZ;
+      const dSq = dx * dx + dz * dz;
+      if (dSq > despawnSq) {
+        // Recycle slot far out in the outer mist ring (never near camera!)
+        const replacement = this._spawnOne(playerX, playerY, playerZ, seed, forwardDir, false);
+        if (replacement) {
+          this.entities[i] = replacement;
+        } else {
+          this.entities.splice(i, 1);
+        }
+      } else {
+        // Smooth spawn-in & outer-edge distance fade eliminates pop-in/out
+        const dist = Math.sqrt(dSq);
+        const ageFade = smoothstep01(0.0, 2.0, e.age);
+        const edgeFade = 1.0 - smoothstep01(this.despawnRadius - 35.0, this.despawnRadius, dist);
+        e.scale = Math.max(0.001, e.baseScale * ageFade * edgeFade);
+      }
+    }
+
+    // Gently top up pool strictly in outer ring if quality preset increased
+    let spawned = 0;
+    while (this.entities.length < this.maxCount && spawned < 2) {
+      const ent = this._spawnOne(playerX, playerY, playerZ, seed, forwardDir, false);
+      if (ent) this.entities.push(ent);
+      spawned++;
+    }
+  }
+}

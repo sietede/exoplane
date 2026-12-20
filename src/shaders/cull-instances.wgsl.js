@@ -1,0 +1,137 @@
+// Per-frame GPU Instance Culling & Per-MeshId Compaction Compute Shader.
+// Transforms chunk-scattered instances + dynamic CPU entities/structures into camera-relative space,
+// frustum-culls them, and compacts them into contiguous per-meshId draw buffers so ALL flora,
+// structures, and creatures render in just M drawIndexedIndirect calls total.
+
+import { COMMON_WGSL } from './common.wgsl.js';
+
+export const CULL_INSTANCES_WGSL = /* wgsl */ `
+${COMMON_WGSL}
+
+struct ActiveChunkMeta {
+  offsetRel: vec4<f32>, // xyz = (chunkCoord - originChunk) * CHUNK_WORLD_SIZE, w = unused
+  info: vec4<u32>,      // x = slot, y = instCount, z = maxDistSq bits, w = unused
+};
+
+struct CullUniforms {
+  chunkCount: u32,
+  dynamicCount: u32,
+  meshCount: u32,
+  pad: u32,
+  maxDist: f32,
+  pad1: f32,
+  pad2: f32,
+  pad3: f32,
+  frustumPlanes: array<vec4<f32>, 6>,
+};
+
+struct MeshIndirectAtomic {
+  indexCount: u32,
+  instanceCount: atomic<u32>,
+  firstIndex: u32,
+  baseVertex: i32,
+  firstInstance: u32,
+};
+
+struct SlotCountersRead {
+  vertCount: u32,
+  instCount: u32,
+  pad0: u32,
+  pad1: u32,
+};
+
+@group(0) @binding(0) var<uniform> u: GlobalUniforms;
+@group(0) @binding(1) var<uniform> cull: CullUniforms;
+@group(0) @binding(2) var<storage, read> activeChunks: array<ActiveChunkMeta>;
+@group(0) @binding(3) var<storage, read> slotInstances: array<InstanceGpuData>;
+@group(0) @binding(4) var<storage, read> dynamicInstances: array<InstanceGpuData>;
+@group(0) @binding(5) var<storage, read_write> visibleInstances: array<InstanceGpuData>;
+@group(0) @binding(6) var<storage, read_write> meshIndirect: array<MeshIndirectAtomic>;
+@group(0) @binding(7) var<storage, read> slotCounters: array<SlotCountersRead>;
+
+fn inFrustum(pos: vec3<f32>, radius: f32) -> bool {
+  for (var i: u32 = 0u; i < 6u; i = i + 1u) {
+    let p = cull.frustumPlanes[i];
+    if (dot(p.xyz, pos) + p.w < -radius) {
+      return false;
+    }
+  }
+  return true;
+}
+
+@compute @workgroup_size(64)
+fn cullChunkInstances(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let chunkIdx = gid.y;
+  let localIdx = gid.x;
+  if (chunkIdx >= cull.chunkCount || localIdx >= MAX_INSTANCES_PER_SLOT) {
+    return;
+  }
+
+  let cm = activeChunks[chunkIdx];
+  let slot = cm.info.x;
+  let instCount = min(slotCounters[slot].instCount, MAX_INSTANCES_PER_SLOT);
+  if (localIdx >= instCount) {
+    return;
+  }
+
+  var inst = slotInstances[slot * MAX_INSTANCES_PER_SLOT + localIdx];
+  let relPos = inst.posScale.xyz + cm.offsetRel.xyz;
+
+  // Distance cull
+  let toCam = relPos - u.cameraLocal.xyz;
+  let distSq = dot(toCam, toCam);
+  let packedMeta = bitcast<u32>(inst.rotAndMeta.w);
+  let meshId = packedMeta & 0xFFu;
+  let orbitR = f32((packedMeta >> 16u) & 0xFFu);
+  if (meshId >= cull.meshCount) {
+    return;
+  }
+  let maxD = cull.maxDist;
+  if (distSq > maxD * maxD) {
+    return;
+  }
+
+  // Frustum cull (generous shadow-caster margin within 175 m so off-screen overhead creatures still cast shadows)
+  let shadowPad = select(0.0, 38.0, distSq < 175.0 * 175.0);
+  let boundR = inst.posScale.w * 4.5 + orbitR + 2.0 + shadowPad;
+  if (!inFrustum(relPos, boundR)) {
+    return;
+  }
+
+  let outIdx = atomicAdd(&meshIndirect[meshId].instanceCount, 1u);
+  if (outIdx >= MAX_VISIBLE_PER_MESH) {
+    atomicStore(&meshIndirect[meshId].instanceCount, MAX_VISIBLE_PER_MESH);
+    return;
+  }
+
+  inst.posScale = vec4<f32>(relPos, inst.posScale.w);
+  visibleInstances[meshId * MAX_VISIBLE_PER_MESH + outIdx] = inst;
+}
+
+@compute @workgroup_size(64)
+fn appendDynamic(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let idx = gid.x;
+  if (idx >= cull.dynamicCount) {
+    return;
+  }
+  let inst = dynamicInstances[idx];
+  let packedMeta = bitcast<u32>(inst.rotAndMeta.w);
+  let meshId = packedMeta & 0xFFu;
+  if (meshId >= cull.meshCount) {
+    return;
+  }
+  let relPos = inst.posScale.xyz;
+  let toCam = relPos - u.cameraLocal.xyz;
+  let distSq = dot(toCam, toCam);
+  let shadowPad = select(0.0, 42.0, distSq < 185.0 * 185.0);
+  if (!inFrustum(relPos, inst.posScale.w * 12.0 + 6.0 + shadowPad)) {
+    return;
+  }
+  let outIdx = atomicAdd(&meshIndirect[meshId].instanceCount, 1u);
+  if (outIdx >= MAX_VISIBLE_PER_MESH) {
+    atomicStore(&meshIndirect[meshId].instanceCount, MAX_VISIBLE_PER_MESH);
+    return;
+  }
+  visibleInstances[meshId * MAX_VISIBLE_PER_MESH + outIdx] = inst;
+}
+`;

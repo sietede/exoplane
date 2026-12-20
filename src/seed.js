@@ -1,0 +1,181 @@
+// Deterministic integer lattice hashing & seed utilities.
+// Exact bit-for-bit mirror of the WGSL hash functions in shaders/common.wgsl.js.
+
+export function fnv1a32(str) {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h >>> 0;
+}
+
+export function parseSeedInput(raw) {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return randomSeed();
+  if (/^\d+$/.test(trimmed)) {
+    return (Number(trimmed) >>> 0);
+  }
+  return fnv1a32(trimmed);
+}
+
+export function randomSeed() {
+  return (100000 + Math.floor(Math.random() * 8999999)) >>> 0;
+}
+
+export function readSeedFromUrl() {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const s = params.get('seed');
+    if (s !== null && s.trim() !== '') {
+      return parseSeedInput(s);
+    }
+  } catch {
+    // Ignore when running under non-HTTP contexts
+  }
+  return null;
+}
+
+export function syncSeedToUrl(seed) {
+  try {
+    const url = new URL(window.location.href);
+    url.searchParams.set('seed', String(seed >>> 0));
+    window.history.replaceState(null, '', url.toString());
+  } catch {
+    // Ignore on file:// origins where replaceState may be restricted
+  }
+}
+
+// PCG-style 32-bit integer finalizer matching WGSL pcg32()
+export function pcg32(v) {
+  let state = (Math.imul(v >>> 0, 747796405) + 2891336453) >>> 0;
+  const shift = ((state >>> 28) + 4) >>> 0;
+  let word = Math.imul(((state >>> shift) ^ state) >>> 0, 277803737) >>> 0;
+  return ((word >>> 22) ^ word) >>> 0;
+}
+
+export function hash2i(x, z, seed) {
+  let h = (seed >>> 0) ^ Math.imul(x | 0, 374761393);
+  h = pcg32(h >>> 0);
+  h ^= Math.imul(z | 0, 668265263);
+  return pcg32(h >>> 0);
+}
+
+export function hash3i(x, y, z, seed) {
+  let h = (seed >>> 0) ^ Math.imul(x | 0, 374761393);
+  h = pcg32(h >>> 0);
+  h ^= Math.imul(y | 0, 668265263);
+  h = pcg32(h >>> 0);
+  h ^= Math.imul(z | 0, 2147483647);
+  return pcg32(h >>> 0);
+}
+
+export function hashToFloat01(u) {
+  return (u >>> 8) * (1.0 / 16777216.0);
+}
+
+export function hashToSigned(u) {
+  return hashToFloat01(u) * 2.0 - 1.0;
+}
+
+// Smooth quintic interpolation curve
+function fade(t) {
+  return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+}
+
+function lerp(a, b, t) {
+  return a + (b - a) * t;
+}
+
+// Integer-lattice 2D value noise in [-1, 1], immune to large-coordinate precision loss
+export function noise2D(x, z, seed) {
+  const ix = Math.floor(x);
+  const iz = Math.floor(z);
+  const fx = x - ix;
+  const fz = z - iz;
+  const ux = fade(fx);
+  const uz = fade(fz);
+
+  const a = hashToSigned(hash2i(ix, iz, seed));
+  const b = hashToSigned(hash2i(ix + 1, iz, seed));
+  const c = hashToSigned(hash2i(ix, iz + 1, seed));
+  const d = hashToSigned(hash2i(ix + 1, iz + 1, seed));
+
+  return lerp(lerp(a, b, ux), lerp(c, d, ux), uz);
+}
+
+// Integer-lattice 3D value noise in [-1, 1]
+export function noise3D(x, y, z, seed) {
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  const iz = Math.floor(z);
+  const fx = x - ix;
+  const fy = y - iy;
+  const fz = z - iz;
+  const ux = fade(fx);
+  const uy = fade(fy);
+  const uz = fade(fz);
+
+  const n000 = hashToSigned(hash3i(ix, iy, iz, seed));
+  const n100 = hashToSigned(hash3i(ix + 1, iy, iz, seed));
+  const n010 = hashToSigned(hash3i(ix, iy + 1, iz, seed));
+  const n110 = hashToSigned(hash3i(ix + 1, iy + 1, iz, seed));
+  const n001 = hashToSigned(hash3i(ix, iy, iz + 1, seed));
+  const n101 = hashToSigned(hash3i(ix + 1, iy, iz + 1, seed));
+  const n011 = hashToSigned(hash3i(ix, iy + 1, iz + 1, seed));
+  const n111 = hashToSigned(hash3i(ix + 1, iy + 1, iz + 1, seed));
+
+  const nx00 = lerp(n000, n100, ux);
+  const nx10 = lerp(n010, n110, ux);
+  const nx01 = lerp(n001, n101, ux);
+  const nx11 = lerp(n011, n111, ux);
+
+  const nxy0 = lerp(nx00, nx10, uy);
+  const nxy1 = lerp(nx01, nx11, uy);
+
+  return lerp(nxy0, nxy1, uz);
+}
+
+export function fbm2D(x, z, seed, octaves = 4) {
+  let sum = 0.0;
+  let amp = 0.5;
+  let freq = 1.0;
+  let norm = 0.0;
+  for (let i = 0; i < octaves; i++) {
+    sum += amp * noise2D(x * freq, z * freq, (seed + i * 1013) >>> 0);
+    norm += amp;
+    freq *= 2.03;
+    amp *= 0.5;
+  }
+  return sum / norm;
+}
+
+export function ridged2D(x, z, seed, octaves = 4) {
+  let sum = 0.0;
+  let amp = 0.5;
+  let freq = 1.0;
+  let norm = 0.0;
+  for (let i = 0; i < octaves; i++) {
+    const raw = noise2D(x * freq, z * freq, (seed + i * 1571) >>> 0);
+    const n = Math.max(0.0, Math.min(1.0, (1.0 - Math.sqrt(raw * raw + 0.036)) / 0.81));
+    sum += amp * n * n;
+    norm += amp;
+    freq *= 2.07;
+    amp *= 0.5;
+  }
+  return sum / norm;
+}
+
+export function fbm3D(x, y, z, seed, octaves = 3) {
+  let sum = 0.0;
+  let amp = 0.5;
+  let freq = 1.0;
+  let norm = 0.0;
+  for (let i = 0; i < octaves; i++) {
+    sum += amp * noise3D(x * freq, y * freq, z * freq, (seed + i * 2027) >>> 0);
+    norm += amp;
+    freq *= 2.02;
+    amp *= 0.5;
+  }
+  return sum / norm;
+}

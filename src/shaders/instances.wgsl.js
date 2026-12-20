@@ -1,0 +1,254 @@
+// Unified Instanced Renderer for all MeshHandles:
+// Procedural flora, glowing crystals, alien structures, GPU-ambient critters & CPU-stateful creatures.
+// Supports 8 GPU animation modes with zero per-instance CPU overhead.
+
+import { COMMON_WGSL } from './common.wgsl.js';
+
+export const INSTANCES_WGSL = /* wgsl */ `
+${COMMON_WGSL}
+
+struct MeshDrawUniform {
+  baseInstanceOffset: u32,
+  pad0: u32,
+  pad1: u32,
+  pad2: u32,
+};
+
+@group(0) @binding(0) var<uniform> u: GlobalUniforms;
+@group(0) @binding(1) var<storage, read> visibleInstances: array<InstanceGpuData>;
+@group(0) @binding(2) var shadowMap: texture_depth_2d;
+@group(0) @binding(3) var shadowSampler: sampler_comparison;
+@group(1) @binding(0) var<uniform> meshDraw: MeshDrawUniform;
+
+struct VSIn {
+  @location(0) pos: vec3<f32>,
+  @location(1) normal: vec3<f32>,
+  @location(2) glowAnim: vec2<f32>, // x = glowMask, y = animWeight
+};
+
+struct VSOut {
+  @builtin(position) clipPos: vec4<f32>,
+  @location(0) relPos: vec3<f32>,
+  @location(1) normal: vec3<f32>,
+  @location(2) color: vec3<f32>,
+  @location(3) glowInfo: vec3<f32>, // x = glowMask, y = glowStrength, z = height/rootShade (0..1)
+  @location(4) worldY: f32,
+};
+
+struct InstTransform {
+  relPos: vec3<f32>,
+  normal: vec3<f32>,
+  color: vec3<f32>,
+  glow: f32,
+};
+
+fn rotY(v: vec3<f32>, a: f32) -> vec3<f32> {
+  let c = cos(a);
+  let s = sin(a);
+  return vec3<f32>(v.x * c + v.z * s, v.y, -v.x * s + v.z * c);
+}
+
+fn rotX(v: vec3<f32>, a: f32) -> vec3<f32> {
+  let c = cos(a);
+  let s = sin(a);
+  return vec3<f32>(v.x, v.y * c - v.z * s, v.y * s + v.z * c);
+}
+
+fn rotZ(v: vec3<f32>, a: f32) -> vec3<f32> {
+  let c = cos(a);
+  let s = sin(a);
+  return vec3<f32>(v.x * c - v.y * s, v.x * s + v.y * c, v.z);
+}
+
+fn evalInstanceTransform(v: VSIn, instIdx: u32, forShadow: bool) -> InstTransform {
+  let inst = visibleInstances[meshDraw.baseInstanceOffset + instIdx];
+  let t = u.cameraLocal.w;
+
+  let basePos = inst.posScale.xyz;
+  let camDist = length(basePos - u.cameraLocal.xyz);
+  // Smooth outer distance scale-in eliminates pop-in when chunks & distant props enter view
+  let outerFade = 1.0 - smoothstep(u.skyHorizon.w * 0.74, u.skyHorizon.w * 0.96, camDist);
+  var scale = inst.posScale.w * outerFade;
+
+  var yaw = inst.rotAndMeta.x;
+  var pitch = inst.rotAndMeta.y;
+  let phase = inst.rotAndMeta.z;
+  let packedMeta = bitcast<u32>(inst.rotAndMeta.w);
+  let animMode = (packedMeta >> 8u) & 0xFFu;
+  let orbitR = f32((packedMeta >> 16u) & 0xFFu);
+
+  if (forShadow) {
+    // Tiny glowing dust motes never cast opaque shadows
+    if (animMode == 5u) {
+      scale = 0.0;
+    } else if (animMode >= 3u) {
+      // Flying critters cast sleek proportional shadows nearby that diffuse smoothly when viewed from high altitude
+      let highFade = 1.0 - smoothstep(75.0, 135.0, camDist);
+      scale = scale * 0.60 * highFade;
+    }
+  }
+
+  var localP = v.pos;
+  var localN = v.normal;
+  var worldOffset = vec3<f32>(0.0);
+  var bankRoll: f32 = 0.0;
+  let aw = v.glowAnim.y;
+
+  // Animation Mode 1: Ground flora wind sway
+  if (animMode == 1u) {
+    let w1 = sin(t * 1.9 + phase + basePos.x * 0.12) * 0.18 * aw;
+    let w2 = cos(t * 1.4 + phase * 1.3 + basePos.z * 0.12) * 0.14 * aw;
+    localP.x = localP.x + w1;
+    localP.z = localP.z + w2;
+  }
+  // Animation Mode 2: Ceiling hanging tendril sway
+  else if (animMode == 2u) {
+    let sw = sin(t * 1.35 + phase) * 0.24 * aw;
+    let sw2 = cos(t * 1.05 + phase * 1.7) * 0.18 * aw;
+    localP.x = localP.x + sw;
+    localP.z = localP.z + sw2;
+  }
+  // Animation Mode 3: Hovering pulsing jelly-floater (GPU-ambient)
+  else if (animMode == 3u) {
+    let spd = max(pitch, 0.3);
+    let pulse = sin(t * 2.6 * spd + phase);
+    localP.x = localP.x * (1.0 + pulse * 0.14 * aw);
+    localP.z = localP.z * (1.0 + pulse * 0.14 * aw);
+    localP.y = localP.y * (1.0 - pulse * 0.08 * aw);
+    let ang = t * 0.35 * spd + phase;
+    worldOffset = vec3<f32>(
+      cos(ang) * orbitR * 0.45,
+      sin(t * 1.25 * spd + phase) * 2.4,
+      sin(ang * 1.3) * orbitR * 0.45
+    );
+    pitch = 0.0;
+  }
+  // Animation Mode 4: Looping wing-flapping sky-ray / crystal-moth (GPU-ambient)
+  else if (animMode == 4u) {
+    let spd = max(pitch, 0.4);
+    let flapFreq = select(5.5, 16.0, inst.posScale.w < 1.15);
+    localP.y = localP.y + sin(t * flapFreq + phase) * 0.36 * aw;
+    let ang = t * 0.42 * spd + phase;
+    let rad = max(orbitR, 6.0);
+    worldOffset = vec3<f32>(
+      cos(ang) * rad,
+      sin(ang * 2.0 + phase) * 3.2,
+      sin(ang) * rad
+    );
+    let vx = -sin(ang) * rad;
+    let vz =  cos(ang) * rad;
+    yaw = atan2(vx, vz);
+    pitch = -cos(ang * 2.0 + phase) * 0.14;
+    bankRoll = 0.28;
+  }
+  // Animation Mode 5: Continuous harmonic drifting spore / dust mote (zero fract() teleport!)
+  else if (animMode == 5u) {
+    let spd = max(pitch, 0.3);
+    let rad = max(orbitR, 3.0);
+    worldOffset = vec3<f32>(
+      sin(t * 0.52 * spd + phase) * rad * 0.62,
+      sin(t * 0.68 * spd + phase * 1.9) * 2.6 + cos(t * 0.31 * spd + phase * 0.7) * 1.8,
+      cos(t * 0.46 * spd + phase * 1.3) * rad * 0.62
+    );
+    pitch = 0.0;
+  }
+  // Animation Mode 6: CPU-stateful winged creature (position/yaw/pitch driven by SDF-aware AI)
+  else if (animMode == 6u) {
+    let flapFreq = select(5.0, 17.0, inst.posScale.w < 1.1);
+    localP.y = localP.y + sin(t * flapFreq + phase) * 0.42 * aw;
+  }
+  // Animation Mode 7: CPU-stateful pulsing floating creature
+  else if (animMode == 7u) {
+    let pulse = sin(t * 2.4 + phase);
+    localP.x = localP.x * (1.0 + pulse * 0.14 * aw);
+    localP.z = localP.z * (1.0 + pulse * 0.14 * aw);
+  }
+
+  localP = rotY(rotX(rotZ(localP, bankRoll), pitch), yaw) * scale;
+  localN = normalize(rotY(rotX(rotZ(localN, bankRoll), pitch), yaw));
+
+  return InstTransform(basePos + worldOffset + localP, localN, inst.colorGlow.rgb, inst.colorGlow.w);
+}
+
+// Depth-only shadow caster pass for all flora, crystals, structures & animated flying creatures
+@vertex
+fn vs_shadow(v: VSIn, @builtin(instance_index) instIdx: u32) -> @builtin(position) vec4<f32> {
+  let tr = evalInstanceTransform(v, instIdx, true);
+  return u.shadowViewProj * vec4<f32>(tr.relPos, 1.0);
+}
+
+@vertex
+fn vs_main(v: VSIn, @builtin(instance_index) instIdx: u32) -> VSOut {
+  let tr = evalInstanceTransform(v, instIdx, false);
+  let worldY = tr.relPos.y + f32(u.originChunk.y) * CHUNK_WORLD_SIZE;
+  let rootShade = clamp(abs(v.pos.y) * 0.55 + 0.28, 0.22, 1.0);
+
+  var out: VSOut;
+  out.clipPos = u.viewProj * vec4<f32>(tr.relPos, 1.0);
+  out.relPos = tr.relPos;
+  out.normal = tr.normal;
+  out.color = tr.color;
+  out.glowInfo = vec3<f32>(v.glowAnim.x, tr.glow, rootShade);
+  out.worldY = worldY;
+  return out;
+}
+
+fn sampleInstShadow(relPos: vec3<f32>, nrm: vec3<f32>) -> f32 {
+  if (u.fogColor.w < 0.5) {
+    return 1.0;
+  }
+  let biasedPos = relPos + nrm * 0.28 + u.sunDir.xyz * 0.32;
+  let sc = u.shadowViewProj * vec4<f32>(biasedPos, 1.0);
+  let ndc = sc.xyz / sc.w;
+  let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+  let depth = ndc.z;
+  let edgeDist = max(abs(ndc.x), abs(ndc.y));
+  if (edgeDist >= 0.99 || depth <= 0.0 || depth >= 1.0) {
+    return 1.0;
+  }
+  let sampleUV = clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0));
+  let s = textureSampleCompareLevel(shadowMap, shadowSampler, sampleUV, depth - 0.0022);
+  let fade = smoothstep(0.84, 0.99, edgeDist);
+  return mix(s, 1.0, fade);
+}
+
+@fragment
+fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
+  let nrm = normalize(in.normal);
+  let toCam = u.cameraLocal.xyz - in.relPos;
+  let dist = length(toCam);
+  let viewDir = -toCam / max(dist, 0.001);
+
+  let sunDir = u.sunDir.xyz;
+  let shadow = sampleInstShadow(in.relPos, nrm);
+  let wrap = max(0.0, (dot(nrm, sunDir) + 0.38) / 1.38);
+  let backlit = pow(max(1e-5, dot(viewDir, sunDir)), 3.2) * 0.34;
+
+  // Crisp specular glint on crystal facets & glossy alien caps (occluded in shadow!)
+  let halfVec = normalize(sunDir - viewDir);
+  let spec = pow(max(1e-5, dot(nrm, halfVec)), 44.0) * 0.58 * shadow;
+
+  // Soft translucent rim light gives sky-rays, jellyfish & flora dimensional silhouettes from below
+  let fresnel = pow(max(1e-5, 1.0 - abs(dot(nrm, -viewDir))), 2.8);
+  let rim = (in.color * 0.55 + u.skyHorizon.rgb * 0.45) * fresnel * 0.40;
+
+  let hemiT = nrm.y * 0.5 + 0.5;
+  let ambient = mix(u.ambientGround.rgb * 1.15, u.ambientSky.rgb, hemiT) * 0.72;
+
+  // Base-to-tip root darkening gives rooted 3D volume (dark stalks/bases, bright tips)
+  let rootAO = in.glowInfo.z;
+  let baseAlbedo = in.color * (0.34 + 0.66 * rootAO);
+  let baseLit = baseAlbedo * (u.sunTint.rgb * (wrap * 1.32 + backlit) * shadow + ambient) + u.sunTint.rgb * spec + rim;
+
+  // Saturated hue-preserving bioluminescent glow (shines dramatically inside canyon/cliff shadows!)
+  let glowMask = pow(max(1e-5, in.glowInfo.x), 2.15);
+  let pulse = 0.86 + 0.14 * sin(u.cameraLocal.w * 2.0 + in.relPos.x * 0.22);
+  let glowIntensity = min(in.glowInfo.y, 2.2) * 0.62;
+  let vividTint = pow(max(in.color, vec3<f32>(0.02)), vec3<f32>(1.18));
+  let emissive = vividTint * (glowMask * glowIntensity * pulse);
+
+  var color = baseLit * (1.0 - glowMask * 0.36) + emissive;
+  color = applyAerialFog(color, dist, viewDir, in.worldY, u);
+  return vec4<f32>(color, 1.0);
+}
+`;

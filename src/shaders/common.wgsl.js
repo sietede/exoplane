@@ -1,0 +1,457 @@
+// Shared WGSL structs, integer lattice hashes, 2D/3D noise, Rendezvous Power-Voronoi,
+// grounded 3D SDF density, and atmospheric fog helpers.
+// Exact mathematical mirror of src/seed.js, src/biomes/index.js, and src/world/density.js.
+
+export const COMMON_WGSL = /* wgsl */ `
+const CHUNK_VOXELS: u32 = 32u;
+const DENSITY_GRID: u32 = 36u;
+const CELL_GRID: u32 = 33u;
+const VOXEL_SIZE: f32 = 1.5;
+const CHUNK_WORLD_SIZE: f32 = 48.0;
+const BIOME_CELL_SIZE: f32 = 520.0;
+const MAX_VERTS_PER_SLOT: u32 = 12288u;
+const MAX_INDICES_PER_SLOT: u32 = 57344u;
+const MAX_INSTANCES_PER_SLOT: u32 = 512u;
+const MAX_VISIBLE_PER_MESH: u32 = 6144u;
+
+struct GlobalUniforms {
+  viewProj: mat4x4<f32>,
+  invViewProj: mat4x4<f32>,
+  shadowViewProj: mat4x4<f32>,
+  cameraLocal: vec4<f32>,   // xyz = pos relative to originChunk, w = time
+  originChunk: vec4<i32>,   // xyz = integer render origin chunk, w = unused
+  sunDir: vec4<f32>,        // xyz = normalized dir TO sun, w = sunIntensity
+  fogParams: vec4<f32>,     // x = fogStart, y = fogEnd, z = fogDensity, w = extendedHorizon (0/1)
+  screenParams: vec4<f32>,  // x = width, y = height, z = near, w = far
+  worldParams: vec4<u32>,   // x = worldSeed, y = biomeCount, z = ruleCount, w = volumetricsSteps
+  skyZenith: vec4<f32>,     // rgb, w = caveEnclosure (0..1)
+  skyHorizon: vec4<f32>,    // rgb, w = voxelLoadRadiusMeters
+  fogColor: vec4<f32>,      // rgb, w = shadowEnabled (0/1)
+  sunTint: vec4<f32>,       // rgb, w = bloomStrength
+  ambientSky: vec4<f32>,    // rgb, w = exposure
+  ambientGround: vec4<f32>, // rgb, w = scatterDensityScale
+};
+
+struct BiomeGpuData {
+  meta0: vec4<u32>,         // x = idHash, y = propRuleStart, z = propRuleCount, w = ambientStart | (ambientCount << 16)
+  meta1: vec4<f32>,         // x = rarity, y = baseHeight, z = hillAmp, w = hillFreq
+  sculpt0: vec4<f32>,       // x = ridgeWeight, y = terraceStrength, z = spireStrength, w = overhangStrength
+  sculpt1: vec4<f32>,       // x = archStrength, y = caveDensity, z = warpAmp, w = strataScale
+  rockPrimary: vec4<f32>,   // rgb, w = roughness
+  rockSecondary: vec4<f32>, // rgb, w = emissiveStrength
+  creviceColor: vec4<f32>,  // rgb, w = fogDensity
+  topCoverColor: vec4<f32>, // rgb
+  emissiveColor: vec4<f32>, // rgb
+  skyZenith: vec4<f32>,     // rgb
+  skyHorizon: vec4<f32>,    // rgb
+  fogColor: vec4<f32>,      // rgb
+};
+
+struct ScatterRuleGpu {
+  ruleMeta: vec4<u32>,      // x = meshId, y = placementMode (0=ground,1=ceil,2=air), z = animMode, w = flags
+  params: vec4<f32>,        // x = density, y = scaleMin, z = scaleMax, w = glow
+  colorA: vec4<f32>,        // rgb, w = speed
+  colorB: vec4<f32>,        // rgb, w = orbitRadius
+};
+
+struct TerrainVertex {
+  posAndAO: vec4<f32>,      // xyz = chunk-local pos (m), w = voxelAO
+  normalAndBiome: vec4<f32>,// xyz = unit normal, w = bitcast<f32>(packedBiome)
+};
+
+struct InstanceGpuData {
+  posScale: vec4<f32>,      // xyz = local or camera-relative pos, w = scale
+  rotAndMeta: vec4<f32>,    // x = yaw, y = pitch, z = phase/speed, w = bitcast<f32>(packedMeta)
+  colorGlow: vec4<f32>,     // rgb = linear tint, w = glow
+};
+
+// ---------------- Deterministic Integer Hashing (exact mirror of src/seed.js) ----------------
+
+fn pcg32(v: u32) -> u32 {
+  let state: u32 = v * 747796405u + 2891336453u;
+  let shift: u32 = (state >> 28u) + 4u;
+  let word: u32 = ((state >> shift) ^ state) * 277803737u;
+  return (word >> 22u) ^ word;
+}
+
+fn hash2i(x: i32, z: i32, seed: u32) -> u32 {
+  var h: u32 = seed ^ (bitcast<u32>(x) * 374761393u);
+  h = pcg32(h);
+  h = h ^ (bitcast<u32>(z) * 668265263u);
+  return pcg32(h);
+}
+
+fn hash3i(x: i32, y: i32, z: i32, seed: u32) -> u32 {
+  var h: u32 = seed ^ (bitcast<u32>(x) * 374761393u);
+  h = pcg32(h);
+  h = h ^ (bitcast<u32>(y) * 668265263u);
+  h = pcg32(h);
+  h = h ^ (bitcast<u32>(z) * 2147483647u);
+  return pcg32(h);
+}
+
+fn hashToFloat01(u: u32) -> f32 {
+  return f32(u >> 8u) * (1.0 / 16777216.0);
+}
+
+fn hashToSigned(u: u32) -> f32 {
+  return hashToFloat01(u) * 2.0 - 1.0;
+}
+
+fn fadeCurve(t: f32) -> f32 {
+  return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+}
+
+fn noise2D(x: f32, z: f32, seed: u32) -> f32 {
+  let fx0 = floor(x);
+  let fz0 = floor(z);
+  let ix = i32(fx0);
+  let iz = i32(fz0);
+  let ux = fadeCurve(x - fx0);
+  let uz = fadeCurve(z - fz0);
+
+  let a = hashToSigned(hash2i(ix,     iz,     seed));
+  let b = hashToSigned(hash2i(ix + 1, iz,     seed));
+  let c = hashToSigned(hash2i(ix,     iz + 1, seed));
+  let d = hashToSigned(hash2i(ix + 1, iz + 1, seed));
+  return mix(mix(a, b, ux), mix(c, d, ux), uz);
+}
+
+fn noise3D(x: f32, y: f32, z: f32, seed: u32) -> f32 {
+  let fx0 = floor(x);
+  let fy0 = floor(y);
+  let fz0 = floor(z);
+  let ix = i32(fx0);
+  let iy = i32(fy0);
+  let iz = i32(fz0);
+  let ux = fadeCurve(x - fx0);
+  let uy = fadeCurve(y - fy0);
+  let uz = fadeCurve(z - fz0);
+
+  let n000 = hashToSigned(hash3i(ix,     iy,     iz,     seed));
+  let n100 = hashToSigned(hash3i(ix + 1, iy,     iz,     seed));
+  let n010 = hashToSigned(hash3i(ix,     iy + 1, iz,     seed));
+  let n110 = hashToSigned(hash3i(ix + 1, iy + 1, iz,     seed));
+  let n001 = hashToSigned(hash3i(ix,     iy,     iz + 1, seed));
+  let n101 = hashToSigned(hash3i(ix + 1, iy,     iz + 1, seed));
+  let n011 = hashToSigned(hash3i(ix,     iy + 1, iz + 1, seed));
+  let n111 = hashToSigned(hash3i(ix + 1, iy + 1, iz + 1, seed));
+
+  let nx00 = mix(n000, n100, ux);
+  let nx10 = mix(n010, n110, ux);
+  let nx01 = mix(n001, n101, ux);
+  let nx11 = mix(n011, n111, ux);
+  return mix(mix(nx00, nx10, uy), mix(nx01, nx11, uy), uz);
+}
+
+fn fbm2D(x: f32, z: f32, seed: u32, octaves: i32) -> f32 {
+  var sum: f32 = 0.0;
+  var amp: f32 = 0.5;
+  var freq: f32 = 1.0;
+  var norm: f32 = 0.0;
+  for (var i: i32 = 0; i < octaves; i = i + 1) {
+    sum = sum + amp * noise2D(x * freq, z * freq, seed + u32(i) * 1013u);
+    norm = norm + amp;
+    freq = freq * 2.03;
+    amp = amp * 0.5;
+  }
+  return sum / norm;
+}
+
+fn ridged2D(x: f32, z: f32, seed: u32, octaves: i32) -> f32 {
+  var sum: f32 = 0.0;
+  var amp: f32 = 0.5;
+  var freq: f32 = 1.0;
+  var norm: f32 = 0.0;
+  for (var i: i32 = 0; i < octaves; i = i + 1) {
+    let raw = noise2D(x * freq, z * freq, seed + u32(i) * 1571u);
+    let n = clamp((1.0 - sqrt(raw * raw + 0.036)) / 0.81, 0.0, 1.0);
+    sum = sum + amp * n * n;
+    norm = norm + amp;
+    freq = freq * 2.07;
+    amp = amp * 0.5;
+  }
+  return sum / norm;
+}
+
+fn fbm3D(x: f32, y: f32, z: f32, seed: u32, octaves: i32) -> f32 {
+  var sum: f32 = 0.0;
+  var amp: f32 = 0.5;
+  var freq: f32 = 1.0;
+  var norm: f32 = 0.0;
+  for (var i: i32 = 0; i < octaves; i = i + 1) {
+    sum = sum + amp * noise3D(x * freq, y * freq, z * freq, seed + u32(i) * 2027u);
+    norm = norm + amp;
+    freq = freq * 2.02;
+    amp = amp * 0.5;
+  }
+  return sum / norm;
+}
+
+struct BiomeBlend {
+  b0: u32,
+  b1: u32,
+  b2: u32,
+  w0: f32,
+  w1: f32,
+  w2: f32,
+};
+
+struct BlendedTerrain {
+  baseHeight: f32,
+  hillAmp: f32,
+  hillFreq: f32,
+  ridgeWeight: f32,
+  terraceStrength: f32,
+  spireStrength: f32,
+  overhangStrength: f32,
+  archStrength: f32,
+  caveDensity: f32,
+  warpAmp: f32,
+};
+
+fn packBiomeInfo(b0: u32, b1: u32, w0: f32, caveFactor: f32) -> u32 {
+  let w0u = u32(clamp(w0, 0.0, 1.0) * 255.0 + 0.5);
+  let cfu = u32(clamp(caveFactor, 0.0, 1.0) * 255.0 + 0.5);
+  return (b0 & 0xFFu) | ((b1 & 0xFFu) << 8u) | ((w0u & 0xFFu) << 16u) | ((cfu & 0xFFu) << 24u);
+}
+
+// ---------------- Atmospheric Fog Helper ----------------
+
+fn applyAerialFog(
+  color: vec3<f32>,
+  dist: f32,
+  viewDir: vec3<f32>,
+  worldY: f32,
+  u: GlobalUniforms
+) -> vec3<f32> {
+  let fogStart = u.fogParams.x;
+  let fogEnd = u.fogParams.y;
+  let fogDensity = u.fogParams.z;
+
+  // Height-modulated exponential aerial perspective + smooth horizon ramp
+  let heightFactor = exp(-max(0.0, worldY - 10.0) * 0.0042);
+  let expFog = 1.0 - exp(-max(0.0, dist - fogStart * 0.25) * fogDensity * (0.65 + 0.55 * heightFactor));
+  let rangeFog = smoothstep(fogStart, fogEnd, dist);
+  let fogAmt = clamp(max(expFog * 0.85, rangeFog), 0.0, 1.0);
+
+  // Mie forward-scattering sun glow in the haze
+  let sunDot = max(1e-5, dot(viewDir, u.sunDir.xyz));
+  let mie = pow(sunDot, 5.0) * 0.55 + pow(sunDot, 24.0) * 0.45;
+  let horizonMix = mix(u.fogColor.rgb, u.skyHorizon.rgb, smoothstep(fogStart * 0.5, fogEnd, dist) * 0.65);
+  let finalFogColor = horizonMix + u.sunTint.rgb * mie * 0.48 * (1.0 - u.skyZenith.w * 0.8);
+
+  return mix(color, finalFogColor, fogAmt);
+}
+`;
+
+// WGSL biome & terrain evaluation functions that read from bound `biomes: array<BiomeGpuData>`.
+// Included by compute shaders and horizon skirt shader where `biomes` is bound at @group(0) @binding(1).
+export const BIOME_EVAL_WGSL = /* wgsl */ `
+fn pickCellBiome(rx: i32, rz: i32, seed: u32, biomeCount: u32) -> u32 {
+  var bestIdx: u32 = 0u;
+  var bestScore: f32 = -1.0;
+  for (var b: u32 = 0u; b < biomeCount; b = b + 1u) {
+    let idHash = biomes[b].meta0.x;
+    let rarity = biomes[b].meta1.x;
+    let h = hash3i(rx, rz, bitcast<i32>(idHash), seed);
+    let score = hashToFloat01(h) * rarity;
+    if (score > bestScore) {
+      bestScore = score;
+      bestIdx = b;
+    }
+  }
+  return bestIdx;
+}
+
+fn evalBiomeBlend(wx: f32, wz: f32, seed: u32, biomeCount: u32) -> BiomeBlend {
+  let warpFreq: f32 = 0.00072;
+  let warpAmp: f32 = 185.0;
+  let px = wx + fbm2D(wx * warpFreq, wz * warpFreq, seed ^ 0x051A7F31u, 2) * warpAmp;
+  let pz = wz + fbm2D(wx * warpFreq + 31.7, wz * warpFreq - 19.3, seed ^ 0x09B2E41Du, 2) * warpAmp;
+
+  let gx = i32(floor(px / BIOME_CELL_SIZE));
+  let gz = i32(floor(pz / BIOME_CELL_SIZE));
+
+  var s0: f32 = 1e30;
+  var s1: f32 = 1e30;
+  var s2: f32 = 1e30;
+  var b0: u32 = 0u;
+  var b1: u32 = 0u;
+  var b2: u32 = 0u;
+
+  for (var dz: i32 = -1; dz <= 1; dz = dz + 1) {
+    for (var dx: i32 = -1; dx <= 1; dx = dx + 1) {
+      let cx = gx + dx;
+      let cz = gz + dz;
+      let hA = hash2i(cx, cz, seed ^ 0x13579BDFu);
+      let hB = hash2i(cx, cz, seed ^ 0x2468ACE1u);
+      let hR = hash2i(cx, cz, seed ^ 0x7F4A7C15u);
+
+      let sx = (f32(cx) + 0.15 + 0.70 * hashToFloat01(hA)) * BIOME_CELL_SIZE;
+      let sz = (f32(cz) + 0.15 + 0.70 * hashToFloat01(hB)) * BIOME_CELL_SIZE;
+      let rr = pow(hashToFloat01(hR), 1.35) * 0.65 * BIOME_CELL_SIZE;
+
+      let ddx = px - sx;
+      let ddz = pz - sz;
+      let score = ddx * ddx + ddz * ddz - rr * rr;
+      let bIdx = pickCellBiome(cx, cz, seed, biomeCount);
+
+      if (score < s0) {
+        s2 = s1; b2 = b1;
+        s1 = s0; b1 = b0;
+        s0 = score; b0 = bIdx;
+      } else if (score < s1) {
+        s2 = s1; b2 = b1;
+        s1 = score; b1 = bIdx;
+      } else if (score < s2) {
+        s2 = score; b2 = bIdx;
+      }
+    }
+  }
+
+  let blendScale: f32 = 75.0 * BIOME_CELL_SIZE;
+  var w0: f32 = 1.0;
+  var w1: f32 = exp(-max(0.0, s1 - s0) / blendScale);
+  var w2: f32 = exp(-max(0.0, s2 - s0) / blendScale);
+  let invSum = 1.0 / (w0 + w1 + w2);
+  w0 = w0 * invSum;
+  w1 = w1 * invSum;
+  w2 = w2 * invSum;
+
+  if (b1 == b0) { w0 = w0 + w1; w1 = 0.0; }
+  if (b2 == b0) { w0 = w0 + w2; w2 = 0.0; }
+  else if (b2 == b1) { w1 = w1 + w2; w2 = 0.0; }
+
+  if (w1 > w0) {
+    let tb = b0; b0 = b1; b1 = tb;
+    let tw = w0; w0 = w1; w1 = tw;
+  }
+  if (w2 > w0) {
+    let tb = b0; b0 = b2; b2 = tb;
+    let tw = w0; w0 = w2; w2 = tw;
+  }
+
+  return BiomeBlend(b0, b1, b2, w0, w1, w2);
+}
+
+fn blendTerrain(bl: BiomeBlend) -> BlendedTerrain {
+  let B0 = biomes[bl.b0];
+  let B1 = biomes[bl.b1];
+  let B2 = biomes[bl.b2];
+  let m1 = B0.meta1 * bl.w0 + B1.meta1 * bl.w1 + B2.meta1 * bl.w2;
+  let sc0 = B0.sculpt0 * bl.w0 + B1.sculpt0 * bl.w1 + B2.sculpt0 * bl.w2;
+  let sc1 = B0.sculpt1 * bl.w0 + B1.sculpt1 * bl.w1 + B2.sculpt1 * bl.w2;
+  return BlendedTerrain(
+    m1.y, m1.z, m1.w,
+    sc0.x, sc0.y, sc0.z, sc0.w,
+    sc1.x, sc1.y, sc1.z
+  );
+}
+
+fn evalMacroHeightWithParams(x: f32, z: f32, tp: BlendedTerrain, seed: u32) -> f32 {
+  let f = tp.hillFreq;
+  let smoothH = fbm2D(x * f, z * f, seed ^ 0x10293847u, 4);
+  let ridged = ridged2D(x * f * 1.15, z * f * 1.15, seed ^ 0x56473829u, 4) * 2.0 - 1.0;
+
+  var h = mix(smoothH, ridged, tp.ridgeWeight) * tp.hillAmp + tp.baseHeight;
+
+  if (tp.terraceStrength > 0.001) {
+    let stepSize: f32 = 11.0;
+    let scaled = h / stepSize;
+    let base = floor(scaled);
+    let frac = scaled - base;
+    let terraced = (base + smoothstep(0.18, 0.82, frac)) * stepSize;
+    h = mix(h, terraced, tp.terraceStrength * 0.72);
+  }
+
+  if (tp.spireStrength > 0.001) {
+    let sp = ridged2D(x * 0.0064, z * 0.0064, seed ^ 0x91827364u, 3);
+    let spMask = smoothstep(0.46, 0.96, sp);
+    let spireRaw = spMask * spMask * 54.0 * tp.spireStrength;
+    let spirePeak = spireRaw / (1.0 + spireRaw * 0.011);
+    h = h + spirePeak;
+  }
+
+  return clamp(h, -24.0, 126.0);
+}
+
+struct DensitySample {
+  density: f32,
+  packedBiome: u32,
+};
+
+fn smax(a: f32, b: f32, k: f32) -> f32 {
+  let h = max(k - abs(a - b), 0.0) / k;
+  return max(a, b) + h * h * k * 0.25;
+}
+
+fn evalDensityFull(x: f32, y: f32, z: f32, seed: u32, biomeCount: u32) -> DensitySample {
+  let bl = evalBiomeBlend(x, z, seed, biomeCount);
+  let tp = blendTerrain(bl);
+
+  if (y > 142.0) {
+    return DensitySample(y - 130.0, packBiomeInfo(bl.b0, bl.b1, bl.w0, 0.0));
+  }
+  if (y < -44.0) {
+    return DensitySample(y + 36.0, packBiomeInfo(bl.b0, bl.b1, bl.w0, 1.0));
+  }
+
+  let rawMacroH = evalMacroHeightWithParams(x, z, tp, seed);
+  let overhangEnv = smoothstep(-24.0, 6.0, y) * (1.0 - smoothstep(rawMacroH - 6.0, rawMacroH + 22.0, y));
+  let wf: f32 = 0.018;
+  let warpScale = tp.warpAmp * tp.overhangStrength * overhangEnv;
+  let wx = x + fbm3D(x * wf, y * wf * 1.25, z * wf, seed ^ 0xA1B2C3D4u, 2) * warpScale;
+  let wz = z + fbm3D(x * wf + 19.1, y * wf * 1.25, z * wf - 11.7, seed ^ 0x4D3C2B1Au, 2) * warpScale;
+
+  let macroH = evalMacroHeightWithParams(wx, wz, tp, seed);
+  var d = y - macroH;
+
+  let detailEnv = 1.0 - smoothstep(macroH + 2.0, macroH + 14.0, y);
+  d = d + fbm3D(x * 0.048, y * 0.065, z * 0.048, seed ^ 0x33445566u, 2) * 3.8 * detailEnv;
+
+  var caveFactor: f32 = 0.0;
+
+  // 3D Natural Rock Arches (smoothly carved through ridges with thick solid roofs)
+  if (tp.archStrength > 0.01 && y > -16.0 && y < macroH - 3.0) {
+    let archBand = smoothstep(macroH - 36.0, macroH - 16.0, y) * (1.0 - smoothstep(macroH - 10.0, macroH - 3.0, y));
+    if (archBand > 0.001) {
+      let a1 = abs(noise3D(x * 0.019, y * 0.026, z * 0.019, seed ^ 0x778899AAu));
+      let a2 = abs(noise3D(x * 0.019 + 13.4, y * 0.026, z * 0.019 - 7.9, seed ^ 0xBBCCDDEEu));
+      let tube = max(a1, a2);
+      let archCarve = smoothstep(0.22 * tp.archStrength + 0.06, 0.04, tube) * 24.0 * archBand * tp.archStrength;
+      if (archCarve - 2.5 > d) {
+        caveFactor = max(caveFactor, 0.45);
+      }
+      d = smax(d, archCarve - 2.5, 3.2);
+    }
+  }
+
+  // 3D Subterranean Cave Networks (solid roof thickness avoids thin hilltop pinhole crusts)
+  if (tp.caveDensity > 0.01 && y < macroH - 5.0 && y > -38.0) {
+    let caveDepth = smoothstep(macroH - 5.0, macroH - 20.0, y) * smoothstep(-38.0, -26.0, y);
+    if (caveDepth > 0.001) {
+      let c1 = abs(fbm3D(x * 0.018, y * 0.025, z * 0.018, seed ^ 0x11223344u, 2));
+      let c2 = abs(fbm3D(x * 0.018 - 23.5, y * 0.025 + 9.2, z * 0.018 + 17.8, seed ^ 0x55667788u, 2));
+      let worm = max(c1, c2);
+      let thresh = 0.14 + 0.13 * tp.caveDensity;
+      let carve = smoothstep(thresh, 0.02, worm) * 22.0 * caveDepth;
+      if (carve > 0.01) {
+        if (carve - 2.0 > d) {
+          caveFactor = max(caveFactor, clamp(caveDepth * 1.15, 0.0, 1.0));
+        }
+        d = smax(d, carve - 2.0, 3.2);
+      }
+    }
+  }
+
+  // Bedrock Floor Clamp
+  let bedrock = y + 36.0;
+  d = min(d, bedrock);
+
+  // Subtle subsurface cave darkening when well below macro surface
+  caveFactor = max(caveFactor, smoothstep(macroH - 6.0, macroH - 28.0, y) * 0.85);
+
+  return DensitySample(d, packBiomeInfo(bl.b0, bl.b1, bl.w0, caveFactor));
+}
+`;

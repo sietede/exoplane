@@ -1,0 +1,1288 @@
+// Main WebGPU Application Bootstrap, Multi-Pass Renderer, HUD & Menu Controller.
+
+import {
+  CHUNK_WORLD_SIZE,
+  MAX_INSTANCES_PER_SLOT,
+  MAX_VISIBLE_PER_MESH,
+  QUALITY_PRESETS,
+  HORIZON_MODES,
+  SUN_DIRECTION,
+} from './config.js';
+import {
+  readSeedFromUrl,
+  syncSeedToUrl,
+  parseSeedInput,
+  randomSeed,
+} from './seed.js';
+import {
+  REGISTERED_BIOMES,
+  packBiomesForGpu,
+  evalBiomeBlend,
+  blendAtmosphere,
+} from './biomes/index.js';
+import { MeshRegistry } from './world/mesh-handle.js';
+import { registerAllProps } from './props/index.js';
+import { registerAllEntities, StatefulEntityPool } from './entities/index.js';
+import { registerAllStructures, gatherNearbyStructures } from './structures/index.js';
+import { ChunkPool } from './world/chunk-pool.js';
+import { HorizonSkirt } from './world/horizon-skirt.js';
+import { evalCaveEnclosure } from './world/density.js';
+import { FlightController } from './flight.js';
+import { ProceduralAudio } from './audio.js';
+import {
+  mat4PerspectiveZO,
+  mat4LookAt,
+  mat4Mul,
+  mat4Invert,
+  extractFrustumPlanesZO,
+  buildSnappedShadowMatrix,
+} from './math.js';
+
+import { TERRAIN_WGSL } from './shaders/terrain.wgsl.js';
+import { SHADOW_WGSL } from './shaders/shadow.wgsl.js';
+import { HORIZON_WGSL } from './shaders/horizon.wgsl.js';
+import { INSTANCES_WGSL } from './shaders/instances.wgsl.js';
+import { CULL_INSTANCES_WGSL } from './shaders/cull-instances.wgsl.js';
+import { SKY_AND_POST_WGSL, POST_WGSL } from './shaders/sky-and-post.wgsl.js';
+
+const UNIFORM_ALIGN = 256;
+const MAX_DYNAMIC_INSTANCES = 512;
+
+class AlienWorldApp {
+  constructor() {
+    this.canvas = document.getElementById('gpu-canvas');
+    this.overlay = document.getElementById('menu-overlay');
+    this.hud = document.getElementById('hud');
+    this.errorBox = document.getElementById('webgpu-error');
+
+    this.qualityKey = this._detectDefaultQuality();
+    this.extendedHorizon = true;
+    this.hudVisible = true;
+    this.worldSeed = readSeedFromUrl() ?? randomSeed();
+    syncSeedToUrl(this.worldSeed);
+
+    this.time = 0;
+    this.lastFrameTs = 0;
+    this.fpsSmooth = 60;
+    this.frameMsSmooth = 16.6;
+    this.caveEnclosureSmooth = 0.0;
+    this._hudTimer = 0;
+    this._structTimer = 0;
+    this._cachedStructures = [];
+    this._warmupFrames = 18; // Fast initial burst so opening view populates immediately
+
+    this.audio = new ProceduralAudio();
+    this.flight = new FlightController(
+      this.canvas,
+      () => this._showMenu(true),
+      () => this._toggleHud(),
+      () => this._updateAutoFlyHud()
+    );
+  }
+
+  _detectDefaultQuality() {
+    const touch = ('ontouchstart' in window) || (navigator.maxTouchPoints > 0);
+    return touch ? 'low' : 'medium';
+  }
+
+  async init() {
+    if (!navigator.gpu) {
+      this._showWebGpuError('WebGPU is not supported in this browser. Please open in a modern Chrome, Edge, Safari, or Firefox build with WebGPU enabled.');
+      return;
+    }
+
+    let adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+    if (!adapter) adapter = await navigator.gpu.requestAdapter();
+    if (!adapter) adapter = await navigator.gpu.requestAdapter({ forceFallbackAdapter: true });
+    if (!adapter) {
+      this._showWebGpuError('Unable to acquire a WebGPU graphics adapter on this device.');
+      return;
+    }
+
+    // Request device with safe default limits
+    this.device = await adapter.requestDevice();
+    this.device.addEventListener('uncapturederror', (e) => {
+      console.error('WebGPU uncaptured error:', e.error?.message || e.error);
+    });
+    this.device.lost.then((info) => {
+      console.error('WebGPU device lost:', info.message);
+      this._showWebGpuError(`WebGPU device lost: ${info.message || 'unknown error'}. Reload to recover.`);
+    });
+
+    this.context = this.canvas.getContext('webgpu');
+    this.swapFormat = navigator.gpu.getPreferredCanvasFormat();
+
+    // 1. Register all isolated MeshHandles (props, entities, structures)
+    this.meshRegistry = new MeshRegistry();
+    registerAllProps(this.meshRegistry);
+    registerAllEntities(this.meshRegistry);
+    registerAllStructures(this.meshRegistry);
+    this.meshRegistry.uploadAll(this.device);
+    this.meshCount = this.meshRegistry.list.length;
+
+    // 2. Pack modular biome registry + variable-length GPU rule tables
+    const packed = packBiomesForGpu(this.meshRegistry);
+    this.biomeCount = packed.biomeCount;
+    this.ruleCount = packed.ruleCount;
+
+    this.biomeGpuBuffer = this.device.createBuffer({
+      label: 'biome-data-buffer',
+      size: Math.max(192, packed.biomeData.byteLength),
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+    this.device.queue.writeBuffer(this.biomeGpuBuffer, 0, packed.biomeData);
+
+    this.ruleGpuBuffer = this.device.createBuffer({
+      label: 'scatter-rule-buffer',
+      size: Math.max(64, packed.ruleData.byteLength),
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+    this.device.queue.writeBuffer(this.ruleGpuBuffer, 0, packed.ruleData);
+
+    // 3. Shared uniforms, instance culling buffers, and static samplers
+    this._createCoreBuffers();
+    this._createPipelines();
+
+    // 4. Create quality-dependent resources (ChunkPool, ShadowMap, HorizonSkirt, Stateful Entities)
+    this.statefulPool = new StatefulEntityPool(this.meshRegistry, QUALITY_PRESETS[this.qualityKey].statefulCreatures);
+    this._applyQualityResources();
+
+    // 5. Configure canvas & offscreen HDR/Bloom targets
+    this._resize();
+    window.addEventListener('resize', () => this._resize());
+
+    // 6. Bind UI overlay & mobile touch controls
+    this._bindMenuUi();
+    this._bindTouchControls();
+
+    // 7. Spawn player safely above world origin
+    this.flight.spawnAt(0, 0, this.worldSeed);
+
+    this.lastFrameTs = performance.now();
+    requestAnimationFrame((ts) => this._frame(ts));
+  }
+
+  _showWebGpuError(msg) {
+    this.overlay.classList.add('hidden');
+    this.hud.classList.add('hidden');
+    this.errorBox.textContent = msg;
+    this.errorBox.classList.remove('hidden');
+  }
+
+  _createCoreBuffers() {
+    const dev = this.device;
+
+    // GlobalUniforms: 384 bytes
+    this.globalUniformBuffer = dev.createBuffer({
+      label: 'global-uniforms',
+      size: 384,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this._globalCpu = new ArrayBuffer(384);
+    this._globalF32 = new Float32Array(this._globalCpu);
+    this._globalI32 = new Int32Array(this._globalCpu);
+    this._globalU32 = new Uint32Array(this._globalCpu);
+
+    // Instance culling uniforms (128 bytes: 4 u32 + 4 f32 + 6*vec4)
+    this.cullUniformBuffer = dev.createBuffer({
+      label: 'cull-uniforms',
+      size: 128,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this._cullCpu = new ArrayBuffer(128);
+    this._cullU32 = new Uint32Array(this._cullCpu);
+    this._cullF32 = new Float32Array(this._cullCpu);
+
+    // Active chunks metadata buffer for GPU instance culler (max 512 chunks * 32 bytes)
+    this.activeChunksMetaBuffer = dev.createBuffer({
+      label: 'active-chunks-meta',
+      size: 512 * 32,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+    this._activeMetaCpu = new ArrayBuffer(512 * 32);
+    this._activeMetaF32 = new Float32Array(this._activeMetaCpu);
+    this._activeMetaU32 = new Uint32Array(this._activeMetaCpu);
+
+    // Dynamic CPU instances buffer (stateful creatures + nearby structures)
+    this.dynamicInstancesBuffer = dev.createBuffer({
+      label: 'dynamic-instances',
+      size: MAX_DYNAMIC_INSTANCES * 48,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+    this._dynInstCpu = new ArrayBuffer(MAX_DYNAMIC_INSTANCES * 48);
+    this._dynInstF32 = new Float32Array(this._dynInstCpu);
+    this._dynInstU32 = new Uint32Array(this._dynInstCpu);
+
+    // Compacted visible instances buffer (meshCount * MAX_VISIBLE_PER_MESH * 48 bytes)
+    this.visibleInstancesBuffer = dev.createBuffer({
+      label: 'visible-instances',
+      size: this.meshCount * MAX_VISIBLE_PER_MESH * 48,
+      usage: GPUBufferUsage.STORAGE,
+    });
+
+    // Per-mesh indirect draw args (meshCount * 20 bytes)
+    this.meshIndirectBuffer = dev.createBuffer({
+      label: 'mesh-indirect-args',
+      size: this.meshCount * 20,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST,
+    });
+    this._meshIndirectReset = new Int32Array(this.meshCount * 5);
+    for (let m = 0; m < this.meshCount; m++) {
+      this._meshIndirectReset[m * 5 + 0] = this.meshRegistry.list[m].indexCount;
+      this._meshIndirectReset[m * 5 + 1] = 0; // instanceCount reset every frame
+      this._meshIndirectReset[m * 5 + 2] = 0;
+      this._meshIndirectReset[m * 5 + 3] = 0;
+      this._meshIndirectReset[m * 5 + 4] = 0;
+    }
+
+    // Per-mesh baseInstanceOffset dynamic uniform buffer (meshCount * 256 bytes)
+    this.meshDrawUniformBuffer = dev.createBuffer({
+      label: 'mesh-draw-uniforms',
+      size: this.meshCount * UNIFORM_ALIGN,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    const mdu = new Uint32Array((this.meshCount * UNIFORM_ALIGN) / 4);
+    for (let m = 0; m < this.meshCount; m++) {
+      mdu[(m * UNIFORM_ALIGN) / 4] = m * MAX_VISIBLE_PER_MESH;
+    }
+    dev.queue.writeBuffer(this.meshDrawUniformBuffer, 0, mdu);
+
+    // Post-processing uniform ring (4 passes * 256 bytes: bright, blurH, blurV, composite)
+    this.postUniformBuffer = dev.createBuffer({
+      label: 'post-uniforms',
+      size: 4 * UNIFORM_ALIGN,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this._postCpu = new Float32Array((4 * UNIFORM_ALIGN) / 4);
+
+    // Samplers & 1x1 dummy texture (avoids read-write hazards on unused bindings)
+    this.linearSampler = dev.createSampler({
+      magFilter: 'linear',
+      minFilter: 'linear',
+      addressModeU: 'clamp-to-edge',
+      addressModeV: 'clamp-to-edge',
+    });
+    this.shadowSampler = dev.createSampler({
+      compare: 'less',
+      magFilter: 'linear',
+      minFilter: 'linear',
+    });
+    this.dummyTex = dev.createTexture({
+      label: 'dummy-1x1',
+      size: [1, 1],
+      format: 'rgba16float',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+    this.dummyView = this.dummyTex.createView();
+  }
+
+  _createPipelines() {
+    const dev = this.device;
+
+    // 1. Shared Chunk Draw BindGroupLayout (@group(1) for terrain + shadow)
+    this.chunkDrawBGL = dev.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform', hasDynamicOffset: true } },
+      ],
+    });
+
+    // 2. Shadow Pass Pipeline
+    const shadowMod = dev.createShaderModule({ label: 'shadow-mod', code: SHADOW_WGSL });
+    const shadowGlobalBGL = dev.createBindGroupLayout({
+      entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } }],
+    });
+    this.shadowGlobalBG = dev.createBindGroup({
+      layout: shadowGlobalBGL,
+      entries: [{ binding: 0, resource: { buffer: this.globalUniformBuffer } }],
+    });
+    this.shadowPipeline = dev.createRenderPipeline({
+      label: 'shadow-pipeline',
+      layout: dev.createPipelineLayout({ bindGroupLayouts: [shadowGlobalBGL, this.chunkDrawBGL] }),
+      vertex: {
+        module: shadowMod,
+        entryPoint: 'vs_main',
+        buffers: [{
+          arrayStride: 32,
+          attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }],
+        }],
+      },
+      primitive: { topology: 'triangle-list', cullMode: 'back' },
+      depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' },
+    });
+
+    // 3. Terrain Render Pipeline (HDR rgba16float)
+    const terrainMod = dev.createShaderModule({ label: 'terrain-mod', code: TERRAIN_WGSL });
+    this.terrainGlobalBGL = dev.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
+        { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
+        { binding: 3, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'comparison' } },
+      ],
+    });
+    this.terrainPipeline = dev.createRenderPipeline({
+      label: 'terrain-pipeline',
+      layout: dev.createPipelineLayout({ bindGroupLayouts: [this.terrainGlobalBGL, this.chunkDrawBGL] }),
+      vertex: {
+        module: terrainMod,
+        entryPoint: 'vs_main',
+        buffers: [{
+          arrayStride: 32,
+          attributes: [
+            { shaderLocation: 0, offset: 0, format: 'float32x4' },
+            { shaderLocation: 1, offset: 16, format: 'float32x4' },
+          ],
+        }],
+      },
+      fragment: {
+        module: terrainMod,
+        entryPoint: 'fs_main',
+        targets: [{ format: 'rgba16float' }],
+      },
+      primitive: { topology: 'triangle-list', cullMode: 'back' },
+      depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' },
+    });
+
+    // 4. Toggleable Extended Horizon Skirt Pipeline
+    const horizonMod = dev.createShaderModule({ label: 'horizon-mod', code: HORIZON_WGSL });
+    const horizonGlobalBGL = dev.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
+      ],
+    });
+    this.horizonLocalBGL = dev.createBindGroupLayout({
+      entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } }],
+    });
+    this.horizonGlobalBG = dev.createBindGroup({
+      layout: horizonGlobalBGL,
+      entries: [
+        { binding: 0, resource: { buffer: this.globalUniformBuffer } },
+        { binding: 1, resource: { buffer: this.biomeGpuBuffer } },
+      ],
+    });
+    this.horizonPipeline = dev.createRenderPipeline({
+      label: 'horizon-pipeline',
+      layout: dev.createPipelineLayout({ bindGroupLayouts: [horizonGlobalBGL, this.horizonLocalBGL] }),
+      vertex: {
+        module: horizonMod,
+        entryPoint: 'vs_main',
+        buffers: [{
+          arrayStride: 16,
+          attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }],
+        }],
+      },
+      fragment: {
+        module: horizonMod,
+        entryPoint: 'fs_main',
+        targets: [{ format: 'rgba16float' }],
+      },
+      primitive: { topology: 'triangle-list', cullMode: 'back' },
+      depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' },
+    });
+
+    // 5. GPU Instance Culling Compute Pipelines
+    const cullMod = dev.createShaderModule({ label: 'cull-mod', code: CULL_INSTANCES_WGSL });
+    this.cullBGL = dev.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+      ],
+    });
+    const cullPL = dev.createPipelineLayout({ bindGroupLayouts: [this.cullBGL] });
+    this.cullChunksPipeline = dev.createComputePipeline({
+      label: 'cull-chunks-pipeline',
+      layout: cullPL,
+      compute: { module: cullMod, entryPoint: 'cullChunkInstances' },
+    });
+    this.appendDynamicPipeline = dev.createComputePipeline({
+      label: 'append-dynamic-pipeline',
+      layout: cullPL,
+      compute: { module: cullMod, entryPoint: 'appendDynamic' },
+    });
+
+    // 6. Unified Instanced Render & Shadow-Caster Pipelines
+    const instMod = dev.createShaderModule({ label: 'instances-mod', code: INSTANCES_WGSL });
+    const instVertexLayout = [{
+      arrayStride: 32,
+      attributes: [
+        { shaderLocation: 0, offset: 0,  format: 'float32x3' },
+        { shaderLocation: 1, offset: 12, format: 'float32x3' },
+        { shaderLocation: 2, offset: 24, format: 'float32x2' },
+      ],
+    }];
+    this.instGlobalBGL = dev.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+        { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
+        { binding: 3, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'comparison' } },
+      ],
+    });
+    const instShadowGlobalBGL = dev.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+      ],
+    });
+    const instMeshBGL = dev.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform', hasDynamicOffset: true } },
+      ],
+    });
+    this.instShadowGlobalBG = dev.createBindGroup({
+      layout: instShadowGlobalBGL,
+      entries: [
+        { binding: 0, resource: { buffer: this.globalUniformBuffer } },
+        { binding: 1, resource: { buffer: this.visibleInstancesBuffer } },
+      ],
+    });
+    this.instMeshBG = dev.createBindGroup({
+      layout: instMeshBGL,
+      entries: [{ binding: 0, resource: { buffer: this.meshDrawUniformBuffer, size: 16 } }],
+    });
+    this.instShadowPipeline = dev.createRenderPipeline({
+      label: 'instances-shadow-pipeline',
+      layout: dev.createPipelineLayout({ bindGroupLayouts: [instShadowGlobalBGL, instMeshBGL] }),
+      vertex: {
+        module: instMod,
+        entryPoint: 'vs_shadow',
+        buffers: instVertexLayout,
+      },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' },
+    });
+    this.instancesPipeline = dev.createRenderPipeline({
+      label: 'instances-pipeline',
+      layout: dev.createPipelineLayout({ bindGroupLayouts: [this.instGlobalBGL, instMeshBGL] }),
+      vertex: {
+        module: instMod,
+        entryPoint: 'vs_main',
+        buffers: instVertexLayout,
+      },
+      fragment: {
+        module: instMod,
+        entryPoint: 'fs_main',
+        targets: [{ format: 'rgba16float' }],
+      },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' },
+    });
+
+    // 7. Alien Sky Dome Pipeline
+    const skyMod = dev.createShaderModule({ label: 'sky-mod', code: SKY_AND_POST_WGSL });
+    const skyBGL = dev.createBindGroupLayout({
+      entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } }],
+    });
+    this.skyBG = dev.createBindGroup({
+      layout: skyBGL,
+      entries: [{ binding: 0, resource: { buffer: this.globalUniformBuffer } }],
+    });
+    this.skyPipeline = dev.createRenderPipeline({
+      label: 'sky-pipeline',
+      layout: dev.createPipelineLayout({ bindGroupLayouts: [skyBGL] }),
+      vertex: { module: skyMod, entryPoint: 'vs_fullscreen' },
+      fragment: { module: skyMod, entryPoint: 'fs_sky', targets: [{ format: 'rgba16float' }] },
+      primitive: { topology: 'triangle-list' },
+      depthStencil: { format: 'depth32float', depthWriteEnabled: false, depthCompare: 'less-equal' },
+    });
+
+    // 8. HDR Post-Processing Pipelines (Bright, Blur, Composite)
+    const postMod = dev.createShaderModule({ label: 'post-mod', code: POST_WGSL });
+    this.postBGL = dev.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', hasDynamicOffset: true } },
+        { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+        { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+        { binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
+        { binding: 5, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+      ],
+    });
+    const postPL = dev.createPipelineLayout({ bindGroupLayouts: [this.postBGL] });
+    this.brightPipeline = dev.createRenderPipeline({
+      label: 'post-bright',
+      layout: postPL,
+      vertex: { module: postMod, entryPoint: 'vs_post' },
+      fragment: { module: postMod, entryPoint: 'fs_bright', targets: [{ format: 'rgba16float' }] },
+      primitive: { topology: 'triangle-list' },
+    });
+    this.blurPipeline = dev.createRenderPipeline({
+      label: 'post-blur',
+      layout: postPL,
+      vertex: { module: postMod, entryPoint: 'vs_post' },
+      fragment: { module: postMod, entryPoint: 'fs_blur', targets: [{ format: 'rgba16float' }] },
+      primitive: { topology: 'triangle-list' },
+    });
+    this.compositePipeline = dev.createRenderPipeline({
+      label: 'post-composite',
+      layout: postPL,
+      vertex: { module: postMod, entryPoint: 'vs_post' },
+      fragment: { module: postMod, entryPoint: 'fs_composite', targets: [{ format: this.swapFormat }] },
+      primitive: { topology: 'triangle-list' },
+    });
+  }
+
+  _applyQualityResources() {
+    const preset = QUALITY_PRESETS[this.qualityKey];
+    if (this.chunkPool) this.chunkPool.destroy();
+    if (this.shadowTex) this.shadowTex.destroy();
+
+    this.chunkPool = new ChunkPool(
+      this.device,
+      preset,
+      this.biomeGpuBuffer,
+      this.ruleGpuBuffer,
+      this.biomeCount,
+      this.ruleCount
+    );
+
+    this.shadowSize = preset.shadowMapSize;
+    this.shadowTex = this.device.createTexture({
+      label: 'shadow-map',
+      size: [this.shadowSize, this.shadowSize],
+      format: 'depth32float',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    this.shadowView = this.shadowTex.createView();
+
+    // Bind groups referencing ChunkPool & ShadowMap
+    this.chunkDrawBG = this.device.createBindGroup({
+      layout: this.chunkDrawBGL,
+      entries: [{ binding: 0, resource: { buffer: this.chunkPool.chunkDrawUniformBuffer, size: 32 } }],
+    });
+    this.terrainGlobalBG = this.device.createBindGroup({
+      layout: this.terrainGlobalBGL,
+      entries: [
+        { binding: 0, resource: { buffer: this.globalUniformBuffer } },
+        { binding: 1, resource: { buffer: this.biomeGpuBuffer } },
+        { binding: 2, resource: this.shadowView },
+        { binding: 3, resource: this.shadowSampler },
+      ],
+    });
+    this.instGlobalBG = this.device.createBindGroup({
+      layout: this.instGlobalBGL,
+      entries: [
+        { binding: 0, resource: { buffer: this.globalUniformBuffer } },
+        { binding: 1, resource: { buffer: this.visibleInstancesBuffer } },
+        { binding: 2, resource: this.shadowView },
+        { binding: 3, resource: this.shadowSampler },
+      ],
+    });
+    this.cullBG = this.device.createBindGroup({
+      layout: this.cullBGL,
+      entries: [
+        { binding: 0, resource: { buffer: this.globalUniformBuffer } },
+        { binding: 1, resource: { buffer: this.cullUniformBuffer } },
+        { binding: 2, resource: { buffer: this.activeChunksMetaBuffer } },
+        { binding: 3, resource: { buffer: this.chunkPool.slotInstancesBuffer } },
+        { binding: 4, resource: { buffer: this.dynamicInstancesBuffer } },
+        { binding: 5, resource: { buffer: this.visibleInstancesBuffer } },
+        { binding: 6, resource: { buffer: this.meshIndirectBuffer } },
+        { binding: 7, resource: { buffer: this.chunkPool.slotCountersBuffer } },
+      ],
+    });
+
+    // Rebuild world-locked HorizonSkirt clipmap sized to current loadRadiusChunks
+    if (!this.horizonSkirt) {
+      this.horizonSkirt = new HorizonSkirt(this.device, preset.loadRadiusChunks, HORIZON_MODES.extended.horizonOuterRadius);
+      this.horizonLocalBG = this.device.createBindGroup({
+        layout: this.horizonLocalBGL,
+        entries: [{ binding: 0, resource: { buffer: this.horizonSkirt.uniformBuffer } }],
+      });
+    } else {
+      this.horizonSkirt.rebuildMesh(preset.loadRadiusChunks, HORIZON_MODES.extended.horizonOuterRadius);
+    }
+
+    this.statefulPool.resize(preset.statefulCreatures);
+    this._warmupFrames = 24;
+  }
+
+  _resize() {
+    const preset = QUALITY_PRESETS[this.qualityKey];
+    const dpr = Math.min(window.devicePixelRatio || 1, 2.0) * preset.renderScale;
+    const w = Math.max(320, Math.floor(window.innerWidth * dpr));
+    const h = Math.max(200, Math.floor(window.innerHeight * dpr));
+    if (this.width === w && this.height === h) return;
+
+    this.width = w;
+    this.height = h;
+    this.canvas.width = w;
+    this.canvas.height = h;
+
+    this.context.configure({
+      device: this.device,
+      format: this.swapFormat,
+      alphaMode: 'opaque',
+    });
+
+    if (this.hdrTex) this.hdrTex.destroy();
+    if (this.depthTex) this.depthTex.destroy();
+    if (this.bloomATex) this.bloomATex.destroy();
+    if (this.bloomBTex) this.bloomBTex.destroy();
+
+    this.hdrTex = this.device.createTexture({
+      label: 'hdr-color',
+      size: [w, h],
+      format: 'rgba16float',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    this.hdrView = this.hdrTex.createView();
+
+    this.depthTex = this.device.createTexture({
+      label: 'main-depth',
+      size: [w, h],
+      format: 'depth32float',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    this.depthView = this.depthTex.createView();
+
+    this.bloomW = Math.max(160, Math.floor(w / 2));
+    this.bloomH = Math.max(100, Math.floor(h / 2));
+    this.bloomATex = this.device.createTexture({
+      label: 'bloom-a',
+      size: [this.bloomW, this.bloomH],
+      format: 'rgba16float',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    this.bloomAView = this.bloomATex.createView();
+
+    this.bloomBTex = this.device.createTexture({
+      label: 'bloom-b',
+      size: [this.bloomW, this.bloomH],
+      format: 'rgba16float',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    this.bloomBView = this.bloomBTex.createView();
+
+    // Post-processing bind groups (explicitly non-overlapping src/dst textures)
+    this.postBrightBG = this.device.createBindGroup({
+      layout: this.postBGL,
+      entries: [
+        { binding: 0, resource: { buffer: this.globalUniformBuffer } },
+        { binding: 1, resource: { buffer: this.postUniformBuffer, size: 32 } },
+        { binding: 2, resource: this.hdrView },
+        { binding: 3, resource: this.dummyView },
+        { binding: 4, resource: this.depthView },
+        { binding: 5, resource: this.linearSampler },
+      ],
+    });
+    this.postBlurHBG = this.device.createBindGroup({
+      layout: this.postBGL,
+      entries: [
+        { binding: 0, resource: { buffer: this.globalUniformBuffer } },
+        { binding: 1, resource: { buffer: this.postUniformBuffer, size: 32 } },
+        { binding: 2, resource: this.bloomAView },
+        { binding: 3, resource: this.dummyView },
+        { binding: 4, resource: this.depthView },
+        { binding: 5, resource: this.linearSampler },
+      ],
+    });
+    this.postBlurVBG = this.device.createBindGroup({
+      layout: this.postBGL,
+      entries: [
+        { binding: 0, resource: { buffer: this.globalUniformBuffer } },
+        { binding: 1, resource: { buffer: this.postUniformBuffer, size: 32 } },
+        { binding: 2, resource: this.bloomBView },
+        { binding: 3, resource: this.dummyView },
+        { binding: 4, resource: this.depthView },
+        { binding: 5, resource: this.linearSampler },
+      ],
+    });
+    this.postCompositeBG = this.device.createBindGroup({
+      layout: this.postBGL,
+      entries: [
+        { binding: 0, resource: { buffer: this.globalUniformBuffer } },
+        { binding: 1, resource: { buffer: this.postUniformBuffer, size: 32 } },
+        { binding: 2, resource: this.hdrView },
+        { binding: 3, resource: this.bloomAView },
+        { binding: 4, resource: this.depthView },
+        { binding: 5, resource: this.linearSampler },
+      ],
+    });
+  }
+
+  _bindMenuUi() {
+    const seedInput = document.getElementById('seed-input');
+    const seedRandBtn = document.getElementById('seed-rand');
+    const qualityBtns = document.querySelectorAll('[data-quality]');
+    const horizonToggle = document.getElementById('horizon-toggle');
+    const horizonDesc = document.getElementById('horizon-desc');
+    const muteToggle = document.getElementById('mute-toggle');
+    const exploreBtn = document.getElementById('explore-btn');
+
+    seedInput.value = String(this.worldSeed);
+
+    const updateHorizonDesc = () => {
+      horizonToggle.checked = this.extendedHorizon;
+      horizonDesc.textContent = this.extendedHorizon
+        ? '2.5 km vista · 350 m ceiling'
+        : 'Pure 3D voxels · 160 m ceiling';
+    };
+    updateHorizonDesc();
+    this._updateAutoFlyHud();
+
+    const setActiveQualityBtn = () => {
+      qualityBtns.forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.quality === this.qualityKey);
+      });
+    };
+    setActiveQualityBtn();
+
+    const applySeed = (raw) => {
+      const nextSeed = parseSeedInput(raw);
+      seedInput.value = String(nextSeed);
+      if (nextSeed === this.worldSeed) return;
+      this.worldSeed = nextSeed;
+      syncSeedToUrl(this.worldSeed);
+      this.chunkPool.reset();
+      this.statefulPool.clear();
+      this._cachedStructures = [];
+      this.flight.spawnAt(0, 0, this.worldSeed);
+      this._warmupFrames = 24;
+    };
+
+    seedRandBtn.addEventListener('click', () => {
+      applySeed(randomSeed());
+    });
+    seedInput.addEventListener('change', () => {
+      applySeed(seedInput.value);
+    });
+
+    qualityBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const q = btn.dataset.quality;
+        if (q === this.qualityKey) return;
+        this.qualityKey = q;
+        setActiveQualityBtn();
+        this._applyQualityResources();
+        this.width = 0; // force resize with new renderScale
+        this._resize();
+      });
+    });
+
+    horizonToggle.addEventListener('change', () => {
+      this.extendedHorizon = horizonToggle.checked;
+      updateHorizonDesc();
+    });
+
+    muteToggle.addEventListener('change', () => {
+      this.audio.setMuted(muteToggle.checked);
+    });
+
+    exploreBtn.addEventListener('click', () => {
+      applySeed(seedInput.value);
+      this.audio.start();
+      this._showMenu(false);
+      this.flight.requestControl();
+      exploreBtn.textContent = 'Resume Flight';
+    });
+
+    // Expose a clean debug hook on window for automated telemetry verification
+    window.__alienWorld = {
+      getTelemetry: () => ({
+        seed: this.worldSeed,
+        quality: this.qualityKey,
+        extendedHorizon: this.extendedHorizon,
+        worldX: this.flight.worldX,
+        worldY: this.flight.worldY,
+        worldZ: this.flight.worldZ,
+        activeSlots: this.chunkPool.active.size,
+        maxSlots: this.chunkPool.maxSlots,
+        recycledCount: this.chunkPool.recycledCount,
+        totalGenerated: this.chunkPool.totalGenerated,
+        fps: Math.round(this.fpsSmooth),
+        biomeCount: this.biomeCount,
+      }),
+      teleport: (wx, wz) => {
+        this.flight.spawnAt(wx, wz, this.worldSeed);
+      },
+      setExtendedHorizon: (val) => {
+        this.extendedHorizon = Boolean(val);
+        updateHorizonDesc();
+      },
+    };
+  }
+
+  _bindTouchControls() {
+    const touchUi = document.getElementById('touch-controls');
+    if (!this.flight.isTouchDevice) return;
+    touchUi.classList.remove('hidden');
+
+    const pad = document.getElementById('touch-pad');
+    const knob = document.getElementById('touch-knob');
+    let padTouchId = null;
+    let padCenterX = 0, padCenterY = 0;
+
+    pad.addEventListener('touchstart', (e) => {
+      e.preventDefault();
+      const t = e.changedTouches[0];
+      padTouchId = t.identifier;
+      const rect = pad.getBoundingClientRect();
+      padCenterX = rect.left + rect.width * 0.5;
+      padCenterY = rect.top + rect.height * 0.5;
+    }, { passive: false });
+
+    pad.addEventListener('touchmove', (e) => {
+      e.preventDefault();
+      for (const t of e.changedTouches) {
+        if (t.identifier === padTouchId) {
+          const maxR = 42;
+          const dx = Math.max(-maxR, Math.min(maxR, t.clientX - padCenterX));
+          const dy = Math.max(-maxR, Math.min(maxR, t.clientY - padCenterY));
+          knob.style.transform = `translate(${dx}px, ${dy}px)`;
+          this.flight.touchMove.x = dx / maxR;
+          this.flight.touchMove.y = -dy / maxR;
+        }
+      }
+    }, { passive: false });
+
+    const resetPad = () => {
+      padTouchId = null;
+      knob.style.transform = 'translate(0px, 0px)';
+      this.flight.touchMove.x = 0;
+      this.flight.touchMove.y = 0;
+    };
+    pad.addEventListener('touchend', resetPad);
+    pad.addEventListener('touchcancel', resetPad);
+
+    const bindVertBtn = (id, dir) => {
+      const btn = document.getElementById(id);
+      btn.addEventListener('touchstart', (e) => { e.preventDefault(); this.flight.touchMove.up = dir; }, { passive: false });
+      btn.addEventListener('touchend', () => { this.flight.touchMove.up = 0; });
+      btn.addEventListener('touchcancel', () => { this.flight.touchMove.up = 0; });
+    };
+    bindVertBtn('touch-up', 1);
+    bindVertBtn('touch-down', -1);
+
+    document.getElementById('touch-menu').addEventListener('click', () => {
+      this.flight.releaseControl();
+      this._showMenu(true);
+    });
+  }
+
+  _showMenu(show) {
+    this.overlay.classList.toggle('hidden', !show);
+  }
+
+  _toggleHud() {
+    this.hudVisible = !this.hudVisible;
+    this.hud.classList.toggle('hidden', !this.hudVisible);
+  }
+
+  _updateAutoFlyHud() {
+    const hudHint = document.getElementById('hud-br');
+    if (!hudHint) return;
+    hudHint.textContent = this.flight.autoFlight
+      ? '[A] Autopilot ON · [H] HUD · [Esc] Menu'
+      : '[A] Autopilot · [H] HUD · [Esc] Menu';
+    hudHint.style.color = this.flight.autoFlight ? '#4cf2d6' : '';
+  }
+
+  _uploadDynamicInstances(originChunkX, originChunkY, originChunkZ) {
+    let count = 0;
+    const ox = originChunkX * CHUNK_WORLD_SIZE;
+    const oy = originChunkY * CHUNK_WORLD_SIZE;
+    const oz = originChunkZ * CHUNK_WORLD_SIZE;
+
+    const pushInst = (e) => {
+      if (count >= MAX_DYNAMIC_INSTANCES) return;
+      const o = count * 12;
+      this._dynInstF32[o + 0] = e.wx - ox;
+      this._dynInstF32[o + 1] = e.wy - oy;
+      this._dynInstF32[o + 2] = e.wz - oz;
+      this._dynInstF32[o + 3] = e.scale;
+
+      this._dynInstF32[o + 4] = e.yaw;
+      this._dynInstF32[o + 5] = e.pitch;
+      this._dynInstF32[o + 6] = e.phase;
+      const packedMeta = ((e.meshId & 0xFF) | ((e.animMode & 0xFF) << 8) | ((e.orbitRadius & 0xFF) << 16)) >>> 0;
+      this._dynInstU32[o + 7] = packedMeta;
+
+      this._dynInstF32[o + 8]  = e.color[0];
+      this._dynInstF32[o + 9]  = e.color[1];
+      this._dynInstF32[o + 10] = e.color[2];
+      this._dynInstF32[o + 11] = e.glow;
+      count++;
+    };
+
+    for (const s of this._cachedStructures) pushInst(s);
+    for (const e of this.statefulPool.entities) pushInst(e);
+
+    if (count > 0) {
+      this.device.queue.writeBuffer(this.dynamicInstancesBuffer, 0, this._dynInstCpu, 0, count * 48);
+    }
+    return count;
+  }
+
+  _frame(ts) {
+    requestAnimationFrame((t) => this._frame(t));
+
+    const rawDt = (ts - this.lastFrameTs) * 0.001;
+    this.lastFrameTs = ts;
+    const dt = Math.min(0.05, Math.max(0.001, rawDt));
+    this.time += dt;
+
+    // Smooth FPS / frame time telemetry
+    const instMs = Math.max(0.5, rawDt * 1000);
+    this.frameMsSmooth = this.frameMsSmooth * 0.92 + instMs * 0.08;
+    this.fpsSmooth = 1000 / this.frameMsSmooth;
+
+    // 1. Update upright 6-DOF flight + zero-memory SDF collision
+    this.flight.update(dt, this.worldSeed, this.extendedHorizon);
+
+    const wx = this.flight.worldX;
+    const wy = this.flight.worldY;
+    const wz = this.flight.worldZ;
+    const originX = this.flight.chunkX;
+    const originY = this.flight.chunkY;
+    const originZ = this.flight.chunkZ;
+    const camLocal = [this.flight.local[0], this.flight.local[1], this.flight.local[2]];
+    const { forward, up } = this.flight.getBasis();
+
+    // 2. Evaluate player biome blend, atmosphere, cave enclosure & audio
+    const biomeBlend = evalBiomeBlend(wx, wz, this.worldSeed);
+    const atm = blendAtmosphere(biomeBlend);
+    const targetCave = evalCaveEnclosure(wx, wy, wz, this.worldSeed);
+    this.caveEnclosureSmooth += (targetCave - this.caveEnclosureSmooth) * Math.min(1.0, dt * 3.5);
+    this.audio.update(dt, this.flight.speed, biomeBlend, this.caveEnclosureSmooth);
+
+    // 3. Update hybrid stateful SDF-aware creatures & sparse deterministic structures
+    this.statefulPool.update(dt, this.time, wx, wy, wz, this.worldSeed, forward);
+    this._structTimer -= dt;
+    if (this._structTimer <= 0) {
+      this._structTimer = 0.65;
+      const structRad = Math.max(96.0, this.chunkPool.loadRadius * CHUNK_WORLD_SIZE - 24.0);
+      this._cachedStructures = gatherNearbyStructures(wx, wz, structRad, this.worldSeed, this.meshRegistry);
+    }
+
+    // 4. Camera & Shadow matrices (WebGPU [0, 1] clip depth)
+    const preset = QUALITY_PRESETS[this.qualityKey];
+    const hMode = this.extendedHorizon ? HORIZON_MODES.extended : HORIZON_MODES.pureVoxels;
+    const near = 0.4;
+    const far = this.extendedHorizon ? 3200.0 : 650.0;
+    const aspect = this.width / Math.max(1, this.height);
+    const proj = mat4PerspectiveZO((64 * Math.PI) / 180, aspect, near, far);
+    const target = [camLocal[0] + forward[0], camLocal[1] + forward[1], camLocal[2] + forward[2]];
+    const view = mat4LookAt(camLocal, target, up);
+    const viewProj = mat4Mul(proj, view);
+    const invViewProj = mat4Invert(viewProj);
+    const frustumPlanes = extractFrustumPlanesZO(viewProj);
+    const shadowViewProj = buildSnappedShadowMatrix(
+      camLocal, SUN_DIRECTION, 165.0, this.shadowSize, [originX, originY, originZ], CHUNK_WORLD_SIZE
+    );
+
+    // Compute fog parameters tailored to Extended Horizon vs Pure 3D Voxels mode
+    const loadRadMeters = preset.loadRadiusChunks * CHUNK_WORLD_SIZE;
+    const fogStart = this.extendedHorizon ? 260.0 : loadRadMeters * hMode.fogStartFactor;
+    const fogEnd = this.extendedHorizon ? hMode.fogEnd : Math.max(90.0, loadRadMeters - CHUNK_WORLD_SIZE * 1.05);
+    const fogDensity = this.extendedHorizon ? atm.fogDensity * 0.82 : atm.fogDensity * 1.35;
+
+    // 5. Upload GlobalUniforms (384 bytes)
+    const gf = this._globalF32;
+    const gi = this._globalI32;
+    const gu = this._globalU32;
+    gf.set(viewProj, 0);
+    gf.set(invViewProj, 16);
+    gf.set(shadowViewProj, 32);
+
+    gf[48] = camLocal[0]; gf[49] = camLocal[1]; gf[50] = camLocal[2]; gf[51] = this.time;
+    gi[52] = originX;     gi[53] = originY;     gi[54] = originZ;     gi[55] = 0;
+    gf[56] = SUN_DIRECTION[0]; gf[57] = SUN_DIRECTION[1]; gf[58] = SUN_DIRECTION[2]; gf[59] = 1.0;
+    gf[60] = fogStart;    gf[61] = fogEnd;      gf[62] = fogDensity;  gf[63] = this.extendedHorizon ? 1.0 : 0.0;
+    gf[64] = this.width;  gf[65] = this.height; gf[66] = near;        gf[67] = far;
+    gu[68] = this.worldSeed >>> 0; gu[69] = this.biomeCount >>> 0; gu[70] = this.ruleCount >>> 0; gu[71] = preset.volumetricsSteps >>> 0;
+
+    gf[72] = atm.skyZenith[0];    gf[73] = atm.skyZenith[1];    gf[74] = atm.skyZenith[2];    gf[75] = this.caveEnclosureSmooth;
+    gf[76] = atm.skyHorizon[0];   gf[77] = atm.skyHorizon[1];   gf[78] = atm.skyHorizon[2];   gf[79] = loadRadMeters;
+    gf[80] = atm.fogColor[0];     gf[81] = atm.fogColor[1];     gf[82] = atm.fogColor[2];     gf[83] = 1.0; // shadowEnabled
+    gf[84] = atm.sunTint[0];      gf[85] = atm.sunTint[1];      gf[86] = atm.sunTint[2];      gf[87] = 0.28; // bloomStrength
+    gf[88] = atm.ambientSky[0];   gf[89] = atm.ambientSky[1];   gf[90] = atm.ambientSky[2];   gf[91] = 0.90; // exposure
+    gf[92] = atm.ambientGround[0];gf[93] = atm.ambientGround[1];gf[94] = atm.ambientGround[2];gf[95] = preset.scatterDensityScale;
+    this.device.queue.writeBuffer(this.globalUniformBuffer, 0, this._globalCpu);
+
+    // 6. Begin GPU Command Encoder
+    const encoder = this.device.createCommandEncoder({ label: 'frame-encoder' });
+
+    // 6a. Local GPU Chunk Streaming & Recycling (Compute Passes 1-4)
+    const boostBuild = this._warmupFrames > 0;
+    if (this._warmupFrames > 0) this._warmupFrames--;
+    this.chunkPool.update(encoder, originX, originY, originZ, forward, this.worldSeed, boostBuild);
+
+    // 6b. Frustum-cull active chunks & prepare draw uniforms
+    const { visible: visibleChunks, shadowVisible } = this.chunkPool.prepareDrawList(
+      originX, originY, originZ, frustumPlanes
+    );
+
+    // 6c. GPU Instance Culling & Compaction (props, structures, GPU-ambient + CPU-stateful creatures)
+    const dynCount = this._uploadDynamicInstances(originX, originY, originZ);
+    const activeCount = Math.min(512, visibleChunks.length);
+    for (let i = 0; i < activeCount; i++) {
+      const c = visibleChunks[i];
+      const o = i * 8;
+      this._activeMetaF32[o + 0] = c.ox;
+      this._activeMetaF32[o + 1] = c.oy;
+      this._activeMetaF32[o + 2] = c.oz;
+      this._activeMetaF32[o + 3] = 0;
+      this._activeMetaU32[o + 4] = c.slot >>> 0;
+      this._activeMetaU32[o + 5] = 0;
+      this._activeMetaU32[o + 6] = 0;
+      this._activeMetaU32[o + 7] = 0;
+    }
+    if (activeCount > 0) {
+      this.device.queue.writeBuffer(this.activeChunksMetaBuffer, 0, this._activeMetaCpu, 0, activeCount * 32);
+    }
+
+    this._cullU32[0] = activeCount;
+    this._cullU32[1] = dynCount;
+    this._cullU32[2] = this.meshCount;
+    this._cullU32[3] = 0;
+    this._cullF32[4] = loadRadMeters;
+    for (let p = 0; p < 6; p++) {
+      this._cullF32[8 + p * 4 + 0] = frustumPlanes[p][0];
+      this._cullF32[8 + p * 4 + 1] = frustumPlanes[p][1];
+      this._cullF32[8 + p * 4 + 2] = frustumPlanes[p][2];
+      this._cullF32[8 + p * 4 + 3] = frustumPlanes[p][3];
+    }
+    this.device.queue.writeBuffer(this.cullUniformBuffer, 0, this._cullCpu);
+    this.device.queue.writeBuffer(this.meshIndirectBuffer, 0, this._meshIndirectReset);
+
+    const cullPass = encoder.beginComputePass({ label: 'cull-instances-pass' });
+    if (activeCount > 0) {
+      cullPass.setPipeline(this.cullChunksPipeline);
+      cullPass.setBindGroup(0, this.cullBG);
+      cullPass.dispatchWorkgroups(Math.ceil(MAX_INSTANCES_PER_SLOT / 64), activeCount, 1);
+    }
+    if (dynCount > 0) {
+      cullPass.setPipeline(this.appendDynamicPipeline);
+      cullPass.setBindGroup(0, this.cullBG);
+      cullPass.dispatchWorkgroups(Math.ceil(dynCount / 64), 1, 1);
+    }
+    cullPass.end();
+
+    // 7. Shadow Depth Pass (3D Voxel Terrain + All Instanced Props, Structures & Animated Creatures)
+    const shadowPass = encoder.beginRenderPass({
+      label: 'shadow-pass',
+      colorAttachments: [],
+      depthStencilAttachment: {
+        view: this.shadowView,
+        depthClearValue: 1.0,
+        depthLoadOp: 'clear',
+        depthStoreOp: 'store',
+      },
+    });
+    if (shadowVisible.length > 0) {
+      shadowPass.setPipeline(this.shadowPipeline);
+      shadowPass.setBindGroup(0, this.shadowGlobalBG);
+      shadowPass.setVertexBuffer(0, this.chunkPool.vertexPoolBuffer);
+      shadowPass.setIndexBuffer(this.chunkPool.indexPoolBuffer, 'uint32');
+      for (let i = 0; i < shadowVisible.length; i++) {
+        const s = shadowVisible[i].slot;
+        shadowPass.setBindGroup(1, this.chunkDrawBG, [s * UNIFORM_ALIGN]);
+        shadowPass.drawIndexedIndirect(this.chunkPool.terrainIndirectBuffer, s * 20);
+      }
+    }
+    // Cast crisp animated shadows from crystals, fungi, fronds, landmarks & flying creatures (skip tiny glowing dust motes)
+    shadowPass.setPipeline(this.instShadowPipeline);
+    shadowPass.setBindGroup(0, this.instShadowGlobalBG);
+    for (let m = 0; m < this.meshCount; m++) {
+      const h = this.meshRegistry.list[m];
+      if (h.id === 'sporeMote') continue;
+      shadowPass.setBindGroup(1, this.instMeshBG, [m * UNIFORM_ALIGN]);
+      shadowPass.setVertexBuffer(0, h.vertexBuffer);
+      shadowPass.setIndexBuffer(h.indexBuffer, 'uint32');
+      shadowPass.drawIndexedIndirect(this.meshIndirectBuffer, m * 20);
+    }
+    shadowPass.end();
+
+    // 8. Main HDR Scene Pass (Terrain -> Optional Horizon Skirt -> Unified Instances -> Alien Sky Dome)
+    if (this.extendedHorizon) {
+      this.horizonSkirt.updateUniforms(originX, originZ, camLocal[0], camLocal[2]);
+    }
+
+    const mainPass = encoder.beginRenderPass({
+      label: 'main-hdr-pass',
+      colorAttachments: [{
+        view: this.hdrView,
+        clearValue: { r: 0, g: 0, b: 0, a: 1 },
+        loadOp: 'clear',
+        storeOp: 'store',
+      }],
+      depthStencilAttachment: {
+        view: this.depthView,
+        depthClearValue: 1.0,
+        depthLoadOp: 'clear',
+        depthStoreOp: 'store',
+      },
+    });
+
+    // 8a. 3D Surface Nets Terrain Chunks
+    if (visibleChunks.length > 0) {
+      mainPass.setPipeline(this.terrainPipeline);
+      mainPass.setBindGroup(0, this.terrainGlobalBG);
+      mainPass.setVertexBuffer(0, this.chunkPool.vertexPoolBuffer);
+      mainPass.setIndexBuffer(this.chunkPool.indexPoolBuffer, 'uint32');
+      for (let i = 0; i < visibleChunks.length; i++) {
+        const s = visibleChunks[i].slot;
+        mainPass.setBindGroup(1, this.chunkDrawBG, [s * UNIFORM_ALIGN]);
+        mainPass.drawIndexedIndirect(this.chunkPool.terrainIndirectBuffer, s * 20);
+      }
+    }
+
+    // 8b. Optional Distant Macro Horizon Skirt
+    if (this.extendedHorizon) {
+      mainPass.setPipeline(this.horizonPipeline);
+      mainPass.setBindGroup(0, this.horizonGlobalBG);
+      mainPass.setBindGroup(1, this.horizonLocalBG);
+      mainPass.setVertexBuffer(0, this.horizonSkirt.vertexBuffer);
+      mainPass.setIndexBuffer(this.horizonSkirt.indexBuffer, 'uint32');
+      mainPass.drawIndexed(this.horizonSkirt.indexCount);
+    }
+
+    // 8c. Unified Instanced Flora, Crystals, Structures & Moving Creatures (only M draw calls!)
+    mainPass.setPipeline(this.instancesPipeline);
+    mainPass.setBindGroup(0, this.instGlobalBG);
+    for (let m = 0; m < this.meshCount; m++) {
+      const h = this.meshRegistry.list[m];
+      mainPass.setBindGroup(1, this.instMeshBG, [m * UNIFORM_ALIGN]);
+      mainPass.setVertexBuffer(0, h.vertexBuffer);
+      mainPass.setIndexBuffer(h.indexBuffer, 'uint32');
+      mainPass.drawIndexedIndirect(this.meshIndirectBuffer, m * 20);
+    }
+
+    // 8d. Alien Sky Dome (depthCompare: less-equal at z = 0.99999)
+    mainPass.setPipeline(this.skyPipeline);
+    mainPass.setBindGroup(0, this.skyBG);
+    mainPass.draw(3);
+    mainPass.end();
+
+    // 9. Post-Processing Passes (Bright -> BlurH -> BlurV -> Composite + Volumetric Sun Shafts + ACES)
+    this._writePostUniforms(viewProj, camLocal, forward, preset.volumetricsSteps);
+
+    // 9a. Bright extraction
+    const brightPass = encoder.beginRenderPass({
+      label: 'bloom-bright',
+      colorAttachments: [{ view: this.bloomAView, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 1 } }],
+    });
+    brightPass.setPipeline(this.brightPipeline);
+    brightPass.setBindGroup(0, this.postBrightBG, [0 * UNIFORM_ALIGN]);
+    brightPass.draw(3);
+    brightPass.end();
+
+    // 9b. Horizontal Gaussian blur
+    const blurHPass = encoder.beginRenderPass({
+      label: 'bloom-blur-h',
+      colorAttachments: [{ view: this.bloomBView, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 1 } }],
+    });
+    blurHPass.setPipeline(this.blurPipeline);
+    blurHPass.setBindGroup(0, this.postBlurHBG, [1 * UNIFORM_ALIGN]);
+    blurHPass.draw(3);
+    blurHPass.end();
+
+    // 9c. Vertical Gaussian blur
+    const blurVPass = encoder.beginRenderPass({
+      label: 'bloom-blur-v',
+      colorAttachments: [{ view: this.bloomAView, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 1 } }],
+    });
+    blurVPass.setPipeline(this.blurPipeline);
+    blurVPass.setBindGroup(0, this.postBlurVBG, [2 * UNIFORM_ALIGN]);
+    blurVPass.draw(3);
+    blurVPass.end();
+
+    // 9d. Final Composite to Swapchain
+    const swapView = this.context.getCurrentTexture().createView();
+    const compPass = encoder.beginRenderPass({
+      label: 'post-composite',
+      colorAttachments: [{ view: swapView, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 1 } }],
+    });
+    compPass.setPipeline(this.compositePipeline);
+    compPass.setBindGroup(0, this.postCompositeBG, [3 * UNIFORM_ALIGN]);
+    compPass.draw(3);
+    compPass.end();
+
+    this.device.queue.submit([encoder.finish()]);
+
+    // 10. Update Minimal HUD (~10 Hz to avoid DOM churn)
+    this._hudTimer -= dt;
+    if (this._hudTimer <= 0 && this.hudVisible) {
+      this._hudTimer = 0.10;
+      this._updateHud(wx, wy, wz, biomeBlend);
+    }
+  }
+
+  _writePostUniforms(viewProj, camLocal, forward, shaftSteps) {
+    // Project distant sun point into screen UV for volumetric god rays
+    const sx = camLocal[0] + SUN_DIRECTION[0] * 1000.0;
+    const sy = camLocal[1] + SUN_DIRECTION[1] * 1000.0;
+    const sz = camLocal[2] + SUN_DIRECTION[2] * 1000.0;
+    const cx = viewProj[0] * sx + viewProj[4] * sy + viewProj[8]  * sz + viewProj[12];
+    const cy = viewProj[1] * sx + viewProj[5] * sy + viewProj[9]  * sz + viewProj[13];
+    const cw = viewProj[3] * sx + viewProj[7] * sy + viewProj[11] * sz + viewProj[15];
+
+    const sunDot = forward[0] * SUN_DIRECTION[0] + forward[1] * SUN_DIRECTION[1] + forward[2] * SUN_DIRECTION[2];
+    let sunU = 0.5, sunV = 0.5, sunVis = 0.0;
+    if (cw > 0.001 && sunDot > 0.15) {
+      sunU = (cx / cw) * 0.5 + 0.5;
+      sunV = 0.5 - (cy / cw) * 0.5;
+      sunVis = Math.max(0.0, Math.min(1.0, (sunDot - 0.15) / 0.55));
+    }
+
+    const p = this._postCpu;
+    const s0 = 0;
+    p[s0 + 0] = 0; p[s0 + 1] = 0; p[s0 + 2] = 1.38; p[s0 + 3] = 0;
+
+    const s1 = (1 * UNIFORM_ALIGN) / 4;
+    p[s1 + 0] = 1.6 / this.bloomW; p[s1 + 1] = 0; p[s1 + 2] = 0; p[s1 + 3] = 1;
+
+    const s2 = (2 * UNIFORM_ALIGN) / 4;
+    p[s2 + 0] = 0; p[s2 + 1] = 1.6 / this.bloomH; p[s2 + 2] = 0; p[s2 + 3] = 2;
+
+    const s3 = (3 * UNIFORM_ALIGN) / 4;
+    p[s3 + 0] = 0; p[s3 + 1] = 0; p[s3 + 2] = 0; p[s3 + 3] = 3;
+    p[s3 + 4] = sunU; p[s3 + 5] = sunV; p[s3 + 6] = sunVis; p[s3 + 7] = shaftSteps;
+
+    this.device.queue.writeBuffer(this.postUniformBuffer, 0, p);
+  }
+
+  _updateHud(wx, wy, wz, blend) {
+    const b0 = REGISTERED_BIOMES[blend.b0];
+    const b1 = REGISTERED_BIOMES[blend.b1];
+    const transition = blend.w0 < 0.78 && blend.b1 !== blend.b0;
+
+    document.getElementById('hud-biome-dot').style.background = b0.accentColor;
+    document.getElementById('hud-biome-name').textContent = transition
+      ? `${b0.name} → ${b1.name}`
+      : b0.name;
+    document.getElementById('hud-seed').textContent = `SEED ${this.worldSeed}`;
+
+    const deg = (((-this.flight.yaw * 180) / Math.PI) % 360 + 360) % 360;
+    const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+    const compass = dirs[Math.round(deg / 45) % 8];
+
+    document.getElementById('hud-coords').textContent =
+      `X ${Math.round(wx)} m · Z ${Math.round(wz)} m · ALT ${Math.round(wy)} m`;
+    document.getElementById('hud-nav').textContent =
+      `${compass} ${String(Math.round(deg)).padStart(3, '0')}° · ${Math.round(this.flight.speed)} m/s`;
+
+    document.getElementById('hud-fps').textContent =
+      `${Math.round(this.fpsSmooth)} FPS · ${this.frameMsSmooth.toFixed(1)} ms`;
+    document.getElementById('hud-pool').textContent =
+      `Slots ${this.chunkPool.active.size}/${this.chunkPool.maxSlots} · Recycled ${this.chunkPool.recycledCount}`;
+  }
+}
+
+const app = new AlienWorldApp();
+app.init().catch((err) => {
+  console.error('Initialization failed:', err);
+  const box = document.getElementById('webgpu-error');
+  if (box) {
+    box.textContent = `Initialization error: ${err?.message || err}`;
+    box.classList.remove('hidden');
+  }
+});

@@ -1,0 +1,303 @@
+// Modular Biome Registry, Rendezvous Power-Voronoi Evaluator, and GPU Buffer Packer.
+// To add a new biome: create src/biomes/<your-biome>.js and add it to REGISTERED_BIOMES below.
+
+import fungalBasin from './fungal-basin.js';
+import crystalShatter from './crystal-shatter.js';
+import ochreArches from './ochre-arches.js';
+import veridianMist from './veridian-mist.js';
+
+import { BIOME_CELL_SIZE } from '../config.js';
+import { fnv1a32, hash2i, hash3i, hashToFloat01, fbm2D } from '../seed.js';
+
+// Register all biome plugins here — no shader changes required when adding more!
+export const REGISTERED_BIOMES = [
+  fungalBasin,
+  crystalShatter,
+  ochreArches,
+  veridianMist,
+].map((b, index) => ({
+  ...b,
+  index,
+  idHash: fnv1a32(b.id),
+  rarity: b.rarity ?? 1.0,
+}));
+
+export const BIOME_GPU_STRIDE_FLOATS = 48; // 192 bytes (12 x vec4)
+export const RULE_GPU_STRIDE_FLOATS = 16;  // 64 bytes (4 x vec4)
+
+const PLACEMENT_MAP = { ground: 0, ceiling: 1, air: 2 };
+
+// Pack all registered biomes + variable-length prop/ambient rule slices for GPU storage buffers.
+export function packBiomesForGpu(meshRegistry) {
+  const biomes = REGISTERED_BIOMES;
+  const rules = [];
+
+  const biomeBuf = new ArrayBuffer(biomes.length * BIOME_GPU_STRIDE_FLOATS * 4);
+  const f32 = new Float32Array(biomeBuf);
+  const u32 = new Uint32Array(biomeBuf);
+
+  for (let i = 0; i < biomes.length; i++) {
+    const b = biomes[i];
+    const propStart = rules.length;
+    for (const p of (b.props || [])) {
+      const handle = meshRegistry.get(p.id);
+      if (!handle) continue;
+      rules.push({
+        meshId: handle.meshId,
+        placementMode: PLACEMENT_MAP[p.placement] ?? 0,
+        animMode: handle.animMode,
+        flags: 0,
+        density: p.density ?? 0.2,
+        scaleMin: p.scaleMin ?? 0.8,
+        scaleMax: p.scaleMax ?? 2.0,
+        glow: p.glow ?? 1.0,
+        colorA: p.colorA ?? [1, 1, 1],
+        colorB: p.colorB ?? [1, 1, 1],
+        speed: p.speed ?? 1.0,
+        orbitRadius: p.orbitRadius ?? 0.0,
+      });
+    }
+    const propCount = rules.length - propStart;
+
+    const ambientStart = rules.length;
+    for (const a of (b.ambientEntities || [])) {
+      const handle = meshRegistry.get(a.id);
+      if (!handle) continue;
+      rules.push({
+        meshId: handle.meshId,
+        placementMode: 2, // air
+        animMode: handle.animMode,
+        flags: 1,
+        density: a.density ?? 0.05,
+        scaleMin: a.scaleMin ?? 0.5,
+        scaleMax: a.scaleMax ?? 1.5,
+        glow: a.glow ?? 1.5,
+        colorA: a.colorA ?? [1, 1, 1],
+        colorB: a.colorB ?? [1, 1, 1],
+        speed: a.speed ?? 0.8,
+        orbitRadius: a.orbitRadius ?? 8.0,
+      });
+    }
+    const ambientCount = rules.length - ambientStart;
+
+    const o = i * BIOME_GPU_STRIDE_FLOATS;
+    // meta0: vec4<u32>
+    u32[o + 0] = b.idHash >>> 0;
+    u32[o + 1] = propStart >>> 0;
+    u32[o + 2] = propCount >>> 0;
+    u32[o + 3] = ((ambientStart & 0xFFFF) | ((ambientCount & 0xFFFF) << 16)) >>> 0;
+
+    // meta1: vec4<f32>
+    f32[o + 4] = b.rarity;
+    f32[o + 5] = b.terrain.baseHeight;
+    f32[o + 6] = b.terrain.hillAmp;
+    f32[o + 7] = b.terrain.hillFreq;
+
+    // sculpt0: vec4<f32>
+    f32[o + 8]  = b.terrain.ridgeWeight;
+    f32[o + 9]  = b.terrain.terraceStrength;
+    f32[o + 10] = b.terrain.spireStrength;
+    f32[o + 11] = b.terrain.overhangStrength;
+
+    // sculpt1: vec4<f32>
+    f32[o + 12] = b.terrain.archStrength;
+    f32[o + 13] = b.terrain.caveDensity;
+    f32[o + 14] = b.terrain.warpAmp;
+    f32[o + 15] = b.material.strataScale;
+
+    // rockPrimary + roughness
+    f32[o + 16] = b.material.rockPrimary[0];
+    f32[o + 17] = b.material.rockPrimary[1];
+    f32[o + 18] = b.material.rockPrimary[2];
+    f32[o + 19] = b.material.roughness;
+
+    // rockSecondary + emissiveStrength
+    f32[o + 20] = b.material.rockSecondary[0];
+    f32[o + 21] = b.material.rockSecondary[1];
+    f32[o + 22] = b.material.rockSecondary[2];
+    f32[o + 23] = b.material.emissiveStrength;
+
+    // creviceColor + fogDensity
+    f32[o + 24] = b.material.creviceColor[0];
+    f32[o + 25] = b.material.creviceColor[1];
+    f32[o + 26] = b.material.creviceColor[2];
+    f32[o + 27] = b.atmosphere.fogDensity;
+
+    // topCoverColor
+    f32[o + 28] = b.material.topCoverColor[0];
+    f32[o + 29] = b.material.topCoverColor[1];
+    f32[o + 30] = b.material.topCoverColor[2];
+    f32[o + 31] = 0.0;
+
+    // emissiveColor
+    f32[o + 32] = b.material.emissiveColor[0];
+    f32[o + 33] = b.material.emissiveColor[1];
+    f32[o + 34] = b.material.emissiveColor[2];
+    f32[o + 35] = 0.0;
+
+    // skyZenith
+    f32[o + 36] = b.atmosphere.skyZenith[0];
+    f32[o + 37] = b.atmosphere.skyZenith[1];
+    f32[o + 38] = b.atmosphere.skyZenith[2];
+    f32[o + 39] = 0.0;
+
+    // skyHorizon
+    f32[o + 40] = b.atmosphere.skyHorizon[0];
+    f32[o + 41] = b.atmosphere.skyHorizon[1];
+    f32[o + 42] = b.atmosphere.skyHorizon[2];
+    f32[o + 43] = 0.0;
+
+    // fogColor
+    f32[o + 44] = b.atmosphere.fogColor[0];
+    f32[o + 45] = b.atmosphere.fogColor[1];
+    f32[o + 46] = b.atmosphere.fogColor[2];
+    f32[o + 47] = 0.0;
+  }
+
+  // Ensure non-empty rule buffer (at least 1 dummy entry for WebGPU min binding size)
+  const ruleCount = Math.max(1, rules.length);
+  const ruleBuf = new ArrayBuffer(ruleCount * RULE_GPU_STRIDE_FLOATS * 4);
+  const rf32 = new Float32Array(ruleBuf);
+  const ru32 = new Uint32Array(ruleBuf);
+
+  for (let i = 0; i < rules.length; i++) {
+    const r = rules[i];
+    const o = i * RULE_GPU_STRIDE_FLOATS;
+    ru32[o + 0] = r.meshId >>> 0;
+    ru32[o + 1] = r.placementMode >>> 0;
+    ru32[o + 2] = r.animMode >>> 0;
+    ru32[o + 3] = r.flags >>> 0;
+
+    rf32[o + 4] = r.density;
+    rf32[o + 5] = r.scaleMin;
+    rf32[o + 6] = r.scaleMax;
+    rf32[o + 7] = r.glow;
+
+    rf32[o + 8]  = r.colorA[0];
+    rf32[o + 9]  = r.colorA[1];
+    rf32[o + 10] = r.colorA[2];
+    rf32[o + 11] = r.speed;
+
+    rf32[o + 12] = r.colorB[0];
+    rf32[o + 13] = r.colorB[1];
+    rf32[o + 14] = r.colorB[2];
+    rf32[o + 15] = r.orbitRadius;
+  }
+
+  return {
+    biomeData: new Uint8Array(biomeBuf),
+    ruleData: new Uint8Array(ruleBuf),
+    biomeCount: biomes.length,
+    ruleCount: rules.length,
+  };
+}
+
+// Rendezvous Hashing biome pick for cell (rx, rz): exact CPU mirror of WGSL pickCellBiome()
+export function pickCellBiome(rx, rz, seed) {
+  let bestIdx = 0;
+  let bestScore = -1.0;
+  for (let b = 0; b < REGISTERED_BIOMES.length; b++) {
+    const bio = REGISTERED_BIOMES[b];
+    const h = hash3i(rx, rz, bio.idHash | 0, seed);
+    const score = hashToFloat01(h) * bio.rarity;
+    if (score > bestScore) {
+      bestScore = score;
+      bestIdx = b;
+    }
+  }
+  return bestIdx;
+}
+
+// Domain-Warped Power Diagram (Laguerre-Voronoi) biome blend evaluator (exact CPU mirror of WGSL).
+// Returns top-3 biome indices + normalized weights (w0 + w1 + w2 == 1).
+export function evalBiomeBlend(wx, wz, seed) {
+  const warpFreq = 0.00072;
+  const warpAmp = 185.0;
+  const px = wx + fbm2D(wx * warpFreq, wz * warpFreq, (seed ^ 0x51A7F31) >>> 0, 2) * warpAmp;
+  const pz = wz + fbm2D(wx * warpFreq + 31.7, wz * warpFreq - 19.3, (seed ^ 0x9B2E41D) >>> 0, 2) * warpAmp;
+
+  const gx = Math.floor(px / BIOME_CELL_SIZE);
+  const gz = Math.floor(pz / BIOME_CELL_SIZE);
+
+  let s0 = 1e30, s1 = 1e30, s2 = 1e30;
+  let b0 = 0, b1 = 0, b2 = 0;
+
+  for (let dz = -1; dz <= 1; dz++) {
+    for (let dx = -1; dx <= 1; dx++) {
+      const cx = gx + dx;
+      const cz = gz + dz;
+      const hA = hash2i(cx, cz, (seed ^ 0x13579BDF) >>> 0);
+      const hB = hash2i(cx, cz, (seed ^ 0x2468ACE1) >>> 0);
+      const hR = hash2i(cx, cz, (seed ^ 0x7F4A7C15) >>> 0);
+
+      const sx = (cx + 0.15 + 0.70 * hashToFloat01(hA)) * BIOME_CELL_SIZE;
+      const sz = (cz + 0.15 + 0.70 * hashToFloat01(hB)) * BIOME_CELL_SIZE;
+
+      // Skewed power radius creates highly variable biome areas (~150 m pockets to 2+ km expanses)
+      const rr = Math.pow(hashToFloat01(hR), 1.35) * 0.65 * BIOME_CELL_SIZE;
+      const ddx = px - sx;
+      const ddz = pz - sz;
+      const score = ddx * ddx + ddz * ddz - rr * rr;
+      const bIdx = pickCellBiome(cx, cz, seed);
+
+      if (score < s0) {
+        s2 = s1; b2 = b1;
+        s1 = s0; b1 = b0;
+        s0 = score; b0 = bIdx;
+      } else if (score < s1) {
+        s2 = s1; b2 = b1;
+        s1 = score; b1 = bIdx;
+      } else if (score < s2) {
+        s2 = score; b2 = bIdx;
+      }
+    }
+  }
+
+  // Smooth exponential weights across transition strip
+  const blendScale = 75.0 * BIOME_CELL_SIZE;
+  let w0 = 1.0;
+  let w1 = Math.exp(-Math.max(0.0, s1 - s0) / blendScale);
+  let w2 = Math.exp(-Math.max(0.0, s2 - s0) / blendScale);
+  const invSum = 1.0 / (w0 + w1 + w2);
+  w0 *= invSum;
+  w1 *= invSum;
+  w2 *= invSum;
+
+  // Merge duplicate biome IDs so adjacent same-biome cells form unified mega-regions
+  if (b1 === b0) { w0 += w1; w1 = 0; }
+  if (b2 === b0) { w0 += w2; w2 = 0; }
+  else if (b2 === b1) { w1 += w2; w2 = 0; }
+
+  // Ensure b0 is always the dominant biome
+  if (w1 > w0) {
+    const tb = b0; b0 = b1; b1 = tb;
+    const tw = w0; w0 = w1; w1 = tw;
+  }
+  if (w2 > w0) {
+    const tb = b0; b0 = b2; b2 = tb;
+    const tw = w0; w0 = w2; w2 = tw;
+  }
+
+  return { b0, b1, b2, w0, w1, w2 };
+}
+
+// Blend any numeric atmosphere/audio/terrain property smoothly using biome blend weights.
+export function blendAtmosphere(blend) {
+  const a0 = REGISTERED_BIOMES[blend.b0].atmosphere;
+  const a1 = REGISTERED_BIOMES[blend.b1].atmosphere;
+  const a2 = REGISTERED_BIOMES[blend.b2].atmosphere;
+  const mix3 = (k) => [
+    a0[k][0] * blend.w0 + a1[k][0] * blend.w1 + a2[k][0] * blend.w2,
+    a0[k][1] * blend.w0 + a1[k][1] * blend.w1 + a2[k][1] * blend.w2,
+    a0[k][2] * blend.w0 + a1[k][2] * blend.w1 + a2[k][2] * blend.w2,
+  ];
+  return {
+    skyZenith: mix3('skyZenith'),
+    skyHorizon: mix3('skyHorizon'),
+    fogColor: mix3('fogColor'),
+    sunTint: mix3('sunTint'),
+    ambientSky: mix3('ambientSky'),
+    ambientGround: mix3('ambientGround'),
+    fogDensity: a0.fogDensity * blend.w0 + a1.fogDensity * blend.w1 + a2.fogDensity * blend.w2,
+  };
+}

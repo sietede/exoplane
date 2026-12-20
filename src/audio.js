@@ -1,0 +1,175 @@
+// Procedural Web Audio Soundscape (zero external audio files):
+// - Flight-speed reactive stereo wind
+// - Biome-blended harmonic alien pad/drone
+// - Occasional crystalline/bioluminescent chimes
+// - SDF-enclosure-reactive cave acoustics (warm low-pass + deep cavern resonance)
+
+import { REGISTERED_BIOMES } from './biomes/index.js';
+
+export class ProceduralAudio {
+  constructor() {
+    this.ctx = null;
+    this.muted = false;
+    this.started = false;
+    this.chimeTimer = 2.0;
+  }
+
+  start() {
+    if (this.started) {
+      if (this.ctx && this.ctx.state === 'suspended') this.ctx.resume();
+      return;
+    }
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+
+    const ctx = new AudioCtx();
+    this.ctx = ctx;
+    this.started = true;
+
+    // Master gain + cave acoustic low-pass filter
+    this.masterGain = ctx.createGain();
+    this.masterGain.gain.value = this.muted ? 0.0 : 0.36;
+
+    this.caveFilter = ctx.createBiquadFilter();
+    this.caveFilter.type = 'lowpass';
+    this.caveFilter.frequency.value = 3200;
+    this.caveFilter.Q.value = 0.7;
+
+    this.caveFilter.connect(this.masterGain);
+    this.masterGain.connect(ctx.destination);
+
+    // 1. Procedural stereo pink-ish wind noise loop (2 seconds buffer)
+    const sr = ctx.sampleRate;
+    const len = sr * 2;
+    const noiseBuf = ctx.createBuffer(2, len, sr);
+    for (let ch = 0; ch < 2; ch++) {
+      const data = noiseBuf.getChannelData(ch);
+      let b0 = 0, b1 = 0, b2 = 0;
+      for (let i = 0; i < len; i++) {
+        const w = Math.random() * 2 - 1;
+        b0 = 0.997 * b0 + w * 0.029;
+        b1 = 0.985 * b1 + w * 0.032;
+        b2 = 0.950 * b2 + w * 0.048;
+        data[i] = (b0 + b1 + b2 + w * 0.02) * 1.4;
+      }
+    }
+    const windSrc = ctx.createBufferSource();
+    windSrc.buffer = noiseBuf;
+    windSrc.loop = true;
+
+    this.windFilter = ctx.createBiquadFilter();
+    this.windFilter.type = 'lowpass';
+    this.windFilter.frequency.value = 260;
+    this.windFilter.Q.value = 0.5;
+
+    this.windGain = ctx.createGain();
+    this.windGain.gain.value = 0.014;
+
+    windSrc.connect(this.windFilter);
+    this.windFilter.connect(this.windGain);
+    this.windGain.connect(this.caveFilter);
+    windSrc.start();
+
+    // 2. Biome-blended 4-voice ethereal alien harmonic pad
+    this.padOscs = [];
+    this.padFilter = ctx.createBiquadFilter();
+    this.padFilter.type = 'lowpass';
+    this.padFilter.frequency.value = 480;
+    this.padGain = ctx.createGain();
+    this.padGain.gain.value = 0.16;
+    this.padFilter.connect(this.padGain);
+    this.padGain.connect(this.caveFilter);
+
+    const detunes = [-5, 4, -3, 6];
+    for (let i = 0; i < 4; i++) {
+      const osc = ctx.createOscillator();
+      osc.type = i === 0 ? 'sine' : 'triangle';
+      osc.frequency.value = 65.41 * (i + 1);
+      osc.detune.value = detunes[i];
+      const vGain = ctx.createGain();
+      vGain.gain.value = i === 0 ? 0.45 : (0.25 / i);
+      osc.connect(vGain);
+      vGain.connect(this.padFilter);
+      osc.start();
+      this.padOscs.push(osc);
+    }
+
+    // 3. Subtle deep cavern sub-hum (rises when inside caves)
+    this.caveHumOsc = ctx.createOscillator();
+    this.caveHumOsc.type = 'sine';
+    this.caveHumOsc.frequency.value = 46.0;
+    this.caveHumGain = ctx.createGain();
+    this.caveHumGain.gain.value = 0.0;
+    this.caveHumOsc.connect(this.caveHumGain);
+    this.caveHumGain.connect(this.masterGain);
+    this.caveHumOsc.start();
+  }
+
+  setMuted(muted) {
+    this.muted = muted;
+    if (this.ctx && this.masterGain) {
+      this.masterGain.gain.setTargetAtTime(muted ? 0.0 : 0.36, this.ctx.currentTime, 0.08);
+    }
+  }
+
+  update(dt, speed, biomeBlend, caveEnclosure) {
+    if (!this.started || !this.ctx || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+
+    const a0 = REGISTERED_BIOMES[biomeBlend.b0].audio;
+    const a1 = REGISTERED_BIOMES[biomeBlend.b1].audio;
+    const w0 = biomeBlend.w0;
+    const w1 = 1.0 - w0;
+
+    const baseFreq = a0.baseFreq * w0 + a1.baseFreq * w1;
+    const windBaseCutoff = a0.windCutoff * w0 + a1.windCutoff * w1;
+    const chimeRate = a0.chimeRate * w0 + a1.chimeRate * w1;
+
+    // Smoothly tune pad chord voices to current blended biome
+    for (let i = 0; i < this.padOscs.length; i++) {
+      const r0 = a0.chordRatios[i] ?? 1.0;
+      const r1 = a1.chordRatios[i] ?? 1.0;
+      const freq = baseFreq * (r0 * w0 + r1 * w1);
+      this.padOscs[i].frequency.setTargetAtTime(freq, now, 0.6);
+    }
+
+    // Soft whisper-quiet breeze (gentle air texture without loud rushing friction noise)
+    const spdNorm = Math.min(1.0, speed / 75.0);
+    const targetWindFreq = Math.min(480, windBaseCutoff * (0.42 + spdNorm * 0.55));
+    const targetWindGain = (0.010 + spdNorm * 0.026) * (1.0 - caveEnclosure * 0.6);
+    this.windFilter.frequency.setTargetAtTime(targetWindFreq, now, 0.18);
+    this.windGain.gain.setTargetAtTime(targetWindGain, now, 0.18);
+
+    // Cave acoustics: dampen highs and warm up sub-bass cavern resonance
+    const caveCutoff = 3400 - caveEnclosure * 2450;
+    this.caveFilter.frequency.setTargetAtTime(Math.max(450, caveCutoff), now, 0.25);
+    this.caveHumGain.gain.setTargetAtTime(caveEnclosure * 0.12, now, 0.3);
+
+    // Occasional soft harmonic alien chimes
+    this.chimeTimer -= dt * (0.5 + chimeRate);
+    if (this.chimeTimer <= 0 && !this.muted) {
+      this.chimeTimer = 2.8 + Math.random() * 5.2;
+      this._triggerChime(baseFreq, a0.chordRatios);
+    }
+  }
+
+  _triggerChime(baseFreq, ratios) {
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const ratio = ratios[Math.floor(Math.random() * ratios.length)] ?? 1.5;
+    const octave = Math.random() > 0.5 ? 4 : 8;
+    const osc = ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.value = baseFreq * ratio * octave;
+
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0.0001, now);
+    env.gain.exponentialRampToValueAtTime(0.055, now + 0.08);
+    env.gain.exponentialRampToValueAtTime(0.0001, now + 2.8);
+
+    osc.connect(env);
+    env.connect(this.caveFilter);
+    osc.start(now);
+    osc.stop(now + 2.9);
+  }
+}
