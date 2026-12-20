@@ -8,8 +8,7 @@ import {
   VIEW_DISTANCES,
 } from './config.js';
 import {
-  readSeedFromUrl,
-  syncSeedToUrl,
+  clearSeedFromUrl,
   parseSeedInput,
   randomSeed,
 } from './seed.js';
@@ -61,8 +60,8 @@ class AlienWorldApp {
     this.qualityKey = this._detectDefaultQuality();
     this.viewDistanceKey = 'far';
     this.hudVisible = true;
-    this.worldSeed = readSeedFromUrl() ?? randomSeed();
-    syncSeedToUrl(this.worldSeed);
+    this.worldSeed = randomSeed();
+    clearSeedFromUrl();
     this.celestialSystem = createCelestialSystem(this.worldSeed);
     this.celestialTime = 0.0;
     this.timeScale = 1.0;
@@ -743,7 +742,6 @@ class AlienWorldApp {
       seedInput.value = String(nextSeed);
       if (nextSeed === this.worldSeed) return;
       this.worldSeed = nextSeed;
-      syncSeedToUrl(this.worldSeed);
       this.celestialSystem = createCelestialSystem(this.worldSeed);
       this.celestialTime = 0.0;
       updateCelestialSummary();
