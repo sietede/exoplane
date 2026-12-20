@@ -23,14 +23,12 @@ export class FlightController {
     this.cruiseSpeed = 15.0; // m/s (adjustable via mouse wheel)
     this.speed = 0.0;
     this.boosting = false;
-    this.active = false; // true while flying (pointer locked or touch active)
+    this.active = false; // true while flying
     this.autoFlight = false; // smooth autonomous exploration mode (toggled via A)
     this.isTouchDevice = ('ontouchstart' in window) || (navigator.maxTouchPoints > 0);
 
-    // Smooth non-deterministic Autopilot state (travel heading decoupled from mouse free-look)
+    // Smooth non-deterministic Autopilot state (moves in look direction; click-drag redirects course)
     this._autoTime = Math.random() * 100.0;
-    this._autoHeading = this.yaw;
-    this._autoLookOffsetYaw = 0.0;
     this._autoYawRate = 0.0;
     this._autoTargetYawRate = 0.0;
     this._autoTurnTimer = 3.5 + Math.random() * 4.5;
@@ -40,7 +38,8 @@ export class FlightController {
     this._autoSmoothVy = 0.0;
     this._autoSpeedFactor = 0.92;
     this._autoSpeedTimer = 7.0 + Math.random() * 6.0;
-    this._autoUserLookTimer = 0.0;
+    this._autoUserDragTimer = 0.0;
+    this._dragging = false;
 
     this.keys = new Set();
     this.touchMove = { x: 0, y: 0, up: 0 };
@@ -60,8 +59,6 @@ export class FlightController {
     if (this.autoFlight === next) return;
     this.autoFlight = next;
     if (this.autoFlight) {
-      this._autoHeading = this.yaw;
-      this._autoLookOffsetYaw = 0.0;
       this._autoYawRate = 0.0;
       this._autoTargetYawRate = (Math.random() - 0.5) * 0.04;
       this._autoTurnTimer = 4.0 + Math.random() * 5.0;
@@ -69,7 +66,7 @@ export class FlightController {
       this._autoAltTimer = 6.0 + Math.random() * 7.0;
       this._autoSmoothTargetY = this.worldY;
       this._autoSmoothVy = this.vel[1];
-      this._autoUserLookTimer = 0.0;
+      this._autoUserDragTimer = 0.0;
     }
     this.onAutoFlightChange?.(this.autoFlight);
   }
@@ -89,30 +86,20 @@ export class FlightController {
     this.vel.fill(0);
     this.yaw = 0.45;
     this.pitch = -0.15;
-    this._autoHeading = this.yaw;
-    this._autoLookOffsetYaw = 0.0;
     this._autoSmoothTargetY = wy;
     this._autoSmoothVy = 0.0;
   }
 
   requestControl() {
     this.active = true;
-    if (!this.isTouchDevice && this.canvas.requestPointerLock) {
-      try {
-        const res = this.canvas.requestPointerLock();
-        if (res && typeof res.catch === 'function') res.catch(() => {});
-      } catch {
-        // Fallback: drag-to-look still works if pointer lock is blocked
-      }
-    }
+    // Never capture/lock the browser pointer — mouse steers smoothly on click-and-drag only
   }
 
   releaseControl() {
     this.active = false;
+    this._dragging = false;
+    this.boosting = false;
     this.keys.clear();
-    if (document.pointerLockElement === this.canvas && document.exitPointerLock) {
-      document.exitPointerLock();
-    }
   }
 
   _bindEvents() {
@@ -145,46 +132,48 @@ export class FlightController {
     });
 
     window.addEventListener('blur', () => {
+      this._dragging = false;
+      this.boosting = false;
       this.keys.clear();
     });
 
-    document.addEventListener('pointerlockchange', () => {
-      const locked = document.pointerLockElement === this.canvas;
-      if (!locked && this.active && !this.isTouchDevice) {
-        this.active = false;
-        this.keys.clear();
-        this.onPauseRequest?.();
-      }
-    });
-
-    let dragging = false;
+    let lastDragX = 0;
+    let lastDragY = 0;
     this.canvas.addEventListener('mousedown', (e) => {
-      if (e.button === 2) this.boosting = true;
-      if (this.active && document.pointerLockElement !== this.canvas) {
-        dragging = true;
+      if (!this.active) return;
+      if (e.button === 2) {
+        this.boosting = true;
+      } else if (e.button === 0) {
+        this._dragging = true;
+        lastDragX = e.clientX;
+        lastDragY = e.clientY;
       }
     });
     window.addEventListener('mouseup', (e) => {
       if (e.button === 2) this.boosting = false;
-      dragging = false;
+      if (e.button === 0) this._dragging = false;
     });
     this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
     window.addEventListener('mousemove', (e) => {
-      if (!this.active) return;
-      if (document.pointerLockElement !== this.canvas && !dragging) return;
-      const sens = 0.0022;
-      if (this.autoFlight) {
-        // Free-look only: moving the mouse does NOT alter autopilot course unless flight keys are pressed
-        this._autoLookOffsetYaw = wrapAngle(this._autoLookOffsetYaw - e.movementX * sens);
-        this.yaw = this._autoHeading + this._autoLookOffsetYaw;
-        this.pitch = Math.max(-1.46, Math.min(1.46, this.pitch - e.movementY * sens));
-        if (Math.abs(e.movementX) > 0 || Math.abs(e.movementY) > 0) {
-          this._autoUserLookTimer = 2.6;
-        }
-      } else {
-        this.yaw -= e.movementX * sens;
-        this.pitch = Math.max(-1.46, Math.min(1.46, this.pitch - e.movementY * sens));
+      if (!this.active || !this._dragging) return;
+      if (typeof e.buttons === 'number' && (e.buttons & 1) === 0) {
+        this._dragging = false;
+        return;
+      }
+      const dx = e.clientX - lastDragX;
+      const dy = e.clientY - lastDragY;
+      lastDragX = e.clientX;
+      lastDragY = e.clientY;
+      const sens = 0.0032;
+      this.yaw -= dx * sens;
+      this.pitch = Math.max(-1.46, Math.min(1.46, this.pitch - dy * sens));
+      if (this.autoFlight && (Math.abs(dx) > 0 || Math.abs(dy) > 0)) {
+        // Click-drag directly steers Autopilot onto the new heading
+        this._autoTargetYawRate = 0.0;
+        this._autoYawRate *= 0.5;
+        this._autoTurnTimer = Math.max(this._autoTurnTimer, 4.5 + Math.random() * 3.0);
+        this._autoUserDragTimer = 2.2;
       }
     });
 
@@ -194,7 +183,7 @@ export class FlightController {
       this.cruiseSpeed = Math.max(6.0, Math.min(95.0, this.cruiseSpeed * factor));
     }, { passive: true });
 
-    // Touch look on right half of canvas
+    // Touch drag on right half of canvas
     this.canvas.addEventListener('touchstart', (e) => {
       if (!this.active) return;
       for (const t of e.changedTouches) {
@@ -214,14 +203,13 @@ export class FlightController {
           const dy = t.clientY - this._lastTouchY;
           this._lastTouchX = t.clientX;
           this._lastTouchY = t.clientY;
+          this.yaw -= dx * 0.0042;
+          this.pitch = Math.max(-1.46, Math.min(1.46, this.pitch - dy * 0.0042));
           if (this.autoFlight) {
-            this._autoLookOffsetYaw = wrapAngle(this._autoLookOffsetYaw - dx * 0.0042);
-            this.yaw = this._autoHeading + this._autoLookOffsetYaw;
-            this.pitch = Math.max(-1.46, Math.min(1.46, this.pitch - dy * 0.0042));
-            this._autoUserLookTimer = 2.6;
-          } else {
-            this.yaw -= dx * 0.0042;
-            this.pitch = Math.max(-1.46, Math.min(1.46, this.pitch - dy * 0.0042));
+            this._autoTargetYawRate = 0.0;
+            this._autoYawRate *= 0.5;
+            this._autoTurnTimer = Math.max(this._autoTurnTimer, 4.5);
+            this._autoUserDragTimer = 2.2;
           }
         }
       }
@@ -248,17 +236,16 @@ export class FlightController {
 
   _updateAutoPilot(dt, seed, extendedHorizon) {
     this._autoTime += dt;
-    if (this._autoUserLookTimer > 0) this._autoUserLookTimer = Math.max(0, this._autoUserLookTimer - dt);
+    if (this._autoUserDragTimer > 0) this._autoUserDragTimer = Math.max(0, this._autoUserDragTimer - dt);
 
     const mode = extendedHorizon ? HORIZON_MODES.extended : HORIZON_MODES.pureVoxels;
     const wx = this.worldX;
     const wy = this.worldY;
     const wz = this.worldZ;
 
-    // 1. Course changes mirror manual flight: press W/ArrowUp to steer toward looked-at direction,
-    //    Arrows/D/Q to curve left/right, Space/Shift to adjust altitude, S/ArrowDown to slow down.
-    const steerForward = this.keys.has('KeyW') || this.keys.has('ArrowUp') || this.touchMove.y > 0.25;
+    // 1. Live user course adjustments (click-drag steers yaw/pitch; keys curve, climb/descend, or adjust speed)
     const slowDown = this.keys.has('KeyS') || this.keys.has('ArrowDown') || this.touchMove.y < -0.25;
+    const speedUp  = this.keys.has('KeyW') || this.keys.has('ArrowUp')   || this.touchMove.y > 0.25;
 
     let userSteerYaw = 0;
     if (this.keys.has('ArrowLeft') || this.keys.has('KeyQ'))  userSteerYaw += 1;
@@ -270,15 +257,6 @@ export class FlightController {
     if (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.keys.has('KeyC')) userAltNudge -= 1;
     userAltNudge += this.touchMove.up;
 
-    if (steerForward) {
-      // Smoothly pull Autopilot travel heading onto current camera gaze (zero double-rotation!)
-      const pull = this._autoLookOffsetYaw * Math.min(1.0, dt * 4.2);
-      this._autoHeading += pull;
-      this._autoLookOffsetYaw -= pull;
-      this._autoTargetYawRate = 0.0;
-      this._autoYawRate *= Math.exp(-3.0 * dt);
-      this._autoTurnTimer = Math.max(this._autoTurnTimer, 4.5 + Math.random() * 3.0);
-    }
     if (Math.abs(userSteerYaw) > 0.05) {
       this._autoTargetYawRate = 0.0;
       this._autoTurnTimer = Math.max(this._autoTurnTimer, 4.5 + Math.random() * 3.0);
@@ -325,17 +303,17 @@ export class FlightController {
       this._autoSpeedTimer = 6.5 + Math.random() * 8.0;
     }
 
-    // 5. Proactive 3D SDF cliff/spire obstacle avoidance feelers along travel heading
-    const hx = -Math.sin(this._autoHeading);
-    const hz = -Math.cos(this._autoHeading);
+    // 5. Proactive 3D SDF cliff/spire obstacle avoidance feelers along look direction
+    const hx = -Math.sin(this.yaw);
+    const hz = -Math.cos(this.yaw);
     const dNear = evalDensity(wx + hx * 24.0, wy, wz + hz * 24.0, seed);
     const dMid  = evalDensity(wx + hx * 48.0, wy + 2.0, wz + hz * 48.0, seed);
     let avoidYaw = 0.0;
     let avoidClimb = 0.0;
 
     if (dNear < 14.0 || dMid < 10.0) {
-      const yawL = this._autoHeading + 0.52;
-      const yawR = this._autoHeading - 0.52;
+      const yawL = this.yaw + 0.52;
+      const yawR = this.yaw - 0.52;
       const dLeft  = evalDensity(wx - Math.sin(yawL) * 34.0, wy + 3.0, wz - Math.cos(yawL) * 34.0, seed);
       const dRight = evalDensity(wx - Math.sin(yawR) * 34.0, wy + 3.0, wz - Math.cos(yawR) * 34.0, seed);
       const urgency = Math.min(1.0, Math.max((14.0 - dNear) / 14.0, (10.0 - dMid) / 10.0));
@@ -343,20 +321,16 @@ export class FlightController {
       avoidClimb = 3.5 + 8.0 * urgency;
     }
 
-    // Ease travel heading smoothly
+    // Ease heading smoothly along look direction
     const desiredYawRate = this._autoTargetYawRate + avoidYaw + userSteerYaw * 0.95;
     this._autoYawRate += (desiredYawRate - this._autoYawRate) * Math.min(1.0, dt * 1.6);
-    this._autoHeading += this._autoYawRate * dt;
-
-    // When not actively free-looking, gently recenter gaze back along travel heading
-    if (this._autoUserLookTimer <= 0.01 && !steerForward) {
-      this._autoLookOffsetYaw *= Math.exp(-1.1 * dt);
+    if (!this._dragging) {
+      this.yaw += this._autoYawRate * dt;
     }
-    this.yaw = this._autoHeading + this._autoLookOffsetYaw;
 
     // 6. Silky-smooth low-pass filtered altitude tracking (4-point look-ahead averaging => zero bobbing!)
-    const nhx = -Math.sin(this._autoHeading);
-    const nhz = -Math.cos(this._autoHeading);
+    const nhx = -Math.sin(this.yaw);
+    const nhz = -Math.cos(this.yaw);
     const h0 = evalMacroHeight(wx, wz, seed).height;
     const h1 = evalMacroHeight(wx + nhx * 26.0, wz + nhz * 26.0, seed).height;
     const h2 = evalMacroHeight(wx + nhx * 56.0, wz + nhz * 56.0, seed).height;
@@ -374,14 +348,15 @@ export class FlightController {
       this._autoSmoothTargetY += (h0 + 10.0 - this._autoSmoothTargetY) * Math.min(1.0, dt * 3.0);
     }
 
-    // While user actively steers forward (W/ArrowUp), pitch also gently guides cruising height
     const boostActive = this.boosting || this.keys.has('ControlLeft') || this.keys.has('ControlRight');
     const turnCalm = 1.0 - Math.min(0.22, Math.abs(this._autoYawRate) * 0.45);
     let speedMult = boostActive ? 1.85 : this._autoSpeedFactor;
+    if (speedUp && !boostActive) speedMult *= 1.35;
     if (slowDown) speedMult *= 0.55;
     const targetSpeed = this.cruiseSpeed * speedMult * turnCalm;
 
-    if (steerForward) {
+    if (this._dragging || this._autoUserDragTimer > 0.01) {
+      // While user click-drags pitch, let pitch gently guide cruising height too
       const pitchNudge = Math.sin(this.pitch) * targetSpeed * 0.45;
       this._autoSmoothTargetY = Math.max(h0 + 11.0, Math.min(h0 + 38.0, this._autoSmoothTargetY + pitchNudge * dt));
     }
@@ -391,13 +366,13 @@ export class FlightController {
     const vyAlpha = 1.0 - Math.exp(-1.9 * dt);
     this._autoSmoothVy += (rawDesiredVy - this._autoSmoothVy) * vyAlpha;
 
-    if (this._autoUserLookTimer <= 0.01 && !steerForward) {
+    if (!this._dragging && this._autoUserDragTimer <= 0.01) {
       const gazeDrift = Math.sin(this._autoTime * 0.20) * 0.045 + Math.cos(this._autoTime * 0.09) * 0.03;
       const targetPitch = Math.max(-0.30, Math.min(0.22, -0.10 + (this._autoSmoothVy / Math.max(12.0, targetSpeed)) * 0.32 + gazeDrift));
       this.pitch += (targetPitch - this.pitch) * Math.min(1.0, dt * 0.85);
     }
 
-    // Smooth horizontal & vertical velocity integration along travel heading
+    // Smooth horizontal & vertical velocity integration in the direction we are looking
     const dampH = Math.exp(-2.4 * dt);
     const dampV = Math.exp(-2.0 * dt);
     this.vel[0] = this.vel[0] * dampH + nhx * targetSpeed * (1.0 - dampH);
@@ -515,10 +490,4 @@ export class FlightController {
 
 function isTypingInInput(el) {
   return el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA');
-}
-
-function wrapAngle(a) {
-  while (a > Math.PI) a -= Math.PI * 2;
-  while (a < -Math.PI) a += Math.PI * 2;
-  return a;
 }

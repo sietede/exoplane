@@ -15,7 +15,7 @@ Players explore in **always-upright 6-DOF hover flight**—or toggle **Autopilot
 ### The Experience
 When opening the page, the user sees a clean, translucent start overlay floating over the live-rendered alien landscape. They can keep the randomly generated **World Seed** or enter a known seed to revisit a specific universe, choose a **Quality Preset** (`Low` / `Medium` / `High`), toggle **Extended Horizon** mode (which switches between a high-altitude panoramic view with a ~2.5 km distant horizon and a lighter pure-3D-voxel close-mist mode), or mute the procedural soundscape.
 
-Clicking **Explore** locks the pointer, fades away the menu, and hands over smooth, weightless 6-DOF hover flight (always upright so navigating caves and arches stays intuitive). Pressing **`A`** at any time toggles **Autopilot**—a relaxed, non-deterministic autonomous explorer that glides smoothly within ~40 m of the surface, curves naturally around terrain, and still lets you redirect its trajectory live with the mouse or keys. A **minimal, toggleable (`H`) HUD** sits quietly in the screen corners displaying current biome, world seed, coordinates/altitude/compass/speed, live FPS + chunk-pool recycling telemetry, and the `[A] Autopilot · [H] HUD · [Esc] Menu` legend.
+Clicking **Explore** fades away the menu and hands over smooth, weightless 6-DOF hover flight (always upright so navigating caves and arches stays intuitive, with left-click-and-drag steering and no browser pointer capture). Pressing **`A`** at any time toggles **Autopilot**—a relaxed, non-deterministic autonomous explorer that glides smoothly within ~40 m of the surface, curves naturally around terrain, flies in the direction it is looking, and lets you redirect its trajectory live by click-dragging or pressing flight keys. A **minimal, toggleable (`H`) HUD** sits quietly in the screen corners displaying current biome, world seed, coordinates/altitude/compass/speed, live FPS + chunk-pool recycling telemetry, and the `[A] Autopilot · [H] HUD · [Esc] Menu` legend.
 
 ### The Alien World
 Rather than a flat heightmap, the planet's surface is sculpted as **true 3D volumetric terrain** meshed in real time on the GPU via **Surface Nets**, allowing overhangs, natural rock bridges, sinkholes, and deep multi-level caves—all geologically grounded (no disconnected floating islands).
@@ -310,22 +310,22 @@ Controlled by a live boolean toggle `extendedHorizon` in the start/`Esc` menu:
 
 ### 3.9 Always-Upright 6-DOF Flight, Steerable Autopilot & Zero-Memory Collision (`src/flight.js`)
 
-* **Controls (Desktop):**
-  * `Click` canvas (or Explore button) → Pointer Lock; mouse rotates yaw (unbounded) and pitch (clamped to `±84°`, camera always upright with world `up = (0, 1, 0)`).
+* **Controls (Desktop — No Browser Pointer Capture):**
+  * The browser pointer is **never locked/captured**; **Left-Click + Drag** smoothly steers yaw (unbounded) and pitch (clamped to `±84°`, camera always upright with world `up = (0, 1, 0)`). Simply moving the mouse without dragging never rotates the view or alters Autopilot course.
   * `W / S` / `ArrowUp / ArrowDown` — Fly forward / backward along view direction (3D pitch-following flight).
   * `ArrowLeft / ArrowRight` (and `D`) — Strafe left / right horizontally.
   * `Space` / `E` — Ascend vertically (`+Y`); `Shift` / `Q` / `C` — Descend vertically (`-Y`).
   * `Ctrl` or `Right-Click` — Speed boost; `Mouse Wheel` adjusts base cruise speed (`6..95 m/s`, **default `15 m/s`**).
   * **`A` — Toggle Autopilot ON / OFF** directly in-flight (reflected immediately in the bottom-right HUD legend).
   * `H` — Toggle minimal HUD visibility.
-  * `Esc` — Release pointer lock & open pause overlay (seed, quality, Extended Horizon toggle, audio mute).
+  * `Esc` — Pause flight & open overlay (seed, quality, Extended Horizon toggle, audio mute).
 * **Controls (Mobile Touch — auto-shown only on touch devices):**
-  * Left-side translucent thumbpad for movement + right-side drag to look + vertical up/down touch pills + top Menu pill.
+  * Left-side translucent thumbpad for movement + right-side drag to steer + vertical up/down touch pills + top Menu pill.
 * **Steerable Autonomous Exploration — Autopilot (`A`):**
-  * **Smooth human-like flight (non-deterministic):** Cruises mostly straight for scenic stretches (`4.5–11 s`) interspersed with eased random sweeping curves and subtle organic speed cadence.
+  * **Smooth human-like flight (non-deterministic):** Always moves in the direction it is looking, cruising mostly straight for scenic stretches (`4.5–11 s`) interspersed with eased random sweeping curves and subtle organic speed cadence.
   * **Low-altitude silky contour following (`<= 40 m` AGL):** Smoothly varies target height between `13–32 m` above ground using 4-point look-ahead terrain averaging plus double-stage exponential smoothing on target altitude and vertical velocity—producing calm, Steadicam-like altitude transitions without vertical bobbing.
   * **Proactive 3D SDF cliff avoidance:** Casts forward/left/right CPU SDF feelers (`evalDensity`) to curve smoothly around spires, ridges, and canyon walls well before collision.
-  * **Free-look mouse + manual-style course steering:** Autopilot decouples its travel heading (`_autoHeading`) from camera free-look (`_autoLookOffsetYaw`), so **simply moving the mouse lets you look around without altering course** (and gently recenters once idle). Changing course mirrors manual flight: press **`W`/`ArrowUp`** to steer Autopilot toward where you're looking (with pitch gently guiding height), **`ArrowLeft`/`ArrowRight`** (or `Q`/`D`) to curve left/right, **`Space`/`Shift`** to nudge cruising height, **`S`/`ArrowDown`** to slow down, or **Mouse Wheel** to adjust cruise speed.
+  * **Click-drag & key trajectory steering:** Simply moving the mouse without clicking has zero effect on course. **Left-Click + Drag** steers Autopilot directly onto your chosen heading (and drag pitch gently guides height); `ArrowLeft`/`ArrowRight` (or `Q`/`D`) curves left/right, `Space`/`Shift` nudges cruising height, `W`/`S` speeds up/slows down, and Mouse Wheel adjusts base cruise speed.
 * **Smooth Flight Physics & Zero-Memory SDF Sliding Collision:**
   * `dt`-independent exponential acceleration and hover damping.
   * Player collision sphere (`PLAYER_RADIUS = 2.2 m`, substepped at high speeds) queries `evalDensity(pos)` on CPU (`src/world/density.js`), pushes out along `∇density`, and removes inward velocity so the player glides cleanly along walls, arches, and cave ceilings without snagging.
