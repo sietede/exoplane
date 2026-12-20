@@ -2,6 +2,11 @@
 // grounded 3D SDF density, and atmospheric fog helpers.
 // Exact mathematical mirror of src/seed.js, src/biomes/index.js, and src/world/density.js.
 
+import { MAX_SUNS, MAX_MOONS } from '../config.js';
+
+const WGSL_SUN_SLOTS = Math.max(1, MAX_SUNS);
+const WGSL_MOON_SLOTS = Math.max(1, MAX_MOONS);
+
 export const COMMON_WGSL = /* wgsl */ `
 const CHUNK_VOXELS: u32 = 32u;
 const DENSITY_GRID: u32 = 36u;
@@ -13,6 +18,29 @@ const MAX_VERTS_PER_SLOT: u32 = 9216u;
 const MAX_INDICES_PER_SLOT: u32 = 49152u;
 const MAX_INSTANCES_PER_SLOT: u32 = 512u;
 const MAX_VISIBLE_PER_MESH: u32 = 6144u;
+const MAX_SUNS: u32 = ${MAX_SUNS}u;
+const MAX_MOONS: u32 = ${MAX_MOONS}u;
+
+struct SunGpuData {
+  dirAndRadius: vec4<f32>,      // xyz = unit dir TO sun, w = angular radius (rad)
+  colorAndPower: vec4<f32>,     // rgb = linear star tint, w = star luminance
+};
+
+struct MoonGpuData {
+  dirAndRadius: vec4<f32>,      // xyz = unit dir TO moon, w = angular radius (rad)
+  ringNormalAndOpt: vec4<f32>,  // xyz = unit ring normal, w = ring opacity scale (0 = no rings)
+  colorAAndBand: vec4<f32>,     // rgb = primary surface albedo, w = band frequency
+  colorBAndStyle: vec4<f32>,    // rgb = secondary surface albedo, w = surfaceStyle (0=rocky, 1=gas giant)
+  ringColorAndSeed: vec4<f32>,  // rgb = ring albedo, w = procedural seed offset
+  lightAndPhase: vec4<f32>,     // rgb = effective moonlight RGB, w = altVis * phase
+};
+
+struct CelestialUniforms {
+  counts: vec4<u32>,            // x = sunCount, y = moonCount, z = primaryIdx, w = primaryIsMoon (0=sun,1=moon,2=none)
+  env: vec4<f32>,               // x = daylight (0..1), y = twilight (0..1), z = nightVis (0..1), w = shadowEnabled (0/1)
+  suns: array<SunGpuData, ${WGSL_SUN_SLOTS}>,
+  moons: array<MoonGpuData, ${WGSL_MOON_SLOTS}>,
+};
 
 struct GlobalUniforms {
   viewProj: mat4x4<f32>,
@@ -20,14 +48,14 @@ struct GlobalUniforms {
   shadowViewProj: mat4x4<f32>,
   cameraLocal: vec4<f32>,   // xyz = pos relative to originChunk, w = time
   originChunk: vec4<i32>,   // xyz = integer render origin chunk, w = unused
-  sunDir: vec4<f32>,        // xyz = normalized dir TO sun, w = sunIntensity
+  sunDir: vec4<f32>,        // xyz = normalized dir TO dominant light, w = lightIntensity
   fogParams: vec4<f32>,     // x = fogStart, y = fogEnd, z = fogDensity, w = unused
   screenParams: vec4<f32>,  // x = width, y = height, z = near, w = far
   worldParams: vec4<u32>,   // x = worldSeed, y = biomeCount, z = ruleCount, w = volumetricsSteps
   skyZenith: vec4<f32>,     // rgb, w = caveEnclosure (0..1)
   skyHorizon: vec4<f32>,    // rgb, w = voxelLoadRadiusMeters
   fogColor: vec4<f32>,      // rgb, w = shadowEnabled (0/1)
-  sunTint: vec4<f32>,       // rgb, w = bloomStrength
+  sunTint: vec4<f32>,       // rgb (effective primary light RGB), w = bloomStrength
   ambientSky: vec4<f32>,    // rgb, w = exposure
   ambientGround: vec4<f32>, // rgb, w = scatterDensityScale
 };
@@ -218,18 +246,31 @@ fn packBiomeInfo(b0: u32, b1: u32, w0: f32, caveFactor: f32) -> u32 {
 
 // ---------------- Atmospheric Sky-Matched Fog Helpers ----------------
 
-fn evalSkyBackdrop(dir: vec3<f32>, u: GlobalUniforms) -> vec3<f32> {
+fn evalSkyBackdrop(dir: vec3<f32>, u: GlobalUniforms, cel: CelestialUniforms) -> vec3<f32> {
   let h = clamp(dir.y, -0.25, 1.0);
   let horizonCurve = pow(max(1e-5, 1.0 - clamp(h, 0.0, 1.0)), 3.2);
   var baseSky = mix(u.skyZenith.rgb, u.skyHorizon.rgb, horizonCurve);
   if (dir.y < 0.0) {
     baseSky = mix(u.skyHorizon.rgb, u.fogColor.rgb * 0.78, smoothstep(0.0, -0.25, dir.y));
   }
-  let sunDir = normalize(u.sunDir.xyz);
-  let sunDot = max(1e-5, dot(dir, sunDir));
-  let mieWide = pow(sunDot, 6.0) * 0.24;
-  let mieTight = pow(sunDot, 56.0) * 0.72;
-  return baseSky + u.sunTint.rgb * (mieWide + mieTight);
+  let twilight = cel.env.y;
+  if (MAX_SUNS > 0u) {
+    let sunCount = min(cel.counts.x, MAX_SUNS);
+    for (var si: u32 = 0u; si < sunCount; si = si + 1u) {
+      let sDir = normalize(cel.suns[si].dirAndRadius.xyz);
+      let sRawCol = cel.suns[si].colorAndPower.rgb;
+      let sPower = cel.suns[si].colorAndPower.w;
+      let lowSun = 1.0 - smoothstep(0.02, 0.34, sDir.y);
+      let sCol = mix(sRawCol, vec3<f32>(1.0, 0.54, 0.28), lowSun * 0.58);
+      let skyVis = smoothstep(-0.08, 0.04, sDir.y) * sPower;
+      let twilightVis = smoothstep(-0.16, 0.06, sDir.y) * sPower;
+      let sDot = max(1e-5, dot(dir, sDir));
+      let mieWide = pow(sDot, 5.5) * (0.22 + twilight * 0.26) * twilightVis;
+      let mieTight = pow(sDot, 52.0) * 0.70 * skyVis;
+      baseSky = baseSky + sCol * (mieWide + mieTight);
+    }
+  }
+  return baseSky;
 }
 
 fn applyAerialFog(
@@ -237,7 +278,8 @@ fn applyAerialFog(
   dist: f32,
   viewDir: vec3<f32>,
   worldY: f32,
-  u: GlobalUniforms
+  u: GlobalUniforms,
+  cel: CelestialUniforms
 ) -> vec3<f32> {
   let fogStart = u.fogParams.x;
   let fogEnd = u.fogParams.y;
@@ -251,7 +293,7 @@ fn applyAerialFog(
   let fogAmt = clamp(max(expFog * 0.72, dissolve), 0.0, 1.0);
 
   // Match exact sky gradient behind tall peaks so mountains dissolve invisibly instead of popping as silhouettes
-  let skyBackdrop = evalSkyBackdrop(viewDir, u);
+  let skyBackdrop = evalSkyBackdrop(viewDir, u, cel);
   let sunDot = max(1e-5, dot(viewDir, normalize(u.sunDir.xyz)));
   let mie = pow(sunDot, 5.0) * 0.50 + pow(sunDot, 24.0) * 0.40;
   let nearFogColor = u.fogColor.rgb + u.sunTint.rgb * mie * 0.36 * (1.0 - u.skyZenith.w * 0.8);

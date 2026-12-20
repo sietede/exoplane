@@ -104,10 +104,8 @@ export const QUALITY_PRESETS = {
   },
 };
 
-// Default sun direction (sculptural 3/4 alien sunlight illuminating canyons & gibbous ringed gas giant)
-export const SUN_DIRECTION = normalize3([0.68, 0.54, 0.49]);
-
-function normalize3(v) {
-  const len = Math.hypot(v[0], v[1], v[2]) || 1;
-  return [v[0] / len, v[1] / len, v[2] / len];
-}
+// Celestial system caps (single source of truth shared with WGSL shaders and GPU buffers).
+// Changing MAX_SUNS or MAX_MOONS scales body counts, GPU buffers, and shader loops automatically.
+export const MAX_SUNS = 1;
+export const MAX_MOONS = 1;
+export const DAY_CYCLE_DEFAULT_SECONDS = 240.0; // baseline alien day duration (seed-varied)

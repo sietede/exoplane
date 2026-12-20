@@ -6,7 +6,6 @@ import {
   MAX_VISIBLE_PER_MESH,
   QUALITY_PRESETS,
   VIEW_DISTANCES,
-  SUN_DIRECTION,
 } from './config.js';
 import {
   readSeedFromUrl,
@@ -14,6 +13,12 @@ import {
   parseSeedInput,
   randomSeed,
 } from './seed.js';
+import {
+  CELESTIAL_BUFFER_BYTES,
+  createCelestialSystem,
+  evaluateCelestial,
+  packCelestialBuffer,
+} from './celestial.js';
 import {
   REGISTERED_BIOMES,
   packBiomesForGpu,
@@ -58,6 +63,10 @@ class AlienWorldApp {
     this.hudVisible = true;
     this.worldSeed = readSeedFromUrl() ?? randomSeed();
     syncSeedToUrl(this.worldSeed);
+    this.celestialSystem = createCelestialSystem(this.worldSeed);
+    this.celestialTime = 0.0;
+    this.timeScale = 1.0;
+    this._lastCelestial = null;
 
     this.time = 0;
     this.lastFrameTs = 0;
@@ -180,6 +189,16 @@ class AlienWorldApp {
     this._globalF32 = new Float32Array(this._globalCpu);
     this._globalI32 = new Int32Array(this._globalCpu);
     this._globalU32 = new Uint32Array(this._globalCpu);
+
+    // CelestialUniforms: auto-sized from MAX_SUNS / MAX_MOONS
+    this.celestialUniformBuffer = dev.createBuffer({
+      label: 'celestial-uniforms',
+      size: CELESTIAL_BUFFER_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this._celestialCpu = new ArrayBuffer(CELESTIAL_BUFFER_BYTES);
+    this._celestialF32 = new Float32Array(this._celestialCpu);
+    this._celestialU32 = new Uint32Array(this._celestialCpu);
 
     // Instance culling uniforms (128 bytes: 4 u32 + 4 f32 + 6*vec4)
     this.cullUniformBuffer = dev.createBuffer({
@@ -316,6 +335,7 @@ class AlienWorldApp {
         { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
         { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
         { binding: 3, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'comparison' } },
+        { binding: 4, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
       ],
     });
     this.terrainPipeline = dev.createRenderPipeline({
@@ -383,6 +403,7 @@ class AlienWorldApp {
         { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
         { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
         { binding: 3, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'comparison' } },
+        { binding: 4, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
       ],
     });
     const instShadowGlobalBGL = dev.createBindGroupLayout({
@@ -438,11 +459,17 @@ class AlienWorldApp {
     // 7. Alien Sky Dome Pipeline
     const skyMod = dev.createShaderModule({ label: 'sky-mod', code: SKY_AND_POST_WGSL });
     const skyBGL = dev.createBindGroupLayout({
-      entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } }],
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+      ],
     });
     this.skyBG = dev.createBindGroup({
       layout: skyBGL,
-      entries: [{ binding: 0, resource: { buffer: this.globalUniformBuffer } }],
+      entries: [
+        { binding: 0, resource: { buffer: this.globalUniformBuffer } },
+        { binding: 1, resource: { buffer: this.celestialUniformBuffer } },
+      ],
     });
     this.skyPipeline = dev.createRenderPipeline({
       label: 'sky-pipeline',
@@ -526,6 +553,7 @@ class AlienWorldApp {
         { binding: 1, resource: { buffer: this.biomeGpuBuffer } },
         { binding: 2, resource: this.shadowView },
         { binding: 3, resource: this.shadowSampler },
+        { binding: 4, resource: { buffer: this.celestialUniformBuffer } },
       ],
     });
     this.instGlobalBG = this.device.createBindGroup({
@@ -535,6 +563,7 @@ class AlienWorldApp {
         { binding: 1, resource: { buffer: this.visibleInstancesBuffer } },
         { binding: 2, resource: this.shadowView },
         { binding: 3, resource: this.shadowSampler },
+        { binding: 4, resource: { buffer: this.celestialUniformBuffer } },
       ],
     });
     this.cullBG = this.device.createBindGroup({
@@ -665,11 +694,30 @@ class AlienWorldApp {
     const qualityBtns = document.querySelectorAll('[data-quality]');
     const viewDistBtns = document.querySelectorAll('[data-view-distance]');
     const viewDistDesc = document.getElementById('view-dist-desc');
+    const timeScaleBtns = document.querySelectorAll('[data-timescale]');
+    const celestialSummary = document.getElementById('celestial-summary');
     const autopilotToggle = document.getElementById('autopilot-toggle');
     const muteToggle = document.getElementById('mute-toggle');
     const exploreBtn = document.getElementById('explore-btn');
 
     seedInput.value = String(this.worldSeed);
+
+    const updateCelestialSummary = () => {
+      if (!celestialSummary) return;
+      const sc = this.celestialSystem.sunCount;
+      const mc = this.celestialSystem.moonCount;
+      const sunTxt = sc === 1 ? '1 Sun' : `${sc} Suns`;
+      const moonTxt = mc === 0 ? 'Moonless' : (mc === 1 ? '1 Moon' : `${mc} Moons`);
+      celestialSummary.textContent = `${sunTxt} · ${moonTxt}`;
+    };
+    updateCelestialSummary();
+
+    const setActiveTimeScaleBtn = () => {
+      timeScaleBtns.forEach((btn) => {
+        btn.classList.toggle('active', Number(btn.dataset.timescale) === this.timeScale);
+      });
+    };
+    setActiveTimeScaleBtn();
 
     const setActiveQualityBtn = () => {
       qualityBtns.forEach((btn) => {
@@ -696,6 +744,9 @@ class AlienWorldApp {
       if (nextSeed === this.worldSeed) return;
       this.worldSeed = nextSeed;
       syncSeedToUrl(this.worldSeed);
+      this.celestialSystem = createCelestialSystem(this.worldSeed);
+      this.celestialTime = 0.0;
+      updateCelestialSummary();
       this.chunkPool.reset();
       this.statefulPool.clear();
       this._cachedStructures = [];
@@ -732,6 +783,13 @@ class AlienWorldApp {
       });
     });
 
+    timeScaleBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.timeScale = Number(btn.dataset.timescale) || 0;
+        setActiveTimeScaleBtn();
+      });
+    });
+
     autopilotToggle.addEventListener('change', () => {
       this.flight.setAutoFlight(autopilotToggle.checked);
     });
@@ -764,6 +822,12 @@ class AlienWorldApp {
         totalGenerated: this.chunkPool.totalGenerated,
         fps: Math.round(this.fpsSmooth),
         biomeCount: this.biomeCount,
+        celestialTime: this.celestialTime,
+        timeScale: this.timeScale,
+        sunCount: this.celestialSystem.sunCount,
+        moonCount: this.celestialSystem.moonCount,
+        phaseLabel: this._lastCelestial?.phaseLabel ?? 'Day',
+        daylight: this._lastCelestial?.daylight ?? 1.0,
       }),
       teleport: (wx, wz) => {
         this.flight.spawnAt(wx, wz, this.worldSeed);
@@ -773,6 +837,13 @@ class AlienWorldApp {
         this.viewDistanceKey = val;
         setActiveViewDistBtn();
         this._applyQualityResources();
+      },
+      setCelestialTime: (sec) => {
+        this.celestialTime = Number(sec) || 0;
+      },
+      setTimeScale: (scale) => {
+        this.timeScale = Number(scale) || 0;
+        setActiveTimeScaleBtn();
       },
     };
   }
@@ -923,6 +994,7 @@ class AlienWorldApp {
     this.lastFrameTs = ts;
     const dt = Math.min(0.05, Math.max(0.001, rawDt));
     this.time += dt;
+    this.celestialTime += dt * this.timeScale;
 
     // Smooth FPS / frame time telemetry
     const instMs = Math.max(0.5, rawDt * 1000);
@@ -941,9 +1013,12 @@ class AlienWorldApp {
     const camLocal = [this.flight.local[0], this.flight.local[1], this.flight.local[2]];
     const { forward, up } = this.flight.getBasis();
 
-    // 2. Evaluate player biome blend, atmosphere, cave enclosure & audio
+    // 2. Evaluate player biome blend, dynamic celestial cycle, atmosphere, cave enclosure & audio
     const biomeBlend = evalBiomeBlend(wx, wz, this.worldSeed);
-    const atm = blendAtmosphere(biomeBlend);
+    const baseAtm = blendAtmosphere(biomeBlend);
+    const celState = evaluateCelestial(this.celestialSystem, this.celestialTime, baseAtm);
+    this._lastCelestial = celState;
+    const atm = celState.atmosphere;
     const targetCave = evalCaveEnclosure(wx, wy, wz, this.worldSeed);
     this.caveEnclosureSmooth += (targetCave - this.caveEnclosureSmooth) * Math.min(1.0, dt * 3.5);
     this.audio.update(dt, this.flight.speed, biomeBlend, this.caveEnclosureSmooth);
@@ -970,7 +1045,7 @@ class AlienWorldApp {
     const invViewProj = mat4Invert(viewProj);
     const frustumPlanes = extractFrustumPlanesZO(viewProj);
     const shadowViewProj = buildSnappedShadowMatrix(
-      camLocal, SUN_DIRECTION, 165.0, this.shadowSize, [originX, originY, originZ], CHUNK_WORLD_SIZE
+      camLocal, celState.shadowDir, 165.0, this.shadowSize, [originX, originY, originZ], CHUNK_WORLD_SIZE
     );
 
     // Sky-matched horizon dissolve tailored to chosen View Distance (always well inside forward-shifted 3D bubble)
@@ -979,7 +1054,7 @@ class AlienWorldApp {
     const fogEnd = viewPreset.fogEnd;
     const fogDensity = atm.fogDensity * 1.15;
 
-    // 5. Upload GlobalUniforms (384 bytes)
+    // 5. Upload GlobalUniforms (384 bytes) & CelestialUniforms
     const gf = this._globalF32;
     const gi = this._globalI32;
     const gu = this._globalU32;
@@ -989,18 +1064,21 @@ class AlienWorldApp {
 
     gf[48] = camLocal[0]; gf[49] = camLocal[1]; gf[50] = camLocal[2]; gf[51] = this.time;
     gi[52] = originX;     gi[53] = originY;     gi[54] = originZ;     gi[55] = 0;
-    gf[56] = SUN_DIRECTION[0]; gf[57] = SUN_DIRECTION[1]; gf[58] = SUN_DIRECTION[2]; gf[59] = 1.0;
+    gf[56] = celState.primaryDir[0]; gf[57] = celState.primaryDir[1]; gf[58] = celState.primaryDir[2]; gf[59] = celState.primaryPower;
     gf[60] = fogStart;    gf[61] = fogEnd;      gf[62] = fogDensity;  gf[63] = 0.0;
     gf[64] = this.width;  gf[65] = this.height; gf[66] = near;        gf[67] = far;
     gu[68] = this.worldSeed >>> 0; gu[69] = this.biomeCount >>> 0; gu[70] = this.ruleCount >>> 0; gu[71] = preset.volumetricsSteps >>> 0;
 
     gf[72] = atm.skyZenith[0];    gf[73] = atm.skyZenith[1];    gf[74] = atm.skyZenith[2];    gf[75] = this.caveEnclosureSmooth;
     gf[76] = atm.skyHorizon[0];   gf[77] = atm.skyHorizon[1];   gf[78] = atm.skyHorizon[2];   gf[79] = forwardReachMeters;
-    gf[80] = atm.fogColor[0];     gf[81] = atm.fogColor[1];     gf[82] = atm.fogColor[2];     gf[83] = 1.0; // shadowEnabled
-    gf[84] = atm.sunTint[0];      gf[85] = atm.sunTint[1];      gf[86] = atm.sunTint[2];      gf[87] = 0.28; // bloomStrength
-    gf[88] = atm.ambientSky[0];   gf[89] = atm.ambientSky[1];   gf[90] = atm.ambientSky[2];   gf[91] = 0.90; // exposure
+    gf[80] = atm.fogColor[0];     gf[81] = atm.fogColor[1];     gf[82] = atm.fogColor[2];     gf[83] = celState.shadowEnabled ? 1.0 : 0.0;
+    gf[84] = atm.sunTint[0];      gf[85] = atm.sunTint[1];      gf[86] = atm.sunTint[2];      gf[87] = atm.bloomStrength;
+    gf[88] = atm.ambientSky[0];   gf[89] = atm.ambientSky[1];   gf[90] = atm.ambientSky[2];   gf[91] = atm.exposure;
     gf[92] = atm.ambientGround[0];gf[93] = atm.ambientGround[1];gf[94] = atm.ambientGround[2];gf[95] = preset.scatterDensityScale;
     this.device.queue.writeBuffer(this.globalUniformBuffer, 0, this._globalCpu);
+
+    packCelestialBuffer(celState, this._celestialF32, this._celestialU32);
+    this.device.queue.writeBuffer(this.celestialUniformBuffer, 0, this._celestialCpu);
 
     // 6. Begin GPU Command Encoder
     const encoder = this.device.createCommandEncoder({ label: 'frame-encoder' });
@@ -1061,40 +1139,42 @@ class AlienWorldApp {
     }
     cullPass.end();
 
-    // 7. Shadow Depth Pass (3D Voxel Terrain + All Instanced Props, Structures & Animated Creatures)
-    const shadowPass = encoder.beginRenderPass({
-      label: 'shadow-pass',
-      colorAttachments: [],
-      depthStencilAttachment: {
-        view: this.shadowView,
-        depthClearValue: 1.0,
-        depthLoadOp: 'clear',
-        depthStoreOp: 'store',
-      },
-    });
-    if (shadowVisible.length > 0) {
-      shadowPass.setPipeline(this.shadowPipeline);
-      shadowPass.setBindGroup(0, this.shadowGlobalBG);
-      shadowPass.setVertexBuffer(0, this.chunkPool.vertexPoolBuffer);
-      shadowPass.setIndexBuffer(this.chunkPool.indexPoolBuffer, 'uint32');
-      for (let i = 0; i < shadowVisible.length; i++) {
-        const s = shadowVisible[i].slot;
-        shadowPass.setBindGroup(1, this.chunkDrawBG, [s * UNIFORM_ALIGN]);
-        shadowPass.drawIndexedIndirect(this.chunkPool.terrainIndirectBuffer, s * 20);
+    // 7. Shadow Depth Pass (skipped automatically on moonless nights when no directional light is up)
+    if (celState.shadowEnabled) {
+      const shadowPass = encoder.beginRenderPass({
+        label: 'shadow-pass',
+        colorAttachments: [],
+        depthStencilAttachment: {
+          view: this.shadowView,
+          depthClearValue: 1.0,
+          depthLoadOp: 'clear',
+          depthStoreOp: 'store',
+        },
+      });
+      if (shadowVisible.length > 0) {
+        shadowPass.setPipeline(this.shadowPipeline);
+        shadowPass.setBindGroup(0, this.shadowGlobalBG);
+        shadowPass.setVertexBuffer(0, this.chunkPool.vertexPoolBuffer);
+        shadowPass.setIndexBuffer(this.chunkPool.indexPoolBuffer, 'uint32');
+        for (let i = 0; i < shadowVisible.length; i++) {
+          const s = shadowVisible[i].slot;
+          shadowPass.setBindGroup(1, this.chunkDrawBG, [s * UNIFORM_ALIGN]);
+          shadowPass.drawIndexedIndirect(this.chunkPool.terrainIndirectBuffer, s * 20);
+        }
       }
+      // Cast crisp animated shadows from crystals, fungi, fronds, landmarks & flying creatures (skip tiny glowing dust motes)
+      shadowPass.setPipeline(this.instShadowPipeline);
+      shadowPass.setBindGroup(0, this.instShadowGlobalBG);
+      for (let m = 0; m < this.meshCount; m++) {
+        const h = this.meshRegistry.list[m];
+        if (h.id === 'sporeMote') continue;
+        shadowPass.setBindGroup(1, this.instMeshBG, [m * UNIFORM_ALIGN]);
+        shadowPass.setVertexBuffer(0, h.vertexBuffer);
+        shadowPass.setIndexBuffer(h.indexBuffer, 'uint32');
+        shadowPass.drawIndexedIndirect(this.meshIndirectBuffer, m * 20);
+      }
+      shadowPass.end();
     }
-    // Cast crisp animated shadows from crystals, fungi, fronds, landmarks & flying creatures (skip tiny glowing dust motes)
-    shadowPass.setPipeline(this.instShadowPipeline);
-    shadowPass.setBindGroup(0, this.instShadowGlobalBG);
-    for (let m = 0; m < this.meshCount; m++) {
-      const h = this.meshRegistry.list[m];
-      if (h.id === 'sporeMote') continue;
-      shadowPass.setBindGroup(1, this.instMeshBG, [m * UNIFORM_ALIGN]);
-      shadowPass.setVertexBuffer(0, h.vertexBuffer);
-      shadowPass.setIndexBuffer(h.indexBuffer, 'uint32');
-      shadowPass.drawIndexedIndirect(this.meshIndirectBuffer, m * 20);
-    }
-    shadowPass.end();
 
     // 8. Main HDR Scene Pass (3D Surface Nets Terrain -> Unified Instances -> Alien Sky Dome)
     const mainPass = encoder.beginRenderPass({
@@ -1144,7 +1224,7 @@ class AlienWorldApp {
     mainPass.end();
 
     // 9. Post-Processing Passes (Bright -> BlurH -> BlurV -> Composite + Volumetric Sun Shafts + ACES)
-    this._writePostUniforms(viewProj, camLocal, forward, preset.volumetricsSteps);
+    this._writePostUniforms(viewProj, camLocal, forward, preset.volumetricsSteps, celState);
 
     // 9a. Bright extraction
     const brightPass = encoder.beginRenderPass({
@@ -1193,25 +1273,28 @@ class AlienWorldApp {
     this._hudTimer -= dt;
     if (this._hudTimer <= 0 && this.hudVisible) {
       this._hudTimer = 0.10;
-      this._updateHud(wx, wy, wz, biomeBlend);
+      this._updateHud(wx, wy, wz, biomeBlend, celState);
     }
   }
 
-  _writePostUniforms(viewProj, camLocal, forward, shaftSteps) {
-    // Project distant sun point into screen UV for volumetric god rays
-    const sx = camLocal[0] + SUN_DIRECTION[0] * 1000.0;
-    const sy = camLocal[1] + SUN_DIRECTION[1] * 1000.0;
-    const sz = camLocal[2] + SUN_DIRECTION[2] * 1000.0;
-    const cx = viewProj[0] * sx + viewProj[4] * sy + viewProj[8]  * sz + viewProj[12];
-    const cy = viewProj[1] * sx + viewProj[5] * sy + viewProj[9]  * sz + viewProj[13];
-    const cw = viewProj[3] * sx + viewProj[7] * sy + viewProj[11] * sz + viewProj[15];
-
-    const sunDot = forward[0] * SUN_DIRECTION[0] + forward[1] * SUN_DIRECTION[1] + forward[2] * SUN_DIRECTION[2];
+  _writePostUniforms(viewProj, camLocal, forward, shaftSteps, celState) {
+    // Project active shaft-casting sun/moon direction into screen UV for volumetric god rays
     let sunU = 0.5, sunV = 0.5, sunVis = 0.0;
-    if (cw > 0.001 && sunDot > 0.15) {
-      sunU = (cx / cw) * 0.5 + 0.5;
-      sunV = 0.5 - (cy / cw) * 0.5;
-      sunVis = Math.max(0.0, Math.min(1.0, (sunDot - 0.15) / 0.55));
+    const shaftDir = celState.shaftDir;
+    if (shaftDir && celState.shaftStrength > 0.01 && shaftDir[1] > -0.02) {
+      const sx = camLocal[0] + shaftDir[0] * 1000.0;
+      const sy = camLocal[1] + shaftDir[1] * 1000.0;
+      const sz = camLocal[2] + shaftDir[2] * 1000.0;
+      const cx = viewProj[0] * sx + viewProj[4] * sy + viewProj[8]  * sz + viewProj[12];
+      const cy = viewProj[1] * sx + viewProj[5] * sy + viewProj[9]  * sz + viewProj[13];
+      const cw = viewProj[3] * sx + viewProj[7] * sy + viewProj[11] * sz + viewProj[15];
+
+      const sunDot = forward[0] * shaftDir[0] + forward[1] * shaftDir[1] + forward[2] * shaftDir[2];
+      if (cw > 0.001 && sunDot > 0.15) {
+        sunU = (cx / cw) * 0.5 + 0.5;
+        sunV = 0.5 - (cy / cw) * 0.5;
+        sunVis = Math.max(0.0, Math.min(1.0, (sunDot - 0.15) / 0.55)) * celState.shaftStrength;
+      }
     }
 
     const p = this._postCpu;
@@ -1231,7 +1314,7 @@ class AlienWorldApp {
     this.device.queue.writeBuffer(this.postUniformBuffer, 0, p);
   }
 
-  _updateHud(wx, wy, wz, blend) {
+  _updateHud(wx, wy, wz, blend, celState) {
     const b0 = REGISTERED_BIOMES[blend.b0];
     const b1 = REGISTERED_BIOMES[blend.b1];
     const transition = blend.w0 < 0.78 && blend.b1 !== blend.b0;
@@ -1240,7 +1323,10 @@ class AlienWorldApp {
     document.getElementById('hud-biome-name').textContent = transition
       ? `${b0.name} → ${b1.name}`
       : b0.name;
-    document.getElementById('hud-seed').textContent = `SEED ${this.worldSeed}`;
+    const mc = celState.moonCount;
+    const moonTag = mc === 0 ? 'Moonless' : (mc === 1 ? '1 Moon' : `${mc} Moons`);
+    document.getElementById('hud-seed').textContent =
+      `SEED ${this.worldSeed} · ${celState.phaseLabel} · ${moonTag}`;
 
     const deg = (((-this.flight.yaw * 180) / Math.PI) % 360 + 360) % 360;
     const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
