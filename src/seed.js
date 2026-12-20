@@ -46,6 +46,18 @@ export function syncSeedToUrl(seed) {
   }
 }
 
+export function clearSeedFromUrl() {
+  try {
+    const url = new URL(window.location.href);
+    if (url.searchParams.has('seed')) {
+      url.searchParams.delete('seed');
+      window.history.replaceState(null, '', url.toString());
+    }
+  } catch {
+    // Ignore on file:// origins where replaceState may be restricted
+  }
+}
+
 // PCG-style 32-bit integer finalizer matching WGSL pcg32()
 export function pcg32(v) {
   let state = (Math.imul(v >>> 0, 747796405) + 2891336453) >>> 0;

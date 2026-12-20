@@ -456,6 +456,17 @@ function syncSeedToUrl(seed) {
     // Ignore on file:// origins where replaceState may be restricted
   }
 }
+function clearSeedFromUrl() {
+  try {
+    const url = new URL(window.location.href);
+    if (url.searchParams.has('seed')) {
+      url.searchParams.delete('seed');
+      window.history.replaceState(null, '', url.toString());
+    }
+  } catch {
+    // Ignore on file:// origins where replaceState may be restricted
+  }
+}
 
 // PCG-style 32-bit integer finalizer matching WGSL pcg32()
 function pcg32(v) {
@@ -584,7 +595,7 @@ function fbm3D(x, y, z, seed, octaves = 3) {
   return sum / norm;
 }
 
-__exp.fnv1a32 = fnv1a32; __exp.parseSeedInput = parseSeedInput; __exp.randomSeed = randomSeed; __exp.readSeedFromUrl = readSeedFromUrl; __exp.syncSeedToUrl = syncSeedToUrl; __exp.pcg32 = pcg32; __exp.hash2i = hash2i; __exp.hash3i = hash3i; __exp.hashToFloat01 = hashToFloat01; __exp.hashToSigned = hashToSigned; __exp.noise2D = noise2D; __exp.noise3D = noise3D; __exp.fbm2D = fbm2D; __exp.ridged2D = ridged2D; __exp.fbm3D = fbm3D;
+__exp.fnv1a32 = fnv1a32; __exp.parseSeedInput = parseSeedInput; __exp.randomSeed = randomSeed; __exp.readSeedFromUrl = readSeedFromUrl; __exp.syncSeedToUrl = syncSeedToUrl; __exp.clearSeedFromUrl = clearSeedFromUrl; __exp.pcg32 = pcg32; __exp.hash2i = hash2i; __exp.hash3i = hash3i; __exp.hashToFloat01 = hashToFloat01; __exp.hashToSigned = hashToSigned; __exp.noise2D = noise2D; __exp.noise3D = noise3D; __exp.fbm2D = fbm2D; __exp.ridged2D = ridged2D; __exp.fbm3D = fbm3D;
 },
 /* src/celestial.js */
 2: (__req, __exp) => {
@@ -6644,7 +6655,7 @@ __exp.SKY_AND_POST_WGSL = SKY_AND_POST_WGSL; __exp.POST_WGSL = POST_WGSL;
 30: (__req, __exp) => {
 // Main WebGPU Application Bootstrap, Multi-Pass Renderer, HUD & Menu Controller.
 const { CHUNK_WORLD_SIZE, MAX_INSTANCES_PER_SLOT, MAX_VISIBLE_PER_MESH, QUALITY_PRESETS, VIEW_DISTANCES } = __req(0);
-const { readSeedFromUrl, syncSeedToUrl, parseSeedInput, randomSeed } = __req(1);
+const { clearSeedFromUrl, parseSeedInput, randomSeed } = __req(1);
 const { CELESTIAL_BUFFER_BYTES, createCelestialSystem, evaluateCelestial, packCelestialBuffer } = __req(2);
 const { REGISTERED_BIOMES, packBiomesForGpu, evalBiomeBlend, blendAtmosphere } = __req(7);
 const { MeshRegistry } = __req(8);
@@ -6675,8 +6686,8 @@ class AlienWorldApp {
     this.qualityKey = this._detectDefaultQuality();
     this.viewDistanceKey = 'far';
     this.hudVisible = true;
-    this.worldSeed = readSeedFromUrl() ?? randomSeed();
-    syncSeedToUrl(this.worldSeed);
+    this.worldSeed = randomSeed();
+    clearSeedFromUrl();
     this.celestialSystem = createCelestialSystem(this.worldSeed);
     this.celestialTime = 0.0;
     this.timeScale = 1.0;
@@ -7357,7 +7368,6 @@ class AlienWorldApp {
       seedInput.value = String(nextSeed);
       if (nextSeed === this.worldSeed) return;
       this.worldSeed = nextSeed;
-      syncSeedToUrl(this.worldSeed);
       this.celestialSystem = createCelestialSystem(this.worldSeed);
       this.celestialTime = 0.0;
       updateCelestialSummary();
