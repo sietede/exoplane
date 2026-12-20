@@ -293,7 +293,11 @@ Both `common.wgsl.js` and `src/world/density.js` evaluate the exact same signed 
 
 Controlled by a live boolean toggle `extendedHorizon` in the start/`Esc` menu:
 
-* **When `extendedHorizon === true` (Default — High Altitude Panoramic Mode):**
+* **When `extendedHorizon === false` (Default — Pure 3D Voxels Close Mist Mode):**
+  * Skips the `horizon.wgsl.js` pass completely for lower GPU overhead and crisp pure-3D-voxel atmosphere.
+  * **Soft Flight Ceiling:** `160 m` (damping from `135 m` to `160 m`).
+  * **Fog Range:** Atmospheric mist dissolves the outer 3D voxel ring cleanly before chunk cutoff (`loadRad * 0.34 → loadRad - 1.05 chunks`).
+* **When `extendedHorizon === true` (Optional — High Altitude Panoramic Mode):**
   * **Soft Flight Ceiling:** `350 m` above sea level (gentle damping from `320 m` to `350 m`).
   * **World-Grid-Locked 3-Level Nested Square Clipmap (`src/world/horizon-skirt.js` & `horizon.wgsl.js`, `< 1.5 MB` VRAM):**
     * Uses 3 concentric Cartesian grid rings at fixed global world spacings (`12 m`, `24 m`, `48 m`) spanning from just inside the loaded 3D voxel bubble (`innerChunks = max(1, loadRadius - 2) * 48 m`) out to `~2,600 m`, with watertight 2-to-1 border stitching (eliminating T-junction cracks).
@@ -301,31 +305,27 @@ Controlled by a live boolean toggle `extendedHorizon` in the start/`Esc` menu:
     * **Seamless shading:** Evaluates 3-way `evalBiomeBlend` **per-fragment** (preventing blocky triangle stair-step biome borders), applies matching multi-harmonic rock strata and distance-fading procedural bump relief, and tucks only the innermost hidden border curtain (`-6.5 m`) beneath the loaded 3D voxel ring.
     * *Architectural tradeoff:* Distant macro silhouettes remain 100% locked and swim-free at `< 1.5 MB` VRAM, while true 3D overhangs and rock arches (which a 2D distant heightmap cannot express) resolve once a ridge enters the `~288–336 m` 3D voxel bubble.
   * **Fog Range:** Long-range aerial perspective fading smoothly into the horizon sky (`260 m → 2,350 m`).
-* **When `extendedHorizon === false` (Pure 3D Voxels — Close Mist Mode):**
-  * Skips the `horizon.wgsl.js` pass completely.
-  * **Soft Flight Ceiling:** Tightens smoothly to `160 m` (damping from `135 m` to `160 m`).
-  * **Fog Range:** Atmospheric mist dissolves the outer 3D voxel ring cleanly before chunk cutoff (`loadRad * 0.34 → loadRad - 1.05 chunks`).
 
 ---
 
 ### 3.9 Always-Upright 6-DOF Flight, Steerable Autopilot & Zero-Memory Collision (`src/flight.js`)
 
 * **Controls (Desktop):**
-  * `Click` canvas (or Explore button) → Pointer Lock; mouse steers yaw (unbounded) and pitch (clamped to `±84°`, camera always upright with world `up = (0, 1, 0)`).
+  * `Click` canvas (or Explore button) → Pointer Lock; mouse rotates yaw (unbounded) and pitch (clamped to `±84°`, camera always upright with world `up = (0, 1, 0)`).
   * `W / S` / `ArrowUp / ArrowDown` — Fly forward / backward along view direction (3D pitch-following flight).
   * `ArrowLeft / ArrowRight` (and `D`) — Strafe left / right horizontally.
   * `Space` / `E` — Ascend vertically (`+Y`); `Shift` / `Q` / `C` — Descend vertically (`-Y`).
-  * `Ctrl` or `Right-Click` — Speed boost; `Mouse Wheel` adjusts base cruise speed (`12..95 m/s`).
+  * `Ctrl` or `Right-Click` — Speed boost; `Mouse Wheel` adjusts base cruise speed (`6..95 m/s`, **default `15 m/s`**).
   * **`A` — Toggle Autopilot ON / OFF** directly in-flight (reflected immediately in the bottom-right HUD legend).
   * `H` — Toggle minimal HUD visibility.
   * `Esc` — Release pointer lock & open pause overlay (seed, quality, Extended Horizon toggle, audio mute).
 * **Controls (Mobile Touch — auto-shown only on touch devices):**
-  * Left-side translucent thumbpad for movement + right-side drag to look/steer + vertical up/down touch pills + top Menu pill.
+  * Left-side translucent thumbpad for movement + right-side drag to look + vertical up/down touch pills + top Menu pill.
 * **Steerable Autonomous Exploration — Autopilot (`A`):**
   * **Smooth human-like flight (non-deterministic):** Cruises mostly straight for scenic stretches (`4.5–11 s`) interspersed with eased random sweeping curves and subtle organic speed cadence.
-  * **Low-altitude silky contour following (`<= 40 m` AGL):** Smoothly varies target height between `12–32 m` above ground using 4-point look-ahead terrain averaging plus double-stage exponential smoothing on target altitude and vertical velocity—producing calm, Steadicam-like altitude transitions without vertical bobbing.
+  * **Low-altitude silky contour following (`<= 40 m` AGL):** Smoothly varies target height between `13–32 m` above ground using 4-point look-ahead terrain averaging plus double-stage exponential smoothing on target altitude and vertical velocity—producing calm, Steadicam-like altitude transitions without vertical bobbing.
   * **Proactive 3D SDF cliff avoidance:** Casts forward/left/right CPU SDF feelers (`evalDensity`) to curve smoothly around spires, ridges, and canyon walls well before collision.
-  * **Live user trajectory steering:** While Autopilot is active, moving the mouse (or touch-dragging) immediately redirects heading and gently nudges altitude with pitch; `ArrowLeft`/`ArrowRight` (or `Q`/`D`) curves the path, `Space`/`Shift` adjusts cruising height, and `W`/`S` or Mouse Wheel adjusts speed—then Autopilot seamlessly continues exploring along the user's new trajectory.
+  * **Free-look mouse + manual-style course steering:** Autopilot decouples its travel heading (`_autoHeading`) from camera free-look (`_autoLookOffsetYaw`), so **simply moving the mouse lets you look around without altering course** (and gently recenters once idle). Changing course mirrors manual flight: press **`W`/`ArrowUp`** to steer Autopilot toward where you're looking (with pitch gently guiding height), **`ArrowLeft`/`ArrowRight`** (or `Q`/`D`) to curve left/right, **`Space`/`Shift`** to nudge cruising height, **`S`/`ArrowDown`** to slow down, or **Mouse Wheel** to adjust cruise speed.
 * **Smooth Flight Physics & Zero-Memory SDF Sliding Collision:**
   * `dt`-independent exponential acceleration and hover damping.
   * Player collision sphere (`PLAYER_RADIUS = 2.2 m`, substepped at high speeds) queries `evalDensity(pos)` on CPU (`src/world/density.js`), pushes out along `∇density`, and removes inward velocity so the player glides cleanly along walls, arches, and cave ceilings without snagging.

@@ -56,7 +56,7 @@ class AlienWorldApp {
     this.errorBox = document.getElementById('webgpu-error');
 
     this.qualityKey = this._detectDefaultQuality();
-    this.extendedHorizon = true;
+    this.extendedHorizon = false;
     this.hudVisible = true;
     this.worldSeed = readSeedFromUrl() ?? randomSeed();
     syncSeedToUrl(this.worldSeed);
