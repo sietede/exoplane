@@ -17,6 +17,7 @@ struct ChunkDrawUniform {
 @group(0) @binding(1) var<storage, read> biomes: array<BiomeGpuData>;
 @group(0) @binding(2) var shadowMap: texture_depth_2d;
 @group(0) @binding(3) var shadowSampler: sampler_comparison;
+@group(0) @binding(4) var<uniform> cel: CelestialUniforms;
 
 @group(1) @binding(0) var<uniform> chunkDraw: ChunkDrawUniform;
 
@@ -186,18 +187,49 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
   let upMask = smoothstep(0.46, 0.82, bumpN.y + macroVar * 0.24) * (1.0 - cave * 0.80);
   albedo = mix(albedo, topCoverColor, upMask * 0.84);
 
-  // Directional alien sunlight + soft PCF shadow (crisp key-to-shadow contrast)
+  // Dominant shadowed directional light (sun by day, moon by night, zero on moonless nights)
   let sunDir = u.sunDir.xyz;
   let ndl = max(0.0, dot(bumpN, sunDir));
   let shadow = sampleShadow(in.relPos, nrm);
-  let sunVis = shadow * (1.0 - smoothstep(0.55, 0.95, cave) * 0.88);
-  let directLight = u.sunTint.rgb * (ndl * 2.45 * sunVis);
+  let caveSunMask = 1.0 - smoothstep(0.55, 0.95, cave) * 0.88;
+  let sunVis = shadow * caveSunMask;
+  var directLight = u.sunTint.rgb * (ndl * 2.45 * sunVis);
 
   // Specular mineral glints on crystalline / wet cliff facets
   let halfVec = normalize(sunDir - viewDir);
   let specPow = mix(96.0, 18.0, roughness);
   let specAmt = pow(max(1e-5, dot(bumpN, halfVec)), specPow) * (1.0 - roughness * 0.82) * 0.85;
-  let specLight = u.sunTint.rgb * specAmt * sunVis;
+  var specLight = u.sunTint.rgb * specAmt * sunVis;
+
+  // Secondary unshadowed directional fill lights (automatically scales with MAX_SUNS / MAX_MOONS)
+  if (MAX_SUNS > 0u) {
+    let sunCount = min(cel.counts.x, MAX_SUNS);
+    for (var si: u32 = 0u; si < sunCount; si = si + 1u) {
+      if (cel.counts.w == 0u && si == cel.counts.z) { continue; }
+      let sDir = cel.suns[si].dirAndRadius.xyz;
+      let sVis = smoothstep(-0.025, 0.085, sDir.y) * cel.suns[si].colorAndPower.w;
+      if (sVis > 0.005) {
+        let sCol = cel.suns[si].colorAndPower.rgb * sVis;
+        let sNdl = max(0.0, dot(bumpN, sDir));
+        directLight = directLight + sCol * (sNdl * 1.95 * caveSunMask);
+        let sHalf = normalize(sDir - viewDir);
+        let sSpec = pow(max(1e-5, dot(bumpN, sHalf)), specPow) * (1.0 - roughness * 0.82) * 0.45;
+        specLight = specLight + sCol * sSpec * caveSunMask;
+      }
+    }
+  }
+  if (MAX_MOONS > 0u) {
+    let moonCount = min(cel.counts.y, MAX_MOONS);
+    for (var mi: u32 = 0u; mi < moonCount; mi = mi + 1u) {
+      if (cel.counts.w == 1u && mi == cel.counts.z) { continue; }
+      let mCol = cel.moons[mi].lightAndPhase.rgb;
+      if (mCol.r + mCol.g + mCol.b > 0.005) {
+        let mDir = cel.moons[mi].dirAndRadius.xyz;
+        let mNdl = max(0.0, dot(bumpN, mDir));
+        directLight = directLight + mCol * (mNdl * 1.85 * caveSunMask);
+      }
+    }
+  }
 
   // Hemisphere Sky + Ground Bounce Light (natural shadows outdoors, moody dark interiors in caves)
   let ao = in.aoAndCave.x;
@@ -223,7 +255,7 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
   }
 
   var color = albedo * (directLight + ambientLight) + specLight + rimLight + emissive;
-  color = applyAerialFog(color, dist, viewDir, in.worldY, u);
+  color = applyAerialFog(color, dist, viewDir, in.worldY, u, cel);
 
   return vec4<f32>(color, 1.0);
 }

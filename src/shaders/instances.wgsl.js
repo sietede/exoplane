@@ -18,6 +18,7 @@ struct MeshDrawUniform {
 @group(0) @binding(1) var<storage, read> visibleInstances: array<InstanceGpuData>;
 @group(0) @binding(2) var shadowMap: texture_depth_2d;
 @group(0) @binding(3) var shadowSampler: sampler_comparison;
+@group(0) @binding(4) var<uniform> cel: CelestialUniforms;
 @group(1) @binding(0) var<uniform> meshDraw: MeshDrawUniform;
 
 struct VSIn {
@@ -238,17 +239,46 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
   // Base-to-tip root darkening gives rooted 3D volume (dark stalks/bases, bright tips)
   let rootAO = in.glowInfo.z;
   let baseAlbedo = in.color * (0.34 + 0.66 * rootAO);
-  let baseLit = baseAlbedo * (u.sunTint.rgb * (wrap * 1.32 + backlit) * shadow + ambient) + u.sunTint.rgb * spec + rim;
+  var directTerm = u.sunTint.rgb * (wrap * 1.32 + backlit) * shadow;
 
-  // Saturated hue-preserving bioluminescent glow (shines dramatically inside canyon/cliff shadows!)
+  // Secondary unshadowed celestial fill lights (automatically scales with MAX_SUNS / MAX_MOONS)
+  if (MAX_SUNS > 0u) {
+    let sunCount = min(cel.counts.x, MAX_SUNS);
+    for (var si: u32 = 0u; si < sunCount; si = si + 1u) {
+      if (cel.counts.w == 0u && si == cel.counts.z) { continue; }
+      let sDir = cel.suns[si].dirAndRadius.xyz;
+      let sVis = smoothstep(-0.025, 0.085, sDir.y) * cel.suns[si].colorAndPower.w;
+      if (sVis > 0.005) {
+        let sWrap = max(0.0, (dot(nrm, sDir) + 0.38) / 1.38);
+        directTerm = directTerm + cel.suns[si].colorAndPower.rgb * (sWrap * 1.10 * sVis);
+      }
+    }
+  }
+  if (MAX_MOONS > 0u) {
+    let moonCount = min(cel.counts.y, MAX_MOONS);
+    for (var mi: u32 = 0u; mi < moonCount; mi = mi + 1u) {
+      if (cel.counts.w == 1u && mi == cel.counts.z) { continue; }
+      let mCol = cel.moons[mi].lightAndPhase.rgb;
+      if (mCol.r + mCol.g + mCol.b > 0.005) {
+        let mDir = cel.moons[mi].dirAndRadius.xyz;
+        let mWrap = max(0.0, (dot(nrm, mDir) + 0.38) / 1.38);
+        directTerm = directTerm + mCol * (mWrap * 1.10);
+      }
+    }
+  }
+
+  let baseLit = baseAlbedo * (directTerm + ambient) + u.sunTint.rgb * spec + rim;
+
+  // Saturated hue-preserving bioluminescent glow (shines vividly in shadows and at night!)
   let glowMask = pow(max(1e-5, in.glowInfo.x), 2.15);
   let pulse = 0.86 + 0.14 * sin(u.cameraLocal.w * 2.0 + in.relPos.x * 0.22);
-  let glowIntensity = min(in.glowInfo.y, 2.2) * 0.62;
+  let nightLift = 1.0 + cel.env.z * 0.30;
+  let glowIntensity = min(in.glowInfo.y, 2.2) * 0.62 * nightLift;
   let vividTint = pow(max(in.color, vec3<f32>(0.02)), vec3<f32>(1.18));
   let emissive = vividTint * (glowMask * glowIntensity * pulse);
 
   var color = baseLit * (1.0 - glowMask * 0.36) + emissive;
-  color = applyAerialFog(color, dist, viewDir, in.worldY, u);
+  color = applyAerialFog(color, dist, viewDir, in.worldY, u, cel);
   return vec4<f32>(color, 1.0);
 }
 `;
