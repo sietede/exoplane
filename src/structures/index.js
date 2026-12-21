@@ -466,8 +466,22 @@ function resolveCellStructure(cx, cz, seed, meshRegistry) {
   return result;
 }
 
-// Evaluate nearby sparse deterministic landmarks around the player (bounded cell cache)
-export function gatherNearbyStructures(playerWorldX, playerWorldZ, radiusMeters, seed, meshRegistry) {
+// Evaluate nearby sparse deterministic landmarks around the player (bounded cell cache).
+// When maxNewCells is finite, resolves at most maxNewCells uncached cells per call and sets progress.pending = true
+// so live flight never experiences a multi-millisecond synchronous CPU hitch.
+export function gatherNearbyStructures(
+  playerWorldX,
+  playerWorldZ,
+  radiusMeters,
+  seed,
+  meshRegistry,
+  maxNewCells = Infinity,
+  progress = null
+) {
+  if (cachedSeed !== seed) {
+    cachedSeed = seed;
+    cellPlacementCache.clear();
+  }
   const minCellX = Math.floor((playerWorldX - radiusMeters) / STRUCTURE_CELL_SIZE);
   const maxCellX = Math.floor((playerWorldX + radiusMeters) / STRUCTURE_CELL_SIZE);
   const minCellZ = Math.floor((playerWorldZ - radiusMeters) / STRUCTURE_CELL_SIZE);
@@ -475,9 +489,33 @@ export function gatherNearbyStructures(playerWorldX, playerWorldZ, radiusMeters,
 
   const out = [];
   const radSq = radiusMeters * radiusMeters;
+  let newResolved = 0;
+  let hasPending = false;
+
   for (let cz = minCellZ; cz <= maxCellZ; cz++) {
     for (let cx = minCellX; cx <= maxCellX; cx++) {
-      const s = resolveCellStructure(cx, cz, seed, meshRegistry);
+      const key = `${cx},${cz}`;
+      let s;
+      if (cellPlacementCache.has(key)) {
+        s = cellPlacementCache.get(key);
+      } else {
+        // Fast O(1) roll: 83% of cells have no landmark and cache immediately without spending SDF budget
+        const hExist = hash2i(cx, cz, (seed ^ 0x6C8E9CF5) >>> 0);
+        if (hashToFloat01(hExist) > 0.17) {
+          if (cellPlacementCache.size >= CELL_CACHE_LIMIT) {
+            const oldestKey = cellPlacementCache.keys().next().value;
+            cellPlacementCache.delete(oldestKey);
+          }
+          cellPlacementCache.set(key, null);
+          continue;
+        }
+        if (newResolved >= maxNewCells) {
+          hasPending = true;
+          continue;
+        }
+        s = resolveCellStructure(cx, cz, seed, meshRegistry);
+        newResolved++;
+      }
       if (!s) continue;
       const ddx = s.wx - playerWorldX;
       const ddz = s.wz - playerWorldZ;
@@ -485,5 +523,6 @@ export function gatherNearbyStructures(playerWorldX, playerWorldZ, radiusMeters,
       out.push(s);
     }
   }
+  if (progress) progress.pending = hasPending;
   return out;
 }

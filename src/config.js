@@ -87,7 +87,7 @@ export const QUALITY_PRESETS = {
   medium: {
     label: 'Medium',
     renderScale: 1.0,
-    shadowMapSize: 2048,
+    shadowMapSize: 1536,
     chunksPerFrame: 8,
     scatterDensityScale: 0.90,
     statefulCreatures: 20,
@@ -97,7 +97,7 @@ export const QUALITY_PRESETS = {
   high: {
     label: 'High',
     renderScale: 1.0,
-    shadowMapSize: 4096,
+    shadowMapSize: 2048,
     chunksPerFrame: 10,
     scatterDensityScale: 1.0,
     statefulCreatures: 28,

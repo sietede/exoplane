@@ -407,7 +407,7 @@ const QUALITY_PRESETS = {
   medium: {
     label: 'Medium',
     renderScale: 1.0,
-    shadowMapSize: 2048,
+    shadowMapSize: 1536,
     chunksPerFrame: 8,
     scatterDensityScale: 0.90,
     statefulCreatures: 20,
@@ -417,7 +417,7 @@ const QUALITY_PRESETS = {
   high: {
     label: 'High',
     renderScale: 1.0,
-    shadowMapSize: 4096,
+    shadowMapSize: 2048,
     chunksPerFrame: 10,
     scatterDensityScale: 1.0,
     statefulCreatures: 28,
@@ -3979,8 +3979,22 @@ function resolveCellStructure(cx, cz, seed, meshRegistry) {
   return result;
 }
 
-// Evaluate nearby sparse deterministic landmarks around the player (bounded cell cache)
-function gatherNearbyStructures(playerWorldX, playerWorldZ, radiusMeters, seed, meshRegistry) {
+// Evaluate nearby sparse deterministic landmarks around the player (bounded cell cache).
+// When maxNewCells is finite, resolves at most maxNewCells uncached cells per call and sets progress.pending = true
+// so live flight never experiences a multi-millisecond synchronous CPU hitch.
+function gatherNearbyStructures(
+  playerWorldX,
+  playerWorldZ,
+  radiusMeters,
+  seed,
+  meshRegistry,
+  maxNewCells = Infinity,
+  progress = null
+) {
+  if (cachedSeed !== seed) {
+    cachedSeed = seed;
+    cellPlacementCache.clear();
+  }
   const minCellX = Math.floor((playerWorldX - radiusMeters) / STRUCTURE_CELL_SIZE);
   const maxCellX = Math.floor((playerWorldX + radiusMeters) / STRUCTURE_CELL_SIZE);
   const minCellZ = Math.floor((playerWorldZ - radiusMeters) / STRUCTURE_CELL_SIZE);
@@ -3988,9 +4002,33 @@ function gatherNearbyStructures(playerWorldX, playerWorldZ, radiusMeters, seed, 
 
   const out = [];
   const radSq = radiusMeters * radiusMeters;
+  let newResolved = 0;
+  let hasPending = false;
+
   for (let cz = minCellZ; cz <= maxCellZ; cz++) {
     for (let cx = minCellX; cx <= maxCellX; cx++) {
-      const s = resolveCellStructure(cx, cz, seed, meshRegistry);
+      const key = `${cx},${cz}`;
+      let s;
+      if (cellPlacementCache.has(key)) {
+        s = cellPlacementCache.get(key);
+      } else {
+        // Fast O(1) roll: 83% of cells have no landmark and cache immediately without spending SDF budget
+        const hExist = hash2i(cx, cz, (seed ^ 0x6C8E9CF5) >>> 0);
+        if (hashToFloat01(hExist) > 0.17) {
+          if (cellPlacementCache.size >= CELL_CACHE_LIMIT) {
+            const oldestKey = cellPlacementCache.keys().next().value;
+            cellPlacementCache.delete(oldestKey);
+          }
+          cellPlacementCache.set(key, null);
+          continue;
+        }
+        if (newResolved >= maxNewCells) {
+          hasPending = true;
+          continue;
+        }
+        s = resolveCellStructure(cx, cz, seed, meshRegistry);
+        newResolved++;
+      }
       if (!s) continue;
       const ddx = s.wx - playerWorldX;
       const ddz = s.wz - playerWorldZ;
@@ -3998,6 +4036,7 @@ function gatherNearbyStructures(playerWorldX, playerWorldZ, radiusMeters, seed, 
       out.push(s);
     }
   }
+  if (progress) progress.pending = hasPending;
   return out;
 }
 
@@ -4094,7 +4133,14 @@ struct ScatterRuleGpu {
 
 struct TerrainVertex {
   posAndAO: vec4<f32>,      // xyz = chunk-local pos (m), w = voxelAO
-  normalAndBiome: vec4<f32>,// xyz = unit normal, w = bitcast<f32>(packedBiome)
+  packedData: vec4<u32>,    // x = octNormal, y = b0|(b1<<8)|(b2<<16)|(b3<<24), z = w0|(w1<<8)|(w2<<16)|(cave<<24), w = 0u
+};
+
+struct ColumnCacheEntry {
+  biomePack: vec4<u32>,     // x = packedBiomeIds, y = packedBiomeWeights (low 24b), z = 0u, w = 0u
+  tp0: vec4<f32>,           // baseHeight, hillAmp, hillFreq, ridgeWeight
+  tp1: vec4<f32>,           // terraceStrength, spireStrength, overhangStrength, archStrength
+  tp2: vec4<f32>,           // caveDensity, warpAmp, rawMacroH, 0.0
 };
 
 struct InstanceGpuData {
@@ -4140,6 +4186,10 @@ fn fadeCurve(t: f32) -> f32 {
   return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
 }
 
+fn fadeDeriv(t: f32) -> f32 {
+  return 30.0 * t * t * (t * (t - 2.0) + 1.0);
+}
+
 fn noise2D(x: f32, z: f32, seed: u32) -> f32 {
   let fx0 = floor(x);
   let fz0 = floor(z);
@@ -4180,6 +4230,49 @@ fn noise3D(x: f32, y: f32, z: f32, seed: u32) -> f32 {
   let nx01 = mix(n001, n101, ux);
   let nx11 = mix(n011, n111, ux);
   return mix(mix(nx00, nx10, uy), mix(nx01, nx11, uy), uz);
+}
+
+// Analytical 3D value noise + exact spatial gradient (x=val, y=dn/dx, z=dn/dy, w=dn/dz) from a single 8-corner lookup
+fn noise3DGrad(x: f32, y: f32, z: f32, seed: u32) -> vec4<f32> {
+  let fx0 = floor(x);
+  let fy0 = floor(y);
+  let fz0 = floor(z);
+  let ix = i32(fx0);
+  let iy = i32(fy0);
+  let iz = i32(fz0);
+  let tx = x - fx0;
+  let ty = y - fy0;
+  let tz = z - fz0;
+  let ux = fadeCurve(tx);
+  let uy = fadeCurve(ty);
+  let uz = fadeCurve(tz);
+  let dux = fadeDeriv(tx);
+  let duy = fadeDeriv(ty);
+  let duz = fadeDeriv(tz);
+
+  let n000 = hashToSigned(hash3i(ix,     iy,     iz,     seed));
+  let n100 = hashToSigned(hash3i(ix + 1, iy,     iz,     seed));
+  let n010 = hashToSigned(hash3i(ix,     iy + 1, iz,     seed));
+  let n110 = hashToSigned(hash3i(ix + 1, iy + 1, iz,     seed));
+  let n001 = hashToSigned(hash3i(ix,     iy,     iz + 1, seed));
+  let n101 = hashToSigned(hash3i(ix + 1, iy,     iz + 1, seed));
+  let n011 = hashToSigned(hash3i(ix,     iy + 1, iz + 1, seed));
+  let n111 = hashToSigned(hash3i(ix + 1, iy + 1, iz + 1, seed));
+
+  let k0 = n000;
+  let k1 = n100 - n000;
+  let k2 = n010 - n000;
+  let k3 = n001 - n000;
+  let k4 = n000 - n100 - n010 + n110;
+  let k5 = n000 - n010 - n001 + n011;
+  let k6 = n000 - n100 - n001 + n101;
+  let k7 = -n000 + n100 + n010 - n110 + n001 - n101 - n011 + n111;
+
+  let val = k0 + k1 * ux + k2 * uy + k3 * uz + k4 * ux * uy + k5 * uy * uz + k6 * uz * ux + k7 * ux * uy * uz;
+  let dx = dux * (k1 + k4 * uy + k6 * uz + k7 * uy * uz);
+  let dy = duy * (k2 + k5 * uz + k4 * ux + k7 * uz * ux);
+  let dz = duz * (k3 + k6 * ux + k5 * uy + k7 * ux * uy);
+  return vec4<f32>(val, dx, dy, dz);
 }
 
 fn fbm2D(x: f32, z: f32, seed: u32, octaves: i32) -> f32 {
@@ -4249,6 +4342,38 @@ struct BlendedTerrain {
   caveDensity: f32,
   warpAmp: f32,
 };
+
+// High-precision 32-bit octahedral unit normal packing (< 0.0001 rad error)
+fn packNormalOct(n: vec3<f32>) -> u32 {
+  let invL1 = 1.0 / max(abs(n.x) + abs(n.y) + abs(n.z), 1e-6);
+  var p = n.xy * invL1;
+  if (n.z < 0.0) {
+    let sx = select(-1.0, 1.0, p.x >= 0.0);
+    let sy = select(-1.0, 1.0, p.y >= 0.0);
+    p = vec2<f32>((1.0 - abs(p.y)) * sx, (1.0 - abs(p.x)) * sy);
+  }
+  return pack2x16snorm(clamp(p, vec2<f32>(-1.0), vec2<f32>(1.0)));
+}
+
+fn unpackNormalOct(packed: u32) -> vec3<f32> {
+  let f = unpack2x16snorm(packed);
+  var n = vec3<f32>(f.x, f.y, 1.0 - abs(f.x) - abs(f.y));
+  let t = max(-n.z, 0.0);
+  n.x = n.x + select(t, -t, n.x >= 0.0);
+  n.y = n.y + select(t, -t, n.y >= 0.0);
+  return normalize(n);
+}
+
+fn packBiomeIds(bl: BiomeBlend) -> u32 {
+  return (bl.b0 & 0xFFu) | ((bl.b1 & 0xFFu) << 8u) | ((bl.b2 & 0xFFu) << 16u) | ((bl.b3 & 0xFFu) << 24u);
+}
+
+fn packBiomeWeights(bl: BiomeBlend) -> u32 {
+  let w0u = u32(clamp(bl.w0, 0.0, 1.0) * 255.0 + 0.5);
+  let w1u = u32(clamp(bl.w1, 0.0, 1.0) * 255.0 + 0.5);
+  let w2u = u32(clamp(bl.w2, 0.0, 1.0) * 255.0 + 0.5);
+  return (w0u & 0xFFu) | ((w1u & 0xFFu) << 8u) | ((w2u & 0xFFu) << 16u);
+}
 
 fn packBiomeInfo(b0: u32, b1: u32, w0: f32, caveFactor: f32) -> u32 {
   let w0u = u32(clamp(w0, 0.0, 1.0) * 255.0 + 0.5);
@@ -4552,6 +4677,79 @@ fn evalDensityFull(x: f32, y: f32, z: f32, seed: u32, biomeCount: u32) -> Densit
 
   return DensitySample(d, packBiomeInfo(bl.b0, bl.b1, bl.w0, caveFactor));
 }
+
+// Fast 3D SDF evaluator reading precomputed 2D column biome/terrain params & rawMacroH (exact mirror of evalDensityFull)
+fn evalDensityFromColumn(x: f32, y: f32, z: f32, col: ColumnCacheEntry, seed: u32) -> DensitySample {
+  if (y > 142.0) {
+    return DensitySample(y - 130.0, 0u);
+  }
+  if (y < -44.0) {
+    return DensitySample(y + 36.0, 255u);
+  }
+
+  let tp = BlendedTerrain(
+    col.tp0.x, col.tp0.y, col.tp0.z, col.tp0.w,
+    col.tp1.x, col.tp1.y, col.tp1.z, col.tp1.w,
+    col.tp2.x, col.tp2.y
+  );
+  let rawMacroH = col.tp2.z;
+
+  let overhangEnv = smoothstep(-24.0, 6.0, y) * (1.0 - smoothstep(rawMacroH - 6.0, rawMacroH + 22.0, y));
+  let warpScale = tp.warpAmp * tp.overhangStrength * overhangEnv;
+  var macroH = rawMacroH;
+  if (warpScale > 0.001) {
+    let wf: f32 = 0.018;
+    let wx = x + fbm3D(x * wf, y * wf * 1.25, z * wf, seed ^ 0xA1B2C3D4u, 2) * warpScale;
+    let wz = z + fbm3D(x * wf + 19.1, y * wf * 1.25, z * wf - 11.7, seed ^ 0x4D3C2B1Au, 2) * warpScale;
+    macroH = evalMacroHeightWithParams(wx, wz, tp, seed);
+  }
+  var d = y - macroH;
+
+  let detailEnv = 1.0 - smoothstep(macroH + 2.0, macroH + 14.0, y);
+  if (detailEnv > 0.001) {
+    d = d + fbm3D(x * 0.048, y * 0.065, z * 0.048, seed ^ 0x33445566u, 2) * 3.8 * detailEnv;
+  }
+
+  var caveFactor: f32 = 0.0;
+
+  if (tp.archStrength > 0.01 && y > -16.0 && y < macroH - 3.0) {
+    let archBand = smoothstep(macroH - 36.0, macroH - 16.0, y) * (1.0 - smoothstep(macroH - 10.0, macroH - 3.0, y));
+    if (archBand > 0.001) {
+      let a1 = abs(noise3D(x * 0.019, y * 0.026, z * 0.019, seed ^ 0x778899AAu));
+      let a2 = abs(noise3D(x * 0.019 + 13.4, y * 0.026, z * 0.019 - 7.9, seed ^ 0xBBCCDDEEu));
+      let tube = max(a1, a2);
+      let archCarve = smoothstep(0.22 * tp.archStrength + 0.06, 0.04, tube) * 24.0 * archBand * tp.archStrength;
+      if (archCarve - 2.5 > d) {
+        caveFactor = max(caveFactor, 0.45);
+      }
+      d = smax(d, archCarve - 2.5, 3.2);
+    }
+  }
+
+  if (tp.caveDensity > 0.01 && y < macroH - 5.0 && y > -38.0) {
+    let caveDepth = smoothstep(macroH - 5.0, macroH - 20.0, y) * smoothstep(-38.0, -26.0, y);
+    if (caveDepth > 0.001) {
+      let c1 = abs(fbm3D(x * 0.018, y * 0.025, z * 0.018, seed ^ 0x11223344u, 2));
+      let c2 = abs(fbm3D(x * 0.018 - 23.5, y * 0.025 + 9.2, z * 0.018 + 17.8, seed ^ 0x55667788u, 2));
+      let worm = max(c1, c2);
+      let thresh = 0.14 + 0.13 * tp.caveDensity;
+      let carve = smoothstep(thresh, 0.02, worm) * 22.0 * caveDepth;
+      if (carve > 0.01) {
+        if (carve - 2.0 > d) {
+          caveFactor = max(caveFactor, clamp(caveDepth * 1.15, 0.0, 1.0));
+        }
+        d = smax(d, carve - 2.0, 3.2);
+      }
+    }
+  }
+
+  let bedrock = y + 36.0;
+  d = min(d, bedrock);
+  caveFactor = max(caveFactor, smoothstep(macroH - 6.0, macroH - 28.0, y) * 0.85);
+
+  let cfu = u32(clamp(caveFactor, 0.0, 1.0) * 255.0 + 0.5);
+  return DensitySample(d, cfu);
+}
 `;
 
 __exp.COMMON_WGSL = COMMON_WGSL; __exp.BIOME_EVAL_WGSL = BIOME_EVAL_WGSL;
@@ -4577,9 +4775,37 @@ struct DensityVoxel {
 @group(0) @binding(0) var<uniform> buildParams: ChunkBuildParams;
 @group(0) @binding(1) var<storage, read> biomes: array<BiomeGpuData>;
 @group(0) @binding(2) var<storage, read_write> densityScratch: array<DensityVoxel>;
+@group(0) @binding(3) var<storage, read_write> columnCache: array<ColumnCacheEntry>;
 
 ${BIOME_EVAL_WGSL}
 
+// Pass 0 (2D): Evaluate 4x4 Power-Voronoi biome blend + macro height ONCE per (x, z) column (36x fewer evaluations!)
+@compute @workgroup_size(4, 4, 1)
+fn buildColumns(@builtin(global_invocation_id) gid: vec3<u32>) {
+  if (gid.x >= DENSITY_GRID || gid.y >= DENSITY_GRID) {
+    return;
+  }
+  let lx = i32(gid.x) - 1;
+  let lz = i32(gid.y) - 1;
+  let wx = f32(buildParams.chunkCoord.x * i32(CHUNK_VOXELS) + lx) * VOXEL_SIZE;
+  let wz = f32(buildParams.chunkCoord.z * i32(CHUNK_VOXELS) + lz) * VOXEL_SIZE;
+
+  let seed = buildParams.extra.x;
+  let biomeCount = buildParams.extra.y;
+  let bl = evalBiomeBlend(wx, wz, seed, biomeCount);
+  let tp = blendTerrain(bl);
+  let rawMacroH = evalMacroHeightWithParams(wx, wz, tp, seed);
+
+  let colIdx = gid.x + gid.y * DENSITY_GRID;
+  columnCache[colIdx] = ColumnCacheEntry(
+    vec4<u32>(packBiomeIds(bl), packBiomeWeights(bl), 0u, 0u),
+    vec4<f32>(tp.baseHeight, tp.hillAmp, tp.hillFreq, tp.ridgeWeight),
+    vec4<f32>(tp.terraceStrength, tp.spireStrength, tp.overhangStrength, tp.archStrength),
+    vec4<f32>(tp.caveDensity, tp.warpAmp, rawMacroH, 0.0)
+  );
+}
+
+// Pass 1 (3D): Evaluate volumetric density using precomputed 2D column cache
 @compute @workgroup_size(4, 4, 4)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (gid.x >= DENSITY_GRID || gid.y >= DENSITY_GRID || gid.z >= DENSITY_GRID) {
@@ -4596,7 +4822,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let wy = f32(buildParams.chunkCoord.y * i32(CHUNK_VOXELS) + ly) * VOXEL_SIZE;
   let wz = f32(buildParams.chunkCoord.z * i32(CHUNK_VOXELS) + lz) * VOXEL_SIZE;
 
-  let res = evalDensityFull(wx, wy, wz, buildParams.extra.x, buildParams.extra.y);
+  let col = columnCache[gid.x + gid.z * DENSITY_GRID];
+  let res = evalDensityFromColumn(wx, wy, wz, col, buildParams.extra.x);
   let idx = gid.x + gid.y * DENSITY_GRID + gid.z * DENSITY_GRID * DENSITY_GRID;
   densityScratch[idx] = DensityVoxel(res.density, res.packedBiome);
 }
@@ -4645,6 +4872,7 @@ struct SlotCounters {
 @group(0) @binding(4) var<storage, read_write> indexPool: array<u32>;
 @group(0) @binding(5) var<storage, read_write> terrainIndirect: array<IndirectArgsAtomic>;
 @group(0) @binding(6) var<storage, read_write> slotCounters: array<SlotCounters>;
+@group(0) @binding(7) var<storage, read> columnCache: array<ColumnCacheEntry>;
 
 fn sampleDensityGrid(gx: u32, gy: u32, gz: u32) -> DensityVoxel {
   let idx = gx + gy * DENSITY_GRID + gz * DENSITY_GRID * DENSITY_GRID;
@@ -4753,7 +4981,10 @@ fn buildVertices(@builtin(global_invocation_id) gid: vec3<u32>) {
     clamp((dUp2 + 2.0) / 10.0, 0.0, 1.0) * 0.20;
   let ao = clamp(0.18 + openScore * 0.82, 0.15, 1.0);
 
-  let packedBiome = sampleDensityGrid(gx, gy, gz).packedBiome;
+  let caveU8 = sampleDensityGrid(gx, gy, gz).packedBiome & 0xFFu;
+  let colX = min(gx + select(0u, 1u, localCellPos.x > 0.5), DENSITY_GRID - 1u);
+  let colZ = min(gz + select(0u, 1u, localCellPos.z > 0.5), DENSITY_GRID - 1u);
+  let col = columnCache[colX + colZ * DENSITY_GRID];
 
   let vIdx = atomicAdd(&slotCounters[slot].vertCount, 1u);
   if (vIdx >= MAX_VERTS_PER_SLOT) {
@@ -4764,7 +4995,12 @@ fn buildVertices(@builtin(global_invocation_id) gid: vec3<u32>) {
   let globalVertIdx = slot * MAX_VERTS_PER_SLOT + vIdx;
   vertexPool[globalVertIdx] = TerrainVertex(
     vec4<f32>(posMeters, ao),
-    vec4<f32>(nrm, bitcast<f32>(packedBiome))
+    vec4<u32>(
+      packNormalOct(nrm),
+      col.biomePack.x,
+      (col.biomePack.y & 0xFFFFFFu) | (caveU8 << 24u),
+      0u
+    )
   );
 }
 
@@ -4892,7 +5128,7 @@ fn scatterProps(@builtin(global_invocation_id) gid: vec3<u32>) {
     return;
   }
 
-  let nrm = v.normalAndBiome.xyz;
+  let nrm = unpackNormalOct(v.packedData.x);
   let seed = buildParams.extra.x;
   let biomeCount = buildParams.extra.y;
   if (biomeCount == 0u) {
@@ -4912,17 +5148,23 @@ fn scatterProps(@builtin(global_invocation_id) gid: vec3<u32>) {
   let groveMask = smoothstep(-0.18, 0.52, groveRaw);
   let clumpMult = 0.08 + groveMask * 1.65;
 
-  // Probabilistic 4-way biome pick lets flora & ambient life intermingle organically across biome borders
-  let bl = evalBiomeBlend(wxM, wzM, seed, biomeCount);
+  // Probabilistic 4-way biome pick directly from baked vertex biome blend (zero redundant Voronoi!)
+  let pIds = v.packedData.y;
+  let pWts = v.packedData.z;
+  let w0 = f32(pWts & 0xFFu) * (1.0 / 255.0);
+  let w1 = f32((pWts >> 8u) & 0xFFu) * (1.0 / 255.0);
+  let w2 = f32((pWts >> 16u) & 0xFFu) * (1.0 / 255.0);
+  let w3 = max(0.0, 1.0 - w0 - w1 - w2);
+  let invW = 1.0 / max(w0 + w1 + w2 + w3, 1e-5);
   let bRoll = hashToFloat01(hash3i(vx, vy, vz, seed ^ 0x6C8E9CF5u));
-  var chosenB = bl.b0;
-  if (bRoll > bl.w0) {
-    if (bRoll <= bl.w0 + bl.w1) {
-      chosenB = bl.b1;
-    } else if (bRoll <= bl.w0 + bl.w1 + bl.w2) {
-      chosenB = bl.b2;
+  var chosenB = pIds & 0xFFu;
+  if (bRoll > w0 * invW) {
+    if (bRoll <= (w0 + w1) * invW) {
+      chosenB = (pIds >> 8u) & 0xFFu;
+    } else if (bRoll <= (w0 + w1 + w2) * invW) {
+      chosenB = (pIds >> 16u) & 0xFFu;
     } else {
-      chosenB = bl.b3;
+      chosenB = (pIds >> 24u) & 0xFFu;
     }
   }
   chosenB = min(chosenB, biomeCount - 1u);
@@ -5177,6 +5419,11 @@ class ChunkPool {
       size: DENSITY_GRID * DENSITY_GRID * DENSITY_GRID * 8,
       usage: GPUBufferUsage.STORAGE,
     });
+    this.columnCacheBuffer = dev.createBuffer({
+      label: 'column-cache-2d',
+      size: DENSITY_GRID * DENSITY_GRID * 64,
+      usage: GPUBufferUsage.STORAGE,
+    });
     this.cellVertTableBuffer = dev.createBuffer({
       label: 'cell-vert-table',
       size: CELL_GRID * CELL_GRID * CELL_GRID * 4,
@@ -5214,18 +5461,25 @@ class ChunkPool {
   _createPipelines() {
     const dev = this.device;
 
-    // Pass 1: Density Compute
+    // Pass 0 & 1: 2D Column Cache + 3D Density Compute
     const densityMod = dev.createShaderModule({ label: 'chunk-density', code: CHUNK_DENSITY_WGSL });
     const densityBGL = dev.createBindGroupLayout({
       entries: [
         { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform', hasDynamicOffset: true } },
         { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
         { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
       ],
+    });
+    const densityPL = dev.createPipelineLayout({ bindGroupLayouts: [densityBGL] });
+    this.columnsPipeline = dev.createComputePipeline({
+      label: 'columns-pipeline',
+      layout: densityPL,
+      compute: { module: densityMod, entryPoint: 'buildColumns' },
     });
     this.densityPipeline = dev.createComputePipeline({
       label: 'density-pipeline',
-      layout: dev.createPipelineLayout({ bindGroupLayouts: [densityBGL] }),
+      layout: densityPL,
       compute: { module: densityMod, entryPoint: 'main' },
     });
     this.densityBG = dev.createBindGroup({
@@ -5234,10 +5488,11 @@ class ChunkPool {
         { binding: 0, resource: { buffer: this.buildParamsBuffer, size: 48 } },
         { binding: 1, resource: { buffer: this.biomeGpuBuffer } },
         { binding: 2, resource: { buffer: this.densityScratchBuffer } },
+        { binding: 3, resource: { buffer: this.columnCacheBuffer } },
       ],
     });
 
-    // Passes 2 & 3: Surface Nets (6 storage buffers — within WebGPU's 8-per-stage default limit)
+    // Passes 2 & 3: Surface Nets (7 storage buffers — within WebGPU's 8-per-stage default limit)
     const netsMod = dev.createShaderModule({ label: 'chunk-surfacenets', code: CHUNK_SURFACENETS_WGSL });
     const netsBGL = dev.createBindGroupLayout({
       entries: [
@@ -5248,6 +5503,7 @@ class ChunkPool {
         { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
         { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
         { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
       ],
     });
     const netsPL = dev.createPipelineLayout({ bindGroupLayouts: [netsBGL] });
@@ -5271,6 +5527,7 @@ class ChunkPool {
         { binding: 4, resource: { buffer: this.indexPoolBuffer } },
         { binding: 5, resource: { buffer: this.terrainIndirectBuffer } },
         { binding: 6, resource: { buffer: this.slotCountersBuffer } },
+        { binding: 7, resource: { buffer: this.columnCacheBuffer } },
       ],
     });
 
@@ -5312,6 +5569,7 @@ class ChunkPool {
     this.slotInstancesBuffer.destroy();
     this.chunkDrawUniformBuffer.destroy();
     this.densityScratchBuffer.destroy();
+    this.columnCacheBuffer.destroy();
     this.cellVertTableBuffer.destroy();
     this.buildParamsBuffer.destroy();
   }
@@ -5332,12 +5590,12 @@ class ChunkPool {
     this._zeroAllSlotHeaders();
   }
 
-  // Fast conservative CPU sky/bedrock skip so completely empty chunks never waste GPU slots
-  _isChunkObviouslyEmpty(cx, cy, cz, seed, distSqFromPlayer = 0, playerChunkY = 0) {
+  // Fast conservative CPU sky/bedrock skip + water-presence probe (returns { empty, hasWater })
+  _inspectChunkBounds(cx, cy, cz, seed, distSqFromPlayer = 0, playerChunkY = 0) {
     const minY = cy * CHUNK_WORLD_SIZE;
     const maxY = (cy + 1) * CHUNK_WORLD_SIZE;
-    if (maxY < -42.0) return true; // strictly solid bedrock
-    if (minY > 144.0) return true; // strictly open sky
+    if (maxY < -42.0) return { empty: true, hasWater: false }; // strictly solid bedrock
+    if (minY > 144.0) return { empty: true, hasWater: false }; // strictly open sky
 
     // Sample macro height at chunk center + 4 corners
     const x0 = cx * CHUNK_WORLD_SIZE;
@@ -5356,13 +5614,15 @@ class ChunkPool {
     const hMin = Math.min(h0, h1, h2, h3, hm);
 
     // Pure open air above highest nearby ridge/spire (generous +26 m margin for 3D overhangs)
-    if (minY > hMax + 26.0) return true;
+    if (minY > hMax + 26.0) return { empty: true, hasWater: false };
 
     // When flying above ground, skip deep buried underground chunks (cy < 0) far away (> ~145 m)
     // whose surface stays well above sea level — saves GPU slots while keeping shallow ponds & coastlines intact!
-    if (cy < 0 && playerChunkY >= 0 && distSqFromPlayer > 9.0 && hMin > 10.0) return true;
+    if (cy < 0 && playerChunkY >= 0 && distSqFromPlayer > 9.0 && hMin > 10.0) {
+      return { empty: true, hasWater: false };
+    }
 
-    return false;
+    return { empty: false, hasWater: hMin < 5.0 };
   }
 
   // Steal the single least-valuable slot (farthest behind the forward-shifted center) when pool is full
@@ -5498,7 +5758,8 @@ class ChunkPool {
       const item = this._pendingQueue.shift();
       if (this.active.has(item.key) || this.emptySet.has(item.key)) continue;
 
-      if (this._isChunkObviouslyEmpty(item.cx, item.cy, item.cz, seed, item.d2, playerChunkY)) {
+      const bounds = this._inspectChunkBounds(item.cx, item.cy, item.cz, seed, item.d2, playerChunkY);
+      if (bounds.empty) {
         if (item.cy >= 0) this.emptySet.add(item.key);
         continue;
       }
@@ -5521,7 +5782,14 @@ class ChunkPool {
       this.totalGenerated++;
 
       // Warmup chunks appear ready immediately; live-flight chunks smoothly dissolve in over 0.65 s
-      const entry = { cx: item.cx, cy: item.cy, cz: item.cz, slot, fade: boostBudget ? 1.0 : 0.0 };
+      const entry = {
+        cx: item.cx,
+        cy: item.cy,
+        cz: item.cz,
+        slot,
+        fade: boostBudget ? 1.0 : 0.0,
+        hasWater: bounds.hasWater,
+      };
       this.active.set(item.key, entry);
       toBuild.push(entry);
     }
@@ -5558,7 +5826,7 @@ class ChunkPool {
       toBuild.length * UNIFORM_ALIGN
     );
 
-    // 5. Encode all 4 compute passes sequentially per chunk (reusing scratch buffers safely)
+    // 5. Encode all 5 compute passes sequentially per chunk (2D column cache -> 3D density -> Surface Nets -> scatter)
     const pass = encoder.beginComputePass({ label: 'chunk-gen-pass' });
     const densityGroups = Math.ceil(DENSITY_GRID / 4); // 9
     const vertGroups = Math.ceil(CELL_GRID / 4);       // 9
@@ -5567,6 +5835,10 @@ class ChunkPool {
 
     for (let i = 0; i < toBuild.length; i++) {
       const dynOff = i * UNIFORM_ALIGN;
+
+      pass.setPipeline(this.columnsPipeline);
+      pass.setBindGroup(0, this.densityBG, [dynOff]);
+      pass.dispatchWorkgroups(densityGroups, densityGroups, 1);
 
       pass.setPipeline(this.densityPipeline);
       pass.setBindGroup(0, this.densityBG, [dynOff]);
@@ -5587,12 +5859,35 @@ class ChunkPool {
     pass.end();
   }
 
-  // Update per-slot camera-relative draw uniforms, advance chunk spawn fades, & frustum-cull active chunks
-  prepareDrawList(originChunkX, originChunkY, originChunkZ, frustumPlanes, dt = 0.016) {
-    const visible = [];
+  // Update per-slot camera-relative draw uniforms, advance chunk spawn fades, frustum-cull,
+  // and split opaque (Early-Z, sorted front-to-back) vs fading terrain chunks
+  prepareDrawList(
+    originChunkX,
+    originChunkY,
+    originChunkZ,
+    frustumPlanes,
+    dt = 0.016,
+    camLocal = [0, 0, 0],
+    fogEnd = 390.0,
+    forward = [0, 0, -1],
+    sunDir = [0, 1, 0]
+  ) {
+    const visibleOpaque = [];
+    const visibleFade = [];
     const instVisible = [];
     const shadowVisible = [];
+    let anyWaterChunk = false;
     const fadeStep = dt / CHUNK_FADE_DURATION;
+    // Any chunk whose farthest corner lies strictly inside (fogEnd - 6 m) needs zero Bayer distance-fade discard
+    const opaqueSafeDist = Math.max(0.0, fogEnd - 50.0);
+    const opaqueSafeDistSq = opaqueSafeDist * opaqueSafeDist;
+
+    const fLen = Math.hypot(forward[0], forward[2]) || 1.0;
+    const fwdX = forward[0] / fLen;
+    const fwdZ = forward[2] / fLen;
+    const sLen = Math.hypot(sunDir[0], sunDir[2]);
+    const sunX = sLen > 0.01 ? sunDir[0] / sLen : 0.0;
+    const sunZ = sLen > 0.01 ? sunDir[2] / sLen : 0.0;
 
     for (const entry of this.active.values()) {
       if (entry.fade < 1.0) {
@@ -5619,15 +5914,31 @@ class ChunkPool {
       const cy = oy + CHUNK_WORLD_SIZE * 0.5;
       const cz = oz + CHUNK_WORLD_SIZE * 0.5;
 
-      // Shadow caster inclusion (within ~195 m horizontally of camera origin)
-      if (cx * cx + cz * cz < 195.0 * 195.0) {
-        shadowVisible.push(entry);
+      const dx = cx - camLocal[0];
+      const dy = cy - camLocal[1];
+      const dz = cz - camLocal[2];
+      const horizSq = dx * dx + dz * dz;
+
+      // Shadow caster inclusion: within ~195 m horizontally; only skip rear chunks that are also downwind of the sun
+      // so tall peaks behind the camera at low sun still cast long dawn/dusk shadows into view!
+      if (horizSq < 195.0 * 195.0) {
+        const aheadM = dx * fwdX + dz * fwdZ;
+        const sunSideM = dx * sunX + dz * sunZ;
+        if (horizSq < 90.0 * 90.0 || aheadM > -85.0 || sunSideM > -45.0) {
+          shadowVisible.push(entry);
+        }
       }
 
       const inTerrainFrustum = sphereInFrustum(cx, cy, cz, 44.0, frustumPlanes);
       if (inTerrainFrustum) {
-        const item = { ...entry, ox, oy, oz };
-        visible.push(item);
+        const distSq = dx * dx + dy * dy + dz * dz;
+        const item = { ...entry, ox, oy, oz, distSq };
+        if (entry.hasWater) anyWaterChunk = true;
+        if (entry.fade >= 0.999 && distSq < opaqueSafeDistSq) {
+          visibleOpaque.push(item);
+        } else {
+          visibleFade.push(item);
+        }
         instVisible.push(item);
       } else if (sphereInFrustum(cx, cy, cz, 84.0, frustumPlanes)) {
         // Wider 84 m sphere keeps elevated & orbiting creatures visible even after their parent ground chunk passes below/behind camera
@@ -5635,11 +5946,14 @@ class ChunkPool {
       }
     }
 
+    // Front-to-back sort maximizes hardware Early-Z culling on opaque terrain chunks
+    visibleOpaque.sort((a, b) => a.distSq - b.distSq);
+
     if (this.active.size > 0) {
       this.device.queue.writeBuffer(this.chunkDrawUniformBuffer, 0, this._chunkDrawCpu);
     }
 
-    return { visible, instVisible, shadowVisible };
+    return { visibleOpaque, visibleFade, instVisible, shadowVisible, anyWaterChunk };
   }
 }
 
@@ -6621,12 +6935,13 @@ __exp.mat4PerspectiveZO = mat4PerspectiveZO; __exp.mat4OrthoZO = mat4OrthoZO; __
 /* src/shaders/terrain.wgsl.js */
 28: (__req, __exp) => {
 // Main 3D Surface Nets Terrain Render Shader:
-// Smooth 4-way per-vertex biome material blending (zero flat-shaded triangle sawtooth borders),
-// multi-scale 3D triplanar bump mapping (strata, cliff fractures, mineral grit),
+// Baked 4-way per-vertex biome material blending (zero per-frame Voronoi in vertex shader),
+// analytical 3D gradient bump mapping (strata, cliff fractures, distance-LOD mineral grit),
+// split opaque (full hardware Early-Z) vs Bayer-fade fragment entry points,
 // wet tidal shoreline, underwater caustics & coral shimmer, multi-sun/moon lighting,
 // localized deep-cave mineral flecks, PCF 3x3 directional shadows, hemisphere bounce,
-// voxel AO, sky-matched horizon dissolve, and smooth Bayer spawn fade-in.
-const { COMMON_WGSL, BIOME_EVAL_WGSL } = __req(20);
+// voxel AO, and sky-matched horizon dissolve.
+const { COMMON_WGSL } = __req(20);
 const TERRAIN_WGSL = /* wgsl */ `
 ${COMMON_WGSL}
 
@@ -6643,11 +6958,9 @@ struct ChunkDrawUniform {
 
 @group(1) @binding(0) var<uniform> chunkDraw: ChunkDrawUniform;
 
-${BIOME_EVAL_WGSL}
-
 struct VSIn {
   @location(0) posAndAO: vec4<f32>,
-  @location(1) normalAndBiome: vec4<f32>,
+  @location(1) packedData: vec4<u32>,
 };
 
 struct VSOut {
@@ -6665,31 +6978,45 @@ struct VSOut {
 @vertex
 fn vs_main(v: VSIn) -> VSOut {
   let relPos = v.posAndAO.xyz + chunkDraw.offsetRel.xyz;
-  let packed = bitcast<u32>(v.normalAndBiome.w);
-  let cave = f32((packed >> 24u) & 0xFFu) / 255.0;
+  let nrm = unpackNormalOct(v.packedData.x);
 
-  // Evaluate smooth C1 4-way biome blend per vertex and interpolate blended materials smoothly across triangles
-  // (completely eliminates 1.5 m flat-shaded triangle sawtooth edges & multi-biome border jumps!)
-  let worldX = f32(chunkDraw.worldChunk.x) * CHUNK_WORLD_SIZE + v.posAndAO.x;
-  let worldZ = f32(chunkDraw.worldChunk.z) * CHUNK_WORLD_SIZE + v.posAndAO.z;
-  let bl = evalBiomeBlend(worldX, worldZ, u.worldParams.x, u.worldParams.y);
-  let B0 = biomes[bl.b0];
-  let B1 = biomes[bl.b1];
-  let B2 = biomes[bl.b2];
-  let B3 = biomes[bl.b3];
+  // Unpack pre-baked C1 4-way biome blend (computed once per 2D column at chunk generation — zero per-frame Voronoi!)
+  let bMax = max(u.worldParams.y, 1u) - 1u;
+  let pIds = v.packedData.y;
+  let pWts = v.packedData.z;
+  let b0 = min(pIds & 0xFFu, bMax);
+  let b1 = min((pIds >> 8u) & 0xFFu, bMax);
+  let b2 = min((pIds >> 16u) & 0xFFu, bMax);
+  let b3 = min((pIds >> 24u) & 0xFFu, bMax);
+
+  let rawW0 = f32(pWts & 0xFFu) * (1.0 / 255.0);
+  let rawW1 = f32((pWts >> 8u) & 0xFFu) * (1.0 / 255.0);
+  let rawW2 = f32((pWts >> 16u) & 0xFFu) * (1.0 / 255.0);
+  let rawW3 = max(0.0, 1.0 - rawW0 - rawW1 - rawW2);
+  let invW = 1.0 / max(rawW0 + rawW1 + rawW2 + rawW3, 1e-5);
+  let w0 = rawW0 * invW;
+  let w1 = rawW1 * invW;
+  let w2 = rawW2 * invW;
+  let w3 = rawW3 * invW;
+  let cave = f32((pWts >> 24u) & 0xFFu) * (1.0 / 255.0);
+
+  let B0 = biomes[b0];
+  let B1 = biomes[b1];
+  let B2 = biomes[b2];
+  let B3 = biomes[b3];
 
   let rockPrimaryAndRough =
-    B0.rockPrimary * bl.w0 + B1.rockPrimary * bl.w1 + B2.rockPrimary * bl.w2 + B3.rockPrimary * bl.w3;
+    B0.rockPrimary * w0 + B1.rockPrimary * w1 + B2.rockPrimary * w2 + B3.rockPrimary * w3;
   let rockSecondaryAndEmStr =
-    B0.rockSecondary * bl.w0 + B1.rockSecondary * bl.w1 + B2.rockSecondary * bl.w2 + B3.rockSecondary * bl.w3;
+    B0.rockSecondary * w0 + B1.rockSecondary * w1 + B2.rockSecondary * w2 + B3.rockSecondary * w3;
   let creviceRGB =
-    B0.creviceColor.rgb * bl.w0 + B1.creviceColor.rgb * bl.w1 + B2.creviceColor.rgb * bl.w2 + B3.creviceColor.rgb * bl.w3;
+    B0.creviceColor.rgb * w0 + B1.creviceColor.rgb * w1 + B2.creviceColor.rgb * w2 + B3.creviceColor.rgb * w3;
   let strataScale =
-    B0.sculpt1.w * bl.w0 + B1.sculpt1.w * bl.w1 + B2.sculpt1.w * bl.w2 + B3.sculpt1.w * bl.w3;
+    B0.sculpt1.w * w0 + B1.sculpt1.w * w1 + B2.sculpt1.w * w2 + B3.sculpt1.w * w3;
   let topCoverRGB =
-    B0.topCoverColor.rgb * bl.w0 + B1.topCoverColor.rgb * bl.w1 + B2.topCoverColor.rgb * bl.w2 + B3.topCoverColor.rgb * bl.w3;
+    B0.topCoverColor.rgb * w0 + B1.topCoverColor.rgb * w1 + B2.topCoverColor.rgb * w2 + B3.topCoverColor.rgb * w3;
   let emissiveRGB =
-    B0.emissiveColor.rgb * bl.w0 + B1.emissiveColor.rgb * bl.w1 + B2.emissiveColor.rgb * bl.w2 + B3.emissiveColor.rgb * bl.w3;
+    B0.emissiveColor.rgb * w0 + B1.emissiveColor.rgb * w1 + B2.emissiveColor.rgb * w2 + B3.emissiveColor.rgb * w3;
 
   // Wrapped periodic material coords keep rock detail razor-sharp even millions of km away
   let wrapChunk = vec3<f32>(
@@ -6704,7 +7031,7 @@ fn vs_main(v: VSIn) -> VSOut {
   var out: VSOut;
   out.clipPos = u.viewProj * vec4<f32>(relPos, 1.0);
   out.relPosAndAo = vec4<f32>(relPos, v.posAndAO.w);
-  out.normalAndCave = vec4<f32>(v.normalAndBiome.xyz, cave);
+  out.normalAndCave = vec4<f32>(nrm, cave);
   out.matPosAndWorldY = vec4<f32>(matPos, worldY);
   out.rockPrimaryAndRough = rockPrimaryAndRough;
   out.rockSecondaryAndEmStr = rockSecondaryAndEmStr;
@@ -6730,17 +7057,15 @@ fn sampleShadow(relPos: vec3<f32>, nrm: vec3<f32>) -> f32 {
     return 1.0;
   }
 
-  let texSize = vec2<f32>(textureDimensions(shadowMap));
-  let texel = 1.0 / texSize;
+  let texel = 1.0 / vec2<f32>(textureDimensions(shadowMap));
+  let o = texel * 0.95;
+  let dRef = depth - 0.0018;
   var sum: f32 = 0.0;
-  for (var dy: i32 = -1; dy <= 1; dy = dy + 1) {
-    for (var dx: i32 = -1; dx <= 1; dx = dx + 1) {
-      let off = vec2<f32>(f32(dx), f32(dy)) * texel * 1.35;
-      let sampleUV = clamp(uv + off, vec2<f32>(0.0), vec2<f32>(1.0));
-      sum = sum + textureSampleCompareLevel(shadowMap, shadowSampler, sampleUV, depth - 0.0018);
-    }
-  }
-  let shadow = sum / 9.0;
+  sum = sum + textureSampleCompareLevel(shadowMap, shadowSampler, clamp(uv + vec2<f32>(-o.x, -o.y), vec2<f32>(0.0), vec2<f32>(1.0)), dRef);
+  sum = sum + textureSampleCompareLevel(shadowMap, shadowSampler, clamp(uv + vec2<f32>( o.x, -o.y), vec2<f32>(0.0), vec2<f32>(1.0)), dRef);
+  sum = sum + textureSampleCompareLevel(shadowMap, shadowSampler, clamp(uv + vec2<f32>(-o.x,  o.y), vec2<f32>(0.0), vec2<f32>(1.0)), dRef);
+  sum = sum + textureSampleCompareLevel(shadowMap, shadowSampler, clamp(uv + vec2<f32>( o.x,  o.y), vec2<f32>(0.0), vec2<f32>(1.0)), dRef);
+  let shadow = sum * 0.25;
   let fade = smoothstep(0.84, 0.99, edgeDist);
   return mix(shadow, 1.0, fade);
 }
@@ -6757,35 +7082,7 @@ fn bayer4x4(pos: vec2<u32>) -> f32 {
   return (f32(m) + 0.5) / 16.0;
 }
 
-// Multi-scale 3D rocky height function for crisp procedural bump mapping & natural strata relief
-fn rockReliefHeight(p: vec3<f32>, strataScale: f32) -> f32 {
-  let warp = noise3D(p.x * 0.028, p.y * 0.018, p.z * 0.028, 5197u) * 4.8;
-  let sy = (p.y + warp) * strataScale * 6.28318;
-  let strata = (sin(sy) * 0.50 + sin(sy * 2.37 + 1.4) * 0.25 + sin(sy * 0.43 - 0.8) * 0.30) * 0.34;
-
-  // Sharp angular rock fractures + fine mineral grit
-  let crag = (1.0 - abs(noise3D(p.x * 0.24, p.y * 0.28, p.z * 0.24, 9137u))) * 0.65;
-  let med  = noise3D(p.x * 0.78, p.y * 0.85, p.z * 0.78, 4219u) * 0.32;
-  let grit = noise3D(p.x * 2.35, p.y * 2.35, p.z * 2.35, 1987u) * 0.14;
-  return strata + crag + med + grit;
-}
-
-@fragment
-fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
-  let relPos = in.relPosAndAo.xyz;
-  let toCam = u.cameraLocal.xyz - relPos;
-  let dist = length(toCam);
-
-  // Smooth per-chunk spawn fade-in + outer sky-dissolve prevents sudden pop-in or cloud/planet occlusion snaps
-  let chunkFade = in.topCoverAndFade.w;
-  let distFade = 1.0 - smoothstep(u.fogParams.y - 6.0, u.fogParams.y + 14.0, dist);
-  let visAlpha = chunkFade * distFade;
-  if (visAlpha < 0.999) {
-    if (visAlpha <= bayer4x4(vec2<u32>(in.clipPos.xy))) {
-      discard;
-    }
-  }
-
+fn shadeTerrain(in: VSOut, relPos: vec3<f32>, toCam: vec3<f32>, dist: f32) -> vec4<f32> {
   let nrm = normalize(in.normalAndCave.xyz);
   let viewDir = -toCam / max(dist, 0.001);
   let matPos = in.matPosAndWorldY.xyz;
@@ -6800,25 +7097,49 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
   let topCoverColor = in.topCoverAndFade.rgb;
   let emissiveColor = in.emissiveColor;
 
-  // 3D Procedural Bump Mapping via 3-tap forward finite difference (fades gracefully with distance)
+  // Single-pass analytical 3D gradient bump mapping + strata relief (replaces 17 finite-diff noise3D taps with 2-4!)
   let bumpFade = 1.0 - smoothstep(55.0, 240.0, dist);
-  let h0 = rockReliefHeight(matPos, strataScale);
-  var bumpGrad = vec3<f32>(0.0);
+  let warpG = noise3DGrad(matPos.x * 0.028, matPos.y * 0.018, matPos.z * 0.028, 5197u);
+  let warp = warpG.x * 4.8;
+  let kS = strataScale * 6.28318;
+  let sy = (matPos.y + warp) * kS;
+  let strataRaw = sin(sy) * 0.50 + sin(sy * 2.37 + 1.4) * 0.25 + sin(sy * 0.43 - 0.8) * 0.30;
+  let strata = strataRaw * 0.34;
+
+  let cragG = noise3DGrad(matPos.x * 0.24, matPos.y * 0.28, matPos.z * 0.24, 9137u);
+  let crag = (1.0 - abs(cragG.x)) * 0.65;
+
+  var h0 = strata + crag;
+  var rawG = vec3<f32>(0.0);
   if (bumpFade > 0.01) {
-    let eps: f32 = 0.22;
-    let hx = rockReliefHeight(matPos + vec3<f32>(eps, 0.0, 0.0), strataScale);
-    let hy = rockReliefHeight(matPos + vec3<f32>(0.0, eps, 0.0), strataScale);
-    let hz = rockReliefHeight(matPos + vec3<f32>(0.0, 0.0, eps), strataScale);
-    let rawG = vec3<f32>(hx - h0, hy - h0, hz - h0) / eps;
-    // Project gradient onto surface tangent plane so normals stay physically grounded
-    bumpGrad = rawG - nrm * dot(rawG, nrm);
+    let dWarp = vec3<f32>(warpG.y * 0.028, warpG.z * 0.018, warpG.w * 0.028) * 4.8;
+    let dStrataDsy = (cos(sy) * 0.50 + cos(sy * 2.37 + 1.4) * 0.5925 + cos(sy * 0.43 - 0.8) * 0.129) * 0.34;
+    rawG = (vec3<f32>(0.0, 1.0, 0.0) + dWarp) * (kS * dStrataDsy);
+
+    let cragSign = cragG.x / sqrt(cragG.x * cragG.x + 0.0025);
+    rawG = rawG - vec3<f32>(cragG.y * 0.24, cragG.z * 0.28, cragG.w * 0.24) * (cragSign * 0.65);
+
+    // Nyquist distance-LOD for medium fractures & fine mineral grit (zero sub-pixel shimmer at range)
+    let medFade = 1.0 - smoothstep(85.0, 145.0, dist);
+    if (medFade > 0.01) {
+      let medG = noise3DGrad(matPos.x * 0.78, matPos.y * 0.85, matPos.z * 0.78, 4219u);
+      let mw = 0.32 * medFade;
+      h0 = h0 + medG.x * mw;
+      rawG = rawG + vec3<f32>(medG.y * 0.78, medG.z * 0.85, medG.w * 0.78) * mw;
+    }
+
+    let gritFade = 1.0 - smoothstep(32.0, 62.0, dist);
+    if (gritFade > 0.01) {
+      let gritG = noise3DGrad(matPos.x * 2.35, matPos.y * 2.35, matPos.z * 2.35, 1987u);
+      let gw = 0.14 * gritFade;
+      h0 = h0 + gritG.x * gw;
+      rawG = rawG + vec3<f32>(gritG.y, gritG.z, gritG.w) * (2.35 * gw);
+    }
   }
+  let bumpGrad = rawG - nrm * dot(rawG, nrm);
   let bumpN = normalize(nrm - bumpGrad * (0.42 * bumpFade));
 
   // Layered irregular geological albedo + fractured crevice contrast
-  let warp = noise3D(matPos.x * 0.028, matPos.y * 0.018, matPos.z * 0.028, 5197u) * 4.8;
-  let sy = (matPos.y + warp) * strataScale * 6.28318;
-  let strataRaw = sin(sy) * 0.50 + sin(sy * 2.37 + 1.4) * 0.25 + sin(sy * 0.43 - 0.8) * 0.30;
   let macroVar = noise3D(matPos.x * 0.055, matPos.y * 0.075, matPos.z * 0.055, 6131u);
   let cragCavity = smoothstep(-0.35, 0.95, h0);
 
@@ -6836,10 +7157,12 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
   albedo = albedo * mix(1.0, 0.56, wetT);
   let effRoughness = mix(roughness, 0.16, wetT * 0.85);
 
-  // Dominant shadowed directional light (sun by day, moon by night, zero on moonless nights)
+  // Dominant shadowed directional light (skip 9-tap PCF on back-facing or out-of-frustum terrain!)
   let sunDir = u.sunDir.xyz;
   let ndl = max(0.0, dot(bumpN, sunDir));
-  let shadow = sampleShadow(relPos, nrm);
+  let subDepth = SEA_LEVEL - worldY;
+  let needShadow = (ndl > 0.001 || (subDepth > 0.02 && subDepth < 20.0)) && dist < 178.0;
+  let shadow = select(1.0, sampleShadow(relPos, nrm), needShadow);
   let caveSunMask = 1.0 - smoothstep(0.55, 0.95, cave) * 0.88;
   let sunVis = shadow * caveSunMask;
   var directLight = u.sunTint.rgb * (ndl * 2.45 * sunVis);
@@ -6892,7 +7215,6 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
   let rimLight = u.skyHorizon.rgb * fresnel * 0.20 * ao * caveDim;
 
   // Subtle crystalline bioluminescent mineral flecks strictly inside deep subterranean caves
-  // (zero contour lines or spaghetti lighting on outdoor shaded hillsides)
   let caveGate = smoothstep(0.45, 0.90, cave);
   var emissive = vec3<f32>(0.0);
   if (caveGate > 0.005) {
@@ -6904,7 +7226,6 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
   }
 
   // Animated sunlit underwater caustics + bioluminescent coral-shelf shimmer on submerged seafloor
-  let subDepth = SEA_LEVEL - worldY;
   if (subDepth > 0.02 && subDepth < 20.0) {
     let depthAtten = smoothstep(0.02, 0.75, subDepth) * exp(-subDepth * 0.13);
     let t = u.cameraLocal.w;
@@ -6913,7 +7234,6 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
     let caustic = pow(clamp(0.5 + 0.5 * (c1 * c2), 0.0, 1.0), 4.2);
     directLight = directLight + u.sunTint.rgb * (caustic * depthAtten * max(0.2, bumpN.y) * 1.65 * sunVis);
 
-    // Subtle bioluminescent seabed coral patches visible through shallow water (especially vibrant at dusk/night)
     let reefPatch = smoothstep(0.18, 0.68, noise3D(matPos.x * 0.09, matPos.y * 0.12, matPos.z * 0.09, 4903u));
     let shelfMask = smoothstep(0.25, 1.4, subDepth) * (1.0 - smoothstep(7.0, 15.0, subDepth)) * max(0.0, bumpN.y);
     let reefPulse = 0.80 + 0.20 * sin(t * 1.1 + matPos.x * 0.08 - matPos.z * 0.07);
@@ -6924,6 +7244,34 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
   color = applyAerialFog(color, dist, viewDir, worldY, u, cel);
 
   return vec4<f32>(color, 1.0);
+}
+
+// Fast-path opaque terrain fragment shader (NO discard => full hardware Early-Z!)
+@fragment
+fn fs_main_opaque(in: VSOut) -> @location(0) vec4<f32> {
+  let relPos = in.relPosAndAo.xyz;
+  let toCam = u.cameraLocal.xyz - relPos;
+  let dist = length(toCam);
+  return shadeTerrain(in, relPos, toCam, dist);
+}
+
+// Fade-path terrain fragment shader (Bayer dither dissolve only for actively spawning / horizon-ring chunks)
+@fragment
+fn fs_main_fade(in: VSOut) -> @location(0) vec4<f32> {
+  let relPos = in.relPosAndAo.xyz;
+  let toCam = u.cameraLocal.xyz - relPos;
+  let dist = length(toCam);
+
+  let chunkFade = in.topCoverAndFade.w;
+  let distFade = 1.0 - smoothstep(u.fogParams.y - 6.0, u.fogParams.y + 14.0, dist);
+  let visAlpha = chunkFade * distFade;
+  if (visAlpha < 0.999) {
+    if (visAlpha <= bayer4x4(vec2<u32>(in.clipPos.xy))) {
+      discard;
+    }
+  }
+
+  return shadeTerrain(in, relPos, toCam, dist);
 }
 `;
 
@@ -7734,7 +8082,7 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
   var sky = baseSky + spaceCol * atmTrans;
 
   // Wispy high-altitude domain-warped alien cirrus clouds (in front of sky & moons)
-  if (dir.y > 0.04) {
+  if (dir.y > 0.04 && dir.y < 0.96) {
     let baseUV = dir.xz / (dir.y + 0.22) * 1.45 + vec2<f32>(u.cameraLocal.w * 0.004, -u.cameraLocal.w * 0.002);
     let w1 = fbm2D(baseUV.x * 0.65, baseUV.y * 0.65, u.worldParams.x ^ 0x1144u, 2);
     let cloudUV = baseUV + vec2<f32>(w1 * 0.55, -w1 * 0.35);
@@ -7812,21 +8160,18 @@ fn fs_blur(in: PostVSOut) -> @location(0) vec4<f32> {
   return vec4<f32>(acc, 1.0);
 }
 
-fn acesFilm(x: vec3<f32>) -> vec3<f32> {
-  let a = 2.51;
-  let b = 0.03;
-  let c = 2.43;
-  let d = 0.59;
-  let e = 0.14;
-  return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
-}
-
-// Pass C: Final Composite (HDR scene + bloom + screen-space volumetric sun shafts + ACES + dithering)
+// Pass B2: Half-res vertical Gaussian blur + half-res radial volumetric sun shafts (4x fewer depth taps!)
 @fragment
-fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
-  var hdr = textureSample(srcTex, linSampler, in.uv).rgb;
-  let bloom = textureSample(bloomTex, linSampler, in.uv).rgb;
-  hdr = hdr + bloom * u.sunTint.w;
+fn fs_blur_and_shafts(in: PostVSOut) -> @location(0) vec4<f32> {
+  let step = post.dirAndStep.xy;
+  let weights = array<f32, 5>(0.227027, 0.1945946, 0.1216216, 0.054054, 0.016216);
+  var acc = textureSample(srcTex, linSampler, in.uv).rgb * weights[0];
+  for (var i: i32 = 1; i < 5; i = i + 1) {
+    let off = step * f32(i);
+    acc = acc + textureSample(srcTex, linSampler, in.uv + off).rgb * weights[i];
+    acc = acc + textureSample(srcTex, linSampler, in.uv - off).rgb * weights[i];
+  }
+  var outLight = acc * u.sunTint.w;
 
   // Screen-space radial volumetric light shafts streaming past rock arches & spires
   let sunVis = post.sunScreen.z * (1.0 - u.skyZenith.w * 0.75);
@@ -7838,7 +8183,6 @@ fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
     var uv = in.uv;
     var illum: f32 = 0.0;
     var decay: f32 = 1.0;
-    // Slight per-pixel jitter hides radial banding
     let j = fract(sin(dot(in.pos.xy, vec2<f32>(12.9898, 78.233))) * 43758.5453);
     uv = uv + delta * j;
     for (var i: i32 = 0; i < 16; i = i + 1) {
@@ -7847,7 +8191,6 @@ fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
       if (uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0) {
         let px = vec2<i32>(clamp(uv * depthDims, vec2<f32>(0.0), depthDims - vec2<f32>(1.0)));
         let d = textureLoad(depthTex, px, 0);
-        // Sky pixels sit at depth >= 0.9995
         if (d >= 0.9994) {
           illum = illum + decay;
         }
@@ -7856,10 +8199,29 @@ fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
     }
     let shaftDistFade = 1.0 - smoothstep(0.15, 1.05, length(in.uv - sunUV));
     let shaft = (illum / f32(steps)) * sunVis * shaftDistFade * 0.42;
-    hdr = hdr + u.sunTint.rgb * shaft;
+    outLight = outLight + u.sunTint.rgb * shaft;
   }
 
-  // Exposure + ACES Filmic Tonemapping + subtle vignette
+  return vec4<f32>(outLight, 1.0);
+}
+
+fn acesFilm(x: vec3<f32>) -> vec3<f32> {
+  let a = 2.51;
+  let b = 0.03;
+  let c = 2.43;
+  let d = 0.59;
+  let e = 0.14;
+  return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+// Pass C: Final Composite (HDR scene + bilinear half-res bloom & sun shafts + ACES + dithering)
+@fragment
+fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
+  var hdr = textureSample(srcTex, linSampler, in.uv).rgb;
+  let bloomAndShafts = textureSample(bloomTex, linSampler, in.uv).rgb;
+  hdr = hdr + bloomAndShafts;
+
+  // Exposure + ACES Filmic Tonemapping
   hdr = hdr * u.ambientSky.w;
   var mapped = acesFilm(hdr);
 
@@ -7972,6 +8334,34 @@ fn vs_water(v: WaterVSIn) -> WaterVSOut {
   return out;
 }
 
+// Analytical 2D value noise gradient (x=val, y=dn/dx, z=dn/dz) — 3x fewer hashes than 3-tap finite diff
+fn noise2DGrad(x: f32, z: f32, seed: u32) -> vec3<f32> {
+  let fx0 = floor(x);
+  let fz0 = floor(z);
+  let ix = i32(fx0);
+  let iz = i32(fz0);
+  let tx = x - fx0;
+  let tz = z - fz0;
+  let ux = fadeCurve(tx);
+  let uz = fadeCurve(tz);
+  let dux = fadeDeriv(tx);
+  let duz = fadeDeriv(tz);
+
+  let a = hashToSigned(hash2i(ix,     iz,     seed));
+  let b = hashToSigned(hash2i(ix + 1, iz,     seed));
+  let c = hashToSigned(hash2i(ix,     iz + 1, seed));
+  let d = hashToSigned(hash2i(ix + 1, iz + 1, seed));
+
+  let k1 = b - a;
+  let k2 = c - a;
+  let k3 = a - b - c + d;
+  return vec3<f32>(
+    a + k1 * ux + k2 * uz + k3 * ux * uz,
+    dux * (k1 + k3 * uz),
+    duz * (k2 + k3 * ux)
+  );
+}
+
 // Multi-octave analytical wave surface gradient (crisp swells + cross-ripples, distance-filtered against aliasing)
 fn evalWaterNormal(relXZ: vec2<f32>, waveXZ: vec2<f32>, originXZ: vec2<i32>, t: f32, dist: f32, shallowAtten: f32) -> vec3<f32> {
   var gx: f32 = 0.0;
@@ -8008,23 +8398,23 @@ fn evalWaterNormal(relXZ: vec2<f32>, waveXZ: vec2<f32>, originXZ: vec2<i32>, t: 
     gz = gz + d5.y * c5 + d6.y * c6;
   }
 
-  // Fine capillary wind shimmer via 2D procedural noise finite difference
+  // Fine capillary wind shimmer via analytical 2D noise gradient (2 noise evaluations instead of 6)
   if (fineFade > 0.01) {
     let pA = waveXZ * 0.62 + vec2<f32>(t * 0.65, -t * 0.48);
     let pB = waveXZ * 1.32 + vec2<f32>(-t * 0.82, t * 0.74);
-    let eps: f32 = 0.14;
-    let n0 = noise2D(pA.x, pA.y, 8231u) * 0.62 + noise2D(pB.x, pB.y, 4421u) * 0.38;
-    let nx = noise2D(pA.x + eps, pA.y, 8231u) * 0.62 + noise2D(pB.x + eps, pB.y, 4421u) * 0.38;
-    let nz = noise2D(pA.x, pA.y + eps, 8231u) * 0.62 + noise2D(pB.x, pB.y + eps, 4421u) * 0.38;
-    gx = gx + ((nx - n0) / eps) * (0.072 * fineFade);
-    gz = gz + ((nz - n0) / eps) * (0.072 * fineFade);
+    let gA = noise2DGrad(pA.x, pA.y, 8231u);
+    let gB = noise2DGrad(pB.x, pB.y, 4421u);
+    let wF = 0.072 * fineFade;
+    gx = gx + (gA.y * (0.62 * 0.62) + gB.y * (0.38 * 1.32)) * wF;
+    gz = gz + (gA.z * (0.62 * 0.62) + gB.z * (0.38 * 1.32)) * wF;
   }
 
   return normalize(vec3<f32>(-gx, 1.0, -gz));
 }
 
-fn sampleWaterShadow(relPos: vec3<f32>) -> f32 {
-  if (u.fogColor.w < 0.5) {
+// Fast 4-tap bilinear PCF shadow sampling for rippling ocean water
+fn sampleWaterShadow(relPos: vec3<f32>, dist: f32) -> f32 {
+  if (u.fogColor.w < 0.5 || dist > 178.0) {
     return 1.0;
   }
   let biasedPos = relPos + vec3<f32>(0.0, 0.35, 0.0) + u.sunDir.xyz * 0.35;
@@ -8038,17 +8428,15 @@ fn sampleWaterShadow(relPos: vec3<f32>) -> f32 {
     return 1.0;
   }
 
-  let texSize = vec2<f32>(textureDimensions(shadowMap));
-  let texel = 1.0 / texSize;
+  let texel = 1.0 / vec2<f32>(textureDimensions(shadowMap));
+  let o = texel * 1.15;
+  let dRef = depth - 0.0018;
   var sum: f32 = 0.0;
-  for (var dy: i32 = -1; dy <= 1; dy = dy + 1) {
-    for (var dx: i32 = -1; dx <= 1; dx = dx + 1) {
-      let off = vec2<f32>(f32(dx), f32(dy)) * texel * 1.4;
-      let sampleUV = clamp(uv + off, vec2<f32>(0.0), vec2<f32>(1.0));
-      sum = sum + textureSampleCompareLevel(shadowMap, shadowSampler, sampleUV, depth - 0.0018);
-    }
-  }
-  let shadow = sum / 9.0;
+  sum = sum + textureSampleCompareLevel(shadowMap, shadowSampler, clamp(uv + vec2<f32>(-o.x, -o.y), vec2<f32>(0.0), vec2<f32>(1.0)), dRef);
+  sum = sum + textureSampleCompareLevel(shadowMap, shadowSampler, clamp(uv + vec2<f32>( o.x, -o.y), vec2<f32>(0.0), vec2<f32>(1.0)), dRef);
+  sum = sum + textureSampleCompareLevel(shadowMap, shadowSampler, clamp(uv + vec2<f32>(-o.x,  o.y), vec2<f32>(0.0), vec2<f32>(1.0)), dRef);
+  sum = sum + textureSampleCompareLevel(shadowMap, shadowSampler, clamp(uv + vec2<f32>( o.x,  o.y), vec2<f32>(0.0), vec2<f32>(1.0)), dRef);
+  let shadow = sum * 0.25;
   let fade = smoothstep(0.84, 0.99, edgeDist);
   return mix(shadow, 1.0, fade);
 }
@@ -8062,13 +8450,9 @@ fn reconstructRelPos(uv: vec2<f32>, depth: f32) -> vec3<f32> {
 
 @fragment
 fn fs_water(in: WaterVSOut) -> @location(0) vec4<f32> {
+  // Foreground rock/sea-stack occlusion is already culled by hardware Early-Z (depthReadOnly: true, depthCompare: 'less')
   let px = vec2<i32>(in.clipPos.xy);
   let sceneDepth = textureLoad(sceneDepthTex, px, 0);
-
-  // Manual exact depth test: discard water occluded by foreground rock, sea stacks, arches, or creatures
-  if (in.clipPos.z >= sceneDepth) {
-    discard;
-  }
 
   let isSkyBehind = sceneDepth >= 0.9994;
   // Never bleed water through unloaded or dither-fading distant dry land hills
@@ -8097,19 +8481,21 @@ fn fs_water(in: WaterVSOut) -> @location(0) vec4<f32> {
 
   // Subtle depth-safe screen-space refraction for crisp underwater reef/kelp/swimmer visibility
   let refrStrength = 0.015 * smoothstep(0.08, 1.8, vertDepth) * (1.0 - smoothstep(25.0, 150.0, dist));
-  var refrUV = clamp(screenUV + nrm.xz * refrStrength, vec2<f32>(0.001), vec2<f32>(0.999));
-  let refrPx = vec2<i32>(clamp(refrUV * u.screenParams.xy, vec2<f32>(0.0), u.screenParams.xy - vec2<f32>(1.0)));
-  let refrDepth = textureLoad(sceneDepthTex, refrPx, 0);
-  if (refrDepth <= in.clipPos.z) {
-    // Prevent above-water sea stacks from bleeding into underwater refraction
-    refrUV = screenUV;
+  var refrUV = screenUV;
+  if (refrStrength > 0.0005 && !isSkyBehind) {
+    let candUV = clamp(screenUV + nrm.xz * refrStrength, vec2<f32>(0.001), vec2<f32>(0.999));
+    let refrPx = vec2<i32>(clamp(candUV * u.screenParams.xy, vec2<f32>(0.0), u.screenParams.xy - vec2<f32>(1.0)));
+    let refrDepth = textureLoad(sceneDepthTex, refrPx, 0);
+    if (refrDepth > in.clipPos.z) {
+      refrUV = candUV;
+    }
   }
   let seabedColor = textureSampleLevel(sceneColorTex, linSampler, refrUV, 0.0).rgb;
 
   // Physical Beer-Lambert depth absorption: clear turquoise shallows -> deep abyssal sapphire trenches
   let daylight = cel.env.x;
   let nightVis = cel.env.z;
-  let shadow = sampleWaterShadow(in.relPos);
+  let shadow = sampleWaterShadow(in.relPos, dist);
 
   // Extinction coefficients: red absorbs fastest, green intermediate, blue penetrates deepest
   let opticalDepth = min(rayWaterDist * 0.72 + vertDepth * 0.45, 36.0);
@@ -8127,8 +8513,6 @@ fn fs_water(in: WaterVSOut) -> @location(0) vec4<f32> {
   let sss = vec3<f32>(0.04, 0.56, 0.62) * (sunBacklit * in.waveCrest * 0.65 * shadow * (0.35 + 0.65 * daylight));
 
   // Combine refracted underwater scene (reefs, kelp, glowing coral, swimmers) with absorbed ocean body.
-  // If seabed behind shallow water is still streaming or Bayer-fading (isSkyBehind), use a smooth sunlit
-  // shallow-floor fallback instead of snapping abruptly to dark deepAbyss (eliminates chunk-edge water seams).
   let fallbackFloor = mix(u.ambientGround.rgb * 1.45 + u.sunTint.rgb * (0.55 * daylight), bodyCol, smoothstep(0.6, 8.5, vertDepth));
   let fallbackWater = fallbackFloor * transmittance + bodyCol * (1.0 - transmittance);
   let underwaterVis = select(1.0, 0.0, isSkyBehind);
@@ -8139,7 +8523,6 @@ fn fs_water(in: WaterVSOut) -> @location(0) vec4<f32> {
   let reflectDir = reflect(viewDir, nrm);
   let clampedRefl = normalize(vec3<f32>(reflectDir.x, max(0.015, reflectDir.y), reflectDir.z));
   var skyRefl = evalSkyBackdrop(clampedRefl, u, cel);
-  // Subtle starlight shimmer in nighttime water reflections
   skyRefl = skyRefl + u.skyHorizon.rgb * (0.08 * (1.0 - ndv));
 
   waterCol = mix(waterCol, skyRefl, fresnel * 0.88);
@@ -8183,24 +8566,30 @@ fn fs_water(in: WaterVSOut) -> @location(0) vec4<f32> {
   }
   waterCol = waterCol + specAccum;
 
-  // Animated lapping shoreline foam where ocean meets coastlines, islets, sea stacks & sea-beacons
+  // Animated lapping shoreline foam — strictly gated to actual shallow shorelines within foam distance
   let foamDistFade = 1.0 - smoothstep(85.0, u.fogParams.y * 0.85, dist);
-  let foamNoise = fbm2D(in.waveXZ.x * 0.38 + t * 0.14, in.waveXZ.y * 0.38 - t * 0.12, 6719u, 3);
-  let shoreBand = (1.0 - smoothstep(0.0, 1.75, vertDepth)) * select(1.0, 0.0, isSkyBehind);
-  let lapWave = sin(vertDepth * 6.8 - t * 2.6 + foamNoise * 4.2) * 0.5 + 0.5;
-  let edgeContact = (1.0 - smoothstep(0.0, 0.55, vertDepth)) * smoothstep(-0.35, 0.35, foamNoise + 0.28);
-  let foamMask = clamp(edgeContact * 0.78 + shoreBand * smoothstep(0.36, 0.80, lapWave + foamNoise * 0.42) * 0.76, 0.0, 1.0) * foamDistFade;
-  let foamLit = (vec3<f32>(0.76, 0.90, 0.96) * (u.ambientSky.rgb * 1.05 + u.sunTint.rgb * (0.90 * shadow * daylight + 0.14)));
-  waterCol = mix(waterCol, foamLit, foamMask * 0.80);
+  var foamMask: f32 = 0.0;
+  if (foamDistFade > 0.005 && !isSkyBehind && vertDepth < 2.1) {
+    let foamNoise = fbm2D(in.waveXZ.x * 0.38 + t * 0.14, in.waveXZ.y * 0.38 - t * 0.12, 6719u, 3);
+    let shoreBand = 1.0 - smoothstep(0.0, 1.75, vertDepth);
+    let lapWave = sin(vertDepth * 6.8 - t * 2.6 + foamNoise * 4.2) * 0.5 + 0.5;
+    let edgeContact = (1.0 - smoothstep(0.0, 0.55, vertDepth)) * smoothstep(-0.35, 0.35, foamNoise + 0.28);
+    foamMask = clamp(edgeContact * 0.78 + shoreBand * smoothstep(0.36, 0.80, lapWave + foamNoise * 0.42) * 0.76, 0.0, 1.0) * foamDistFade;
+    let foamLit = vec3<f32>(0.76, 0.90, 0.96) * (u.ambientSky.rgb * 1.05 + u.sunTint.rgb * (0.90 * shadow * daylight + 0.14));
+    waterCol = mix(waterCol, foamLit, foamMask * 0.80);
+  }
 
-  // Bioluminescent abyssal plankton shimmer (luminous cyan surf & drifting midnight sea-glow!)
-  let bioPatch = smoothstep(0.05, 0.62, fbm2D(in.waveXZ.x * 0.022 + t * 0.02, in.waveXZ.y * 0.022 - t * 0.015, 9127u, 2));
-  let bioSparkle = smoothstep(0.30, 0.78, noise2D(in.waveXZ.x * 0.45 - t * 0.35, in.waveXZ.y * 0.45 + t * 0.28, 3541u));
-  let bioTime = 0.22 + nightVis * 1.15 + cel.env.y * 0.45;
-  let bioShore = foamMask * (0.45 + 0.55 * bioPatch) * 0.65;
-  let bioCrest = pow(in.waveCrest, 2.2) * bioPatch * (0.35 + 0.65 * bioSparkle) * 0.38;
-  let bioCol = vec3<f32>(0.08, 0.88, 1.00);
-  waterCol = waterCol + bioCol * ((bioShore + bioCrest) * bioTime * (1.0 - smoothstep(90.0, 290.0, dist)));
+  // Bioluminescent abyssal plankton shimmer — skipped beyond fade distance
+  let bioDistFade = 1.0 - smoothstep(90.0, 290.0, dist);
+  if (bioDistFade > 0.005) {
+    let bioPatch = smoothstep(0.05, 0.62, fbm2D(in.waveXZ.x * 0.022 + t * 0.02, in.waveXZ.y * 0.022 - t * 0.015, 9127u, 2));
+    let bioSparkle = smoothstep(0.30, 0.78, noise2D(in.waveXZ.x * 0.45 - t * 0.35, in.waveXZ.y * 0.45 + t * 0.28, 3541u));
+    let bioTime = 0.22 + nightVis * 1.15 + cel.env.y * 0.45;
+    let bioShore = foamMask * (0.45 + 0.55 * bioPatch) * 0.65;
+    let bioCrest = pow(in.waveCrest, 2.2) * bioPatch * (0.35 + 0.65 * bioSparkle) * 0.38;
+    let bioCol = vec3<f32>(0.08, 0.88, 1.00);
+    waterCol = waterCol + bioCol * ((bioShore + bioCrest) * bioTime * bioDistFade);
+  }
 
   // Seamless sky-matched aerial perspective & horizon dissolve
   waterCol = applyAerialFog(waterCol, dist, viewDir, in.worldY, u, cel);
@@ -8220,7 +8609,7 @@ __exp.WATER_WGSL = WATER_WGSL;
 /* src/main.js */
 34: (__req, __exp) => {
 // Main WebGPU Application Bootstrap, Multi-Pass Renderer, HUD & Menu Controller.
-const { CHUNK_WORLD_SIZE, MAX_INSTANCES_PER_SLOT, MAX_VISIBLE_PER_MESH, QUALITY_PRESETS, VIEW_DISTANCES } = __req(0);
+const { CHUNK_WORLD_SIZE, MAX_INSTANCES_PER_SLOT, MAX_VISIBLE_PER_MESH, QUALITY_PRESETS, SEA_LEVEL, VIEW_DISTANCES } = __req(0);
 const { clearSeedFromUrl, parseSeedInput, randomSeed } = __req(1);
 const { CELESTIAL_BUFFER_BYTES, createCelestialSystem, evaluateCelestial, packCelestialBuffer } = __req(2);
 const { REGISTERED_BIOMES, packBiomesForGpu, evalBiomeBlend, blendAtmosphere } = __req(8);
@@ -8229,7 +8618,7 @@ const { registerAllProps } = __req(10);
 const { registerAllEntities, StatefulEntityPool } = __req(18);
 const { registerAllStructures, gatherNearbyStructures } = __req(19);
 const { ChunkPool } = __req(24);
-const { evalCaveEnclosure } = __req(17);
+const { evalCaveEnclosure, evalMacroHeight } = __req(17);
 const { FlightController } = __req(25);
 const { ProceduralAudio } = __req(26);
 const { mat4PerspectiveZO, mat4LookAt, mat4Mul, mat4Invert, extractFrustumPlanesZO, buildSnappedShadowMatrix } = __req(27);
@@ -8488,8 +8877,8 @@ class AlienWorldApp {
     this.dummyView = this.dummyTex.createView();
 
     // Concentric radially-graded ocean surface mesh (dense swells near camera, smooth out to horizon)
-    const angSegs = 128;
-    const radRings = 88;
+    const angSegs = 72;
+    const radRings = 48;
     const waterVerts = new Float32Array((1 + radRings * angSegs) * 2);
     waterVerts[0] = 0.0;
     waterVerts[1] = 0.0;
@@ -8569,7 +8958,9 @@ class AlienWorldApp {
       depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' },
     });
 
-    // 3. Terrain Render Pipeline (HDR rgba16float)
+    // 3. Terrain Render Pipelines (HDR rgba16float):
+    //    - terrainOpaquePipeline: NO discard => full hardware Early-Z
+    //    - terrainFadePipeline: Bayer dither dissolve only for actively spawning / horizon-edge chunks
     const terrainMod = dev.createShaderModule({ label: 'terrain-mod', code: TERRAIN_WGSL });
     this.terrainGlobalBGL = dev.createBindGroupLayout({
       entries: [
@@ -8580,23 +8971,37 @@ class AlienWorldApp {
         { binding: 4, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
       ],
     });
-    this.terrainPipeline = dev.createRenderPipeline({
-      label: 'terrain-pipeline',
-      layout: dev.createPipelineLayout({ bindGroupLayouts: [this.terrainGlobalBGL, this.chunkDrawBGL] }),
-      vertex: {
-        module: terrainMod,
-        entryPoint: 'vs_main',
-        buffers: [{
-          arrayStride: 32,
-          attributes: [
-            { shaderLocation: 0, offset: 0, format: 'float32x4' },
-            { shaderLocation: 1, offset: 16, format: 'float32x4' },
-          ],
-        }],
-      },
+    const terrainPL = dev.createPipelineLayout({ bindGroupLayouts: [this.terrainGlobalBGL, this.chunkDrawBGL] });
+    const terrainVertex = {
+      module: terrainMod,
+      entryPoint: 'vs_main',
+      buffers: [{
+        arrayStride: 32,
+        attributes: [
+          { shaderLocation: 0, offset: 0, format: 'float32x4' },
+          { shaderLocation: 1, offset: 16, format: 'uint32x4' },
+        ],
+      }],
+    };
+    this.terrainOpaquePipeline = dev.createRenderPipeline({
+      label: 'terrain-opaque-pipeline',
+      layout: terrainPL,
+      vertex: terrainVertex,
       fragment: {
         module: terrainMod,
-        entryPoint: 'fs_main',
+        entryPoint: 'fs_main_opaque',
+        targets: [{ format: 'rgba16float' }],
+      },
+      primitive: { topology: 'triangle-list', cullMode: 'back' },
+      depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' },
+    });
+    this.terrainFadePipeline = dev.createRenderPipeline({
+      label: 'terrain-fade-pipeline',
+      layout: terrainPL,
+      vertex: terrainVertex,
+      fragment: {
+        module: terrainMod,
+        entryPoint: 'fs_main_fade',
         targets: [{ format: 'rgba16float' }],
       },
       primitive: { topology: 'triangle-list', cullMode: 'back' },
@@ -8753,9 +9158,11 @@ class AlienWorldApp {
         targets: [{ format: 'rgba16float' }],
       },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
+      // Read-only hardware depth test gives free Early-Z culling behind mountains/sea-stacks while still sampling sceneDepthTex!
+      depthStencil: { format: 'depth32float', depthWriteEnabled: false, depthCompare: 'less' },
     });
 
-    // 8. HDR Post-Processing Pipelines (Bright, Blur, Composite)
+    // 8. HDR Post-Processing Pipelines (Bright, BlurH, BlurV+HalfResShafts, Composite)
     const postMod = dev.createShaderModule({ label: 'post-mod', code: POST_WGSL });
     this.postBGL = dev.createBindGroupLayout({
       entries: [
@@ -8780,6 +9187,13 @@ class AlienWorldApp {
       layout: postPL,
       vertex: { module: postMod, entryPoint: 'vs_post' },
       fragment: { module: postMod, entryPoint: 'fs_blur', targets: [{ format: 'rgba16float' }] },
+      primitive: { topology: 'triangle-list' },
+    });
+    this.blurAndShaftsPipeline = dev.createRenderPipeline({
+      label: 'post-blur-shafts',
+      layout: postPL,
+      vertex: { module: postMod, entryPoint: 'vs_post' },
+      fragment: { module: postMod, entryPoint: 'fs_blur_and_shafts', targets: [{ format: 'rgba16float' }] },
       primitive: { topology: 'triangle-list' },
     });
     this.compositePipeline = dev.createRenderPipeline({
@@ -8879,7 +9293,8 @@ class AlienWorldApp {
 
   _resize() {
     const preset = QUALITY_PRESETS[this.qualityKey];
-    const dpr = Math.min(window.devicePixelRatio || 1, 2.0) * preset.renderScale;
+    const maxDpr = this.qualityKey === 'high' ? 1.5 : (this.qualityKey === 'medium' ? 1.25 : 1.0);
+    const dpr = Math.min(window.devicePixelRatio || 1, maxDpr) * preset.renderScale;
     const w = Math.max(320, Math.floor(window.innerWidth * dpr));
     const h = Math.max(200, Math.floor(window.innerHeight * dpr));
     if (this.width === w && this.height === h) return;
@@ -9134,6 +9549,7 @@ class AlienWorldApp {
         moonCount: this.celestialSystem.moonCount,
         phaseLabel: this._lastCelestial?.phaseLabel ?? 'Day',
         daylight: this._lastCelestial?.daylight ?? 1.0,
+        waterRendered: !!this._lastWaterRendered,
       }),
       teleport: (wx, wz) => {
         this.flight.spawnAt(wx, wz, this.worldSeed);
@@ -9363,9 +9779,13 @@ class AlienWorldApp {
     }
     this._structTimer -= dt;
     if (this._structTimer <= 0) {
-      this._structTimer = 0.65;
       const structRad = Math.max(96.0, viewPreset.fogEnd - 30.0);
-      this._cachedStructures = gatherNearbyStructures(wx, wz, structRad, this.worldSeed, this.meshRegistry);
+      const maxNewCells = this._warmupFrames > 0 ? Infinity : 1;
+      const progress = { pending: false };
+      this._cachedStructures = gatherNearbyStructures(
+        wx, wz, structRad, this.worldSeed, this.meshRegistry, maxNewCells, progress
+      );
+      this._structTimer = progress.pending ? 0.05 : 0.65;
     }
 
     // 4. Camera & Shadow matrices (WebGPU [0, 1] clip depth)
@@ -9417,14 +9837,14 @@ class AlienWorldApp {
     // 6. Begin GPU Command Encoder
     const encoder = this.device.createCommandEncoder({ label: 'frame-encoder' });
 
-    // 6a. Local GPU Chunk Streaming & Recycling (Forward-shifted Compute Passes 1-4)
+    // 6a. Local GPU Chunk Streaming & Recycling (Forward-shifted Compute Passes 0-4)
     const boostBuild = this._warmupFrames > 0;
     if (this._warmupFrames > 0) this._warmupFrames--;
     this.chunkPool.update(encoder, originX, originY, originZ, forward, this.worldSeed, dt, boostBuild);
 
-    // 6b. Frustum-cull active chunks & prepare draw uniforms (including smooth spawn fade)
-    const { visible: visibleChunks, instVisible: instChunks, shadowVisible } = this.chunkPool.prepareDrawList(
-      originX, originY, originZ, frustumPlanes, dt
+    // 6b. Frustum-cull active chunks & prepare front-to-back opaque + fade draw lists
+    const { visibleOpaque, visibleFade, instVisible: instChunks, shadowVisible, anyWaterChunk } = this.chunkPool.prepareDrawList(
+      originX, originY, originZ, frustumPlanes, dt, camLocal, fogEnd, forward, celState.shadowDir
     );
 
     // 6c. GPU Instance Culling & Compaction (uses wider 84 m instChunks so orbiting/elevated creatures never vanish mid-air)
@@ -9527,16 +9947,27 @@ class AlienWorldApp {
       },
     });
 
-    // 8a. 3D Surface Nets Terrain Chunks
-    if (visibleChunks.length > 0) {
-      mainPass.setPipeline(this.terrainPipeline);
+    // 8a. 3D Surface Nets Terrain Chunks (front-to-back Early-Z opaque pass first, then fading/horizon chunks)
+    if (visibleOpaque.length > 0 || visibleFade.length > 0) {
       mainPass.setBindGroup(0, this.terrainGlobalBG);
       mainPass.setVertexBuffer(0, this.chunkPool.vertexPoolBuffer);
       mainPass.setIndexBuffer(this.chunkPool.indexPoolBuffer, 'uint32');
-      for (let i = 0; i < visibleChunks.length; i++) {
-        const s = visibleChunks[i].slot;
-        mainPass.setBindGroup(1, this.chunkDrawBG, [s * UNIFORM_ALIGN]);
-        mainPass.drawIndexedIndirect(this.chunkPool.terrainIndirectBuffer, s * 20);
+
+      if (visibleOpaque.length > 0) {
+        mainPass.setPipeline(this.terrainOpaquePipeline);
+        for (let i = 0; i < visibleOpaque.length; i++) {
+          const s = visibleOpaque[i].slot;
+          mainPass.setBindGroup(1, this.chunkDrawBG, [s * UNIFORM_ALIGN]);
+          mainPass.drawIndexedIndirect(this.chunkPool.terrainIndirectBuffer, s * 20);
+        }
+      }
+      if (visibleFade.length > 0) {
+        mainPass.setPipeline(this.terrainFadePipeline);
+        for (let i = 0; i < visibleFade.length; i++) {
+          const s = visibleFade[i].slot;
+          mainPass.setBindGroup(1, this.chunkDrawBG, [s * UNIFORM_ALIGN]);
+          mainPass.drawIndexedIndirect(this.chunkPool.terrainIndirectBuffer, s * 20);
+        }
       }
     }
 
@@ -9557,8 +9988,11 @@ class AlienWorldApp {
     mainPass.draw(3);
     mainPass.end();
 
-    // 8e. Copy opaque scene HDR color for refracted translucent shallows, then render Ocean Water Surface
-    if (this.waterBG) {
+    // 8e. Ocean Water Surface: skip full-res HDR copy + water pass entirely when strictly over dry highlands;
+    //     otherwise run with hardware read-only Early-Z depth test against main depth buffer.
+    const renderWater = this.waterBG && this._hasPotentialWaterInView(wx, wy, wz, forward, fogEnd, anyWaterChunk);
+    this._lastWaterRendered = !!renderWater;
+    if (renderWater) {
       encoder.copyTextureToTexture(
         { texture: this.hdrTex },
         { texture: this.sceneCopyTex },
@@ -9571,6 +10005,10 @@ class AlienWorldApp {
           loadOp: 'load',
           storeOp: 'store',
         }],
+        depthStencilAttachment: {
+          view: this.depthView,
+          depthReadOnly: true,
+        },
       });
       waterPass.setPipeline(this.waterPipeline);
       waterPass.setBindGroup(0, this.waterBG);
@@ -9580,7 +10018,7 @@ class AlienWorldApp {
       waterPass.end();
     }
 
-    // 9. Post-Processing Passes (Bright -> BlurH -> BlurV -> Composite + Volumetric Sun Shafts + ACES)
+    // 9. Post-Processing Passes (Bright -> BlurH -> BlurV+HalfResShafts -> Composite + ACES)
     this._writePostUniforms(viewProj, camLocal, forward, preset.volumetricsSteps, celState);
 
     // 9a. Bright extraction
@@ -9603,12 +10041,12 @@ class AlienWorldApp {
     blurHPass.draw(3);
     blurHPass.end();
 
-    // 9c. Vertical Gaussian blur
+    // 9c. Vertical Gaussian blur + half-res radial volumetric sun shafts (4x fewer depth taps)
     const blurVPass = encoder.beginRenderPass({
-      label: 'bloom-blur-v',
+      label: 'bloom-blur-v-shafts',
       colorAttachments: [{ view: this.bloomAView, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 1 } }],
     });
-    blurVPass.setPipeline(this.blurPipeline);
+    blurVPass.setPipeline(this.blurAndShaftsPipeline);
     blurVPass.setBindGroup(0, this.postBlurVBG, [2 * UNIFORM_ALIGN]);
     blurVPass.draw(3);
     blurVPass.end();
@@ -9632,6 +10070,36 @@ class AlienWorldApp {
       this._hudTimer = 0.10;
       this._updateHud(wx, wy, wz, biomeBlend, celState);
     }
+  }
+
+  // Conservative water visibility probe: avoids full-res HDR copy & water pass over purely dry highlands
+  _hasPotentialWaterInView(wx, wy, wz, forward, fogEnd, anyWaterChunk) {
+    if (anyWaterChunk || wy < SEA_LEVEL + 12.0 || this.caveEnclosureSmooth > 0.15) return true;
+    const fLen = Math.hypot(forward[0], forward[2]) || 1.0;
+    const fx = forward[0] / fLen;
+    const fz = forward[2] / fLen;
+    const rx = -fz;
+    const rz = fx;
+    const seed = this.worldSeed;
+    const farDist = Math.min(fogEnd + 25.0, 400.0);
+    const midDist = farDist * 0.55;
+
+    // Sample under camera + 6 forward frustum fan points out to horizon
+    if (evalMacroHeight(wx, wz, seed).height < SEA_LEVEL + 5.0) return true;
+    const probes = [
+      [wx + fx * midDist, wz + fz * midDist],
+      [wx + fx * farDist, wz + fz * farDist],
+      [wx + (fx * 0.64 + rx * 0.77) * midDist, wz + (fz * 0.64 + rz * 0.77) * midDist],
+      [wx + (fx * 0.64 - rx * 0.77) * midDist, wz + (fz * 0.64 - rz * 0.77) * midDist],
+      [wx + (fx * 0.64 + rx * 0.77) * farDist, wz + (fz * 0.64 + rz * 0.77) * farDist],
+      [wx + (fx * 0.64 - rx * 0.77) * farDist, wz + (fz * 0.64 - rz * 0.77) * farDist],
+    ];
+    for (let i = 0; i < probes.length; i++) {
+      if (evalMacroHeight(probes[i][0], probes[i][1], seed).height < SEA_LEVEL + 5.0) {
+        return true;
+      }
+    }
+    return false;
   }
 
   _writePostUniforms(viewProj, camLocal, forward, shaftSteps, celState) {
@@ -9663,10 +10131,10 @@ class AlienWorldApp {
 
     const s2 = (2 * UNIFORM_ALIGN) / 4;
     p[s2 + 0] = 0; p[s2 + 1] = 1.6 / this.bloomH; p[s2 + 2] = 0; p[s2 + 3] = 2;
+    p[s2 + 4] = sunU; p[s2 + 5] = sunV; p[s2 + 6] = sunVis; p[s2 + 7] = shaftSteps;
 
     const s3 = (3 * UNIFORM_ALIGN) / 4;
     p[s3 + 0] = 0; p[s3 + 1] = 0; p[s3 + 2] = 0; p[s3 + 3] = 3;
-    p[s3 + 4] = sunU; p[s3 + 5] = sunV; p[s3 + 6] = sunVis; p[s3 + 7] = shaftSteps;
 
     this.device.queue.writeBuffer(this.postUniformBuffer, 0, p);
   }

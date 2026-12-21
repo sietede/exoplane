@@ -5,6 +5,7 @@ import {
   MAX_INSTANCES_PER_SLOT,
   MAX_VISIBLE_PER_MESH,
   QUALITY_PRESETS,
+  SEA_LEVEL,
   VIEW_DISTANCES,
 } from './config.js';
 import {
@@ -29,7 +30,7 @@ import { registerAllProps } from './props/index.js';
 import { registerAllEntities, StatefulEntityPool } from './entities/index.js';
 import { registerAllStructures, gatherNearbyStructures } from './structures/index.js';
 import { ChunkPool } from './world/chunk-pool.js';
-import { evalCaveEnclosure } from './world/density.js';
+import { evalCaveEnclosure, evalMacroHeight } from './world/density.js';
 import { FlightController } from './flight.js';
 import { ProceduralAudio } from './audio.js';
 import {
@@ -296,8 +297,8 @@ class AlienWorldApp {
     this.dummyView = this.dummyTex.createView();
 
     // Concentric radially-graded ocean surface mesh (dense swells near camera, smooth out to horizon)
-    const angSegs = 128;
-    const radRings = 88;
+    const angSegs = 72;
+    const radRings = 48;
     const waterVerts = new Float32Array((1 + radRings * angSegs) * 2);
     waterVerts[0] = 0.0;
     waterVerts[1] = 0.0;
@@ -377,7 +378,9 @@ class AlienWorldApp {
       depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' },
     });
 
-    // 3. Terrain Render Pipeline (HDR rgba16float)
+    // 3. Terrain Render Pipelines (HDR rgba16float):
+    //    - terrainOpaquePipeline: NO discard => full hardware Early-Z
+    //    - terrainFadePipeline: Bayer dither dissolve only for actively spawning / horizon-edge chunks
     const terrainMod = dev.createShaderModule({ label: 'terrain-mod', code: TERRAIN_WGSL });
     this.terrainGlobalBGL = dev.createBindGroupLayout({
       entries: [
@@ -388,23 +391,37 @@ class AlienWorldApp {
         { binding: 4, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
       ],
     });
-    this.terrainPipeline = dev.createRenderPipeline({
-      label: 'terrain-pipeline',
-      layout: dev.createPipelineLayout({ bindGroupLayouts: [this.terrainGlobalBGL, this.chunkDrawBGL] }),
-      vertex: {
-        module: terrainMod,
-        entryPoint: 'vs_main',
-        buffers: [{
-          arrayStride: 32,
-          attributes: [
-            { shaderLocation: 0, offset: 0, format: 'float32x4' },
-            { shaderLocation: 1, offset: 16, format: 'float32x4' },
-          ],
-        }],
-      },
+    const terrainPL = dev.createPipelineLayout({ bindGroupLayouts: [this.terrainGlobalBGL, this.chunkDrawBGL] });
+    const terrainVertex = {
+      module: terrainMod,
+      entryPoint: 'vs_main',
+      buffers: [{
+        arrayStride: 32,
+        attributes: [
+          { shaderLocation: 0, offset: 0, format: 'float32x4' },
+          { shaderLocation: 1, offset: 16, format: 'uint32x4' },
+        ],
+      }],
+    };
+    this.terrainOpaquePipeline = dev.createRenderPipeline({
+      label: 'terrain-opaque-pipeline',
+      layout: terrainPL,
+      vertex: terrainVertex,
       fragment: {
         module: terrainMod,
-        entryPoint: 'fs_main',
+        entryPoint: 'fs_main_opaque',
+        targets: [{ format: 'rgba16float' }],
+      },
+      primitive: { topology: 'triangle-list', cullMode: 'back' },
+      depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' },
+    });
+    this.terrainFadePipeline = dev.createRenderPipeline({
+      label: 'terrain-fade-pipeline',
+      layout: terrainPL,
+      vertex: terrainVertex,
+      fragment: {
+        module: terrainMod,
+        entryPoint: 'fs_main_fade',
         targets: [{ format: 'rgba16float' }],
       },
       primitive: { topology: 'triangle-list', cullMode: 'back' },
@@ -561,9 +578,11 @@ class AlienWorldApp {
         targets: [{ format: 'rgba16float' }],
       },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
+      // Read-only hardware depth test gives free Early-Z culling behind mountains/sea-stacks while still sampling sceneDepthTex!
+      depthStencil: { format: 'depth32float', depthWriteEnabled: false, depthCompare: 'less' },
     });
 
-    // 8. HDR Post-Processing Pipelines (Bright, Blur, Composite)
+    // 8. HDR Post-Processing Pipelines (Bright, BlurH, BlurV+HalfResShafts, Composite)
     const postMod = dev.createShaderModule({ label: 'post-mod', code: POST_WGSL });
     this.postBGL = dev.createBindGroupLayout({
       entries: [
@@ -588,6 +607,13 @@ class AlienWorldApp {
       layout: postPL,
       vertex: { module: postMod, entryPoint: 'vs_post' },
       fragment: { module: postMod, entryPoint: 'fs_blur', targets: [{ format: 'rgba16float' }] },
+      primitive: { topology: 'triangle-list' },
+    });
+    this.blurAndShaftsPipeline = dev.createRenderPipeline({
+      label: 'post-blur-shafts',
+      layout: postPL,
+      vertex: { module: postMod, entryPoint: 'vs_post' },
+      fragment: { module: postMod, entryPoint: 'fs_blur_and_shafts', targets: [{ format: 'rgba16float' }] },
       primitive: { topology: 'triangle-list' },
     });
     this.compositePipeline = dev.createRenderPipeline({
@@ -687,7 +713,8 @@ class AlienWorldApp {
 
   _resize() {
     const preset = QUALITY_PRESETS[this.qualityKey];
-    const dpr = Math.min(window.devicePixelRatio || 1, 2.0) * preset.renderScale;
+    const maxDpr = this.qualityKey === 'high' ? 1.5 : (this.qualityKey === 'medium' ? 1.25 : 1.0);
+    const dpr = Math.min(window.devicePixelRatio || 1, maxDpr) * preset.renderScale;
     const w = Math.max(320, Math.floor(window.innerWidth * dpr));
     const h = Math.max(200, Math.floor(window.innerHeight * dpr));
     if (this.width === w && this.height === h) return;
@@ -942,6 +969,7 @@ class AlienWorldApp {
         moonCount: this.celestialSystem.moonCount,
         phaseLabel: this._lastCelestial?.phaseLabel ?? 'Day',
         daylight: this._lastCelestial?.daylight ?? 1.0,
+        waterRendered: !!this._lastWaterRendered,
       }),
       teleport: (wx, wz) => {
         this.flight.spawnAt(wx, wz, this.worldSeed);
@@ -1171,9 +1199,13 @@ class AlienWorldApp {
     }
     this._structTimer -= dt;
     if (this._structTimer <= 0) {
-      this._structTimer = 0.65;
       const structRad = Math.max(96.0, viewPreset.fogEnd - 30.0);
-      this._cachedStructures = gatherNearbyStructures(wx, wz, structRad, this.worldSeed, this.meshRegistry);
+      const maxNewCells = this._warmupFrames > 0 ? Infinity : 1;
+      const progress = { pending: false };
+      this._cachedStructures = gatherNearbyStructures(
+        wx, wz, structRad, this.worldSeed, this.meshRegistry, maxNewCells, progress
+      );
+      this._structTimer = progress.pending ? 0.05 : 0.65;
     }
 
     // 4. Camera & Shadow matrices (WebGPU [0, 1] clip depth)
@@ -1225,14 +1257,14 @@ class AlienWorldApp {
     // 6. Begin GPU Command Encoder
     const encoder = this.device.createCommandEncoder({ label: 'frame-encoder' });
 
-    // 6a. Local GPU Chunk Streaming & Recycling (Forward-shifted Compute Passes 1-4)
+    // 6a. Local GPU Chunk Streaming & Recycling (Forward-shifted Compute Passes 0-4)
     const boostBuild = this._warmupFrames > 0;
     if (this._warmupFrames > 0) this._warmupFrames--;
     this.chunkPool.update(encoder, originX, originY, originZ, forward, this.worldSeed, dt, boostBuild);
 
-    // 6b. Frustum-cull active chunks & prepare draw uniforms (including smooth spawn fade)
-    const { visible: visibleChunks, instVisible: instChunks, shadowVisible } = this.chunkPool.prepareDrawList(
-      originX, originY, originZ, frustumPlanes, dt
+    // 6b. Frustum-cull active chunks & prepare front-to-back opaque + fade draw lists
+    const { visibleOpaque, visibleFade, instVisible: instChunks, shadowVisible, anyWaterChunk } = this.chunkPool.prepareDrawList(
+      originX, originY, originZ, frustumPlanes, dt, camLocal, fogEnd, forward, celState.shadowDir
     );
 
     // 6c. GPU Instance Culling & Compaction (uses wider 84 m instChunks so orbiting/elevated creatures never vanish mid-air)
@@ -1335,16 +1367,27 @@ class AlienWorldApp {
       },
     });
 
-    // 8a. 3D Surface Nets Terrain Chunks
-    if (visibleChunks.length > 0) {
-      mainPass.setPipeline(this.terrainPipeline);
+    // 8a. 3D Surface Nets Terrain Chunks (front-to-back Early-Z opaque pass first, then fading/horizon chunks)
+    if (visibleOpaque.length > 0 || visibleFade.length > 0) {
       mainPass.setBindGroup(0, this.terrainGlobalBG);
       mainPass.setVertexBuffer(0, this.chunkPool.vertexPoolBuffer);
       mainPass.setIndexBuffer(this.chunkPool.indexPoolBuffer, 'uint32');
-      for (let i = 0; i < visibleChunks.length; i++) {
-        const s = visibleChunks[i].slot;
-        mainPass.setBindGroup(1, this.chunkDrawBG, [s * UNIFORM_ALIGN]);
-        mainPass.drawIndexedIndirect(this.chunkPool.terrainIndirectBuffer, s * 20);
+
+      if (visibleOpaque.length > 0) {
+        mainPass.setPipeline(this.terrainOpaquePipeline);
+        for (let i = 0; i < visibleOpaque.length; i++) {
+          const s = visibleOpaque[i].slot;
+          mainPass.setBindGroup(1, this.chunkDrawBG, [s * UNIFORM_ALIGN]);
+          mainPass.drawIndexedIndirect(this.chunkPool.terrainIndirectBuffer, s * 20);
+        }
+      }
+      if (visibleFade.length > 0) {
+        mainPass.setPipeline(this.terrainFadePipeline);
+        for (let i = 0; i < visibleFade.length; i++) {
+          const s = visibleFade[i].slot;
+          mainPass.setBindGroup(1, this.chunkDrawBG, [s * UNIFORM_ALIGN]);
+          mainPass.drawIndexedIndirect(this.chunkPool.terrainIndirectBuffer, s * 20);
+        }
       }
     }
 
@@ -1365,8 +1408,11 @@ class AlienWorldApp {
     mainPass.draw(3);
     mainPass.end();
 
-    // 8e. Copy opaque scene HDR color for refracted translucent shallows, then render Ocean Water Surface
-    if (this.waterBG) {
+    // 8e. Ocean Water Surface: skip full-res HDR copy + water pass entirely when strictly over dry highlands;
+    //     otherwise run with hardware read-only Early-Z depth test against main depth buffer.
+    const renderWater = this.waterBG && this._hasPotentialWaterInView(wx, wy, wz, forward, fogEnd, anyWaterChunk);
+    this._lastWaterRendered = !!renderWater;
+    if (renderWater) {
       encoder.copyTextureToTexture(
         { texture: this.hdrTex },
         { texture: this.sceneCopyTex },
@@ -1379,6 +1425,10 @@ class AlienWorldApp {
           loadOp: 'load',
           storeOp: 'store',
         }],
+        depthStencilAttachment: {
+          view: this.depthView,
+          depthReadOnly: true,
+        },
       });
       waterPass.setPipeline(this.waterPipeline);
       waterPass.setBindGroup(0, this.waterBG);
@@ -1388,7 +1438,7 @@ class AlienWorldApp {
       waterPass.end();
     }
 
-    // 9. Post-Processing Passes (Bright -> BlurH -> BlurV -> Composite + Volumetric Sun Shafts + ACES)
+    // 9. Post-Processing Passes (Bright -> BlurH -> BlurV+HalfResShafts -> Composite + ACES)
     this._writePostUniforms(viewProj, camLocal, forward, preset.volumetricsSteps, celState);
 
     // 9a. Bright extraction
@@ -1411,12 +1461,12 @@ class AlienWorldApp {
     blurHPass.draw(3);
     blurHPass.end();
 
-    // 9c. Vertical Gaussian blur
+    // 9c. Vertical Gaussian blur + half-res radial volumetric sun shafts (4x fewer depth taps)
     const blurVPass = encoder.beginRenderPass({
-      label: 'bloom-blur-v',
+      label: 'bloom-blur-v-shafts',
       colorAttachments: [{ view: this.bloomAView, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 1 } }],
     });
-    blurVPass.setPipeline(this.blurPipeline);
+    blurVPass.setPipeline(this.blurAndShaftsPipeline);
     blurVPass.setBindGroup(0, this.postBlurVBG, [2 * UNIFORM_ALIGN]);
     blurVPass.draw(3);
     blurVPass.end();
@@ -1440,6 +1490,36 @@ class AlienWorldApp {
       this._hudTimer = 0.10;
       this._updateHud(wx, wy, wz, biomeBlend, celState);
     }
+  }
+
+  // Conservative water visibility probe: avoids full-res HDR copy & water pass over purely dry highlands
+  _hasPotentialWaterInView(wx, wy, wz, forward, fogEnd, anyWaterChunk) {
+    if (anyWaterChunk || wy < SEA_LEVEL + 12.0 || this.caveEnclosureSmooth > 0.15) return true;
+    const fLen = Math.hypot(forward[0], forward[2]) || 1.0;
+    const fx = forward[0] / fLen;
+    const fz = forward[2] / fLen;
+    const rx = -fz;
+    const rz = fx;
+    const seed = this.worldSeed;
+    const farDist = Math.min(fogEnd + 25.0, 400.0);
+    const midDist = farDist * 0.55;
+
+    // Sample under camera + 6 forward frustum fan points out to horizon
+    if (evalMacroHeight(wx, wz, seed).height < SEA_LEVEL + 5.0) return true;
+    const probes = [
+      [wx + fx * midDist, wz + fz * midDist],
+      [wx + fx * farDist, wz + fz * farDist],
+      [wx + (fx * 0.64 + rx * 0.77) * midDist, wz + (fz * 0.64 + rz * 0.77) * midDist],
+      [wx + (fx * 0.64 - rx * 0.77) * midDist, wz + (fz * 0.64 - rz * 0.77) * midDist],
+      [wx + (fx * 0.64 + rx * 0.77) * farDist, wz + (fz * 0.64 + rz * 0.77) * farDist],
+      [wx + (fx * 0.64 - rx * 0.77) * farDist, wz + (fz * 0.64 - rz * 0.77) * farDist],
+    ];
+    for (let i = 0; i < probes.length; i++) {
+      if (evalMacroHeight(probes[i][0], probes[i][1], seed).height < SEA_LEVEL + 5.0) {
+        return true;
+      }
+    }
+    return false;
   }
 
   _writePostUniforms(viewProj, camLocal, forward, shaftSteps, celState) {
@@ -1471,10 +1551,10 @@ class AlienWorldApp {
 
     const s2 = (2 * UNIFORM_ALIGN) / 4;
     p[s2 + 0] = 0; p[s2 + 1] = 1.6 / this.bloomH; p[s2 + 2] = 0; p[s2 + 3] = 2;
+    p[s2 + 4] = sunU; p[s2 + 5] = sunV; p[s2 + 6] = sunVis; p[s2 + 7] = shaftSteps;
 
     const s3 = (3 * UNIFORM_ALIGN) / 4;
     p[s3 + 0] = 0; p[s3 + 1] = 0; p[s3 + 2] = 0; p[s3 + 3] = 3;
-    p[s3 + 4] = sunU; p[s3 + 5] = sunV; p[s3 + 6] = sunVis; p[s3 + 7] = shaftSteps;
 
     this.device.queue.writeBuffer(this.postUniformBuffer, 0, p);
   }

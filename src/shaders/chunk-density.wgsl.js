@@ -19,9 +19,37 @@ struct DensityVoxel {
 @group(0) @binding(0) var<uniform> buildParams: ChunkBuildParams;
 @group(0) @binding(1) var<storage, read> biomes: array<BiomeGpuData>;
 @group(0) @binding(2) var<storage, read_write> densityScratch: array<DensityVoxel>;
+@group(0) @binding(3) var<storage, read_write> columnCache: array<ColumnCacheEntry>;
 
 ${BIOME_EVAL_WGSL}
 
+// Pass 0 (2D): Evaluate 4x4 Power-Voronoi biome blend + macro height ONCE per (x, z) column (36x fewer evaluations!)
+@compute @workgroup_size(4, 4, 1)
+fn buildColumns(@builtin(global_invocation_id) gid: vec3<u32>) {
+  if (gid.x >= DENSITY_GRID || gid.y >= DENSITY_GRID) {
+    return;
+  }
+  let lx = i32(gid.x) - 1;
+  let lz = i32(gid.y) - 1;
+  let wx = f32(buildParams.chunkCoord.x * i32(CHUNK_VOXELS) + lx) * VOXEL_SIZE;
+  let wz = f32(buildParams.chunkCoord.z * i32(CHUNK_VOXELS) + lz) * VOXEL_SIZE;
+
+  let seed = buildParams.extra.x;
+  let biomeCount = buildParams.extra.y;
+  let bl = evalBiomeBlend(wx, wz, seed, biomeCount);
+  let tp = blendTerrain(bl);
+  let rawMacroH = evalMacroHeightWithParams(wx, wz, tp, seed);
+
+  let colIdx = gid.x + gid.y * DENSITY_GRID;
+  columnCache[colIdx] = ColumnCacheEntry(
+    vec4<u32>(packBiomeIds(bl), packBiomeWeights(bl), 0u, 0u),
+    vec4<f32>(tp.baseHeight, tp.hillAmp, tp.hillFreq, tp.ridgeWeight),
+    vec4<f32>(tp.terraceStrength, tp.spireStrength, tp.overhangStrength, tp.archStrength),
+    vec4<f32>(tp.caveDensity, tp.warpAmp, rawMacroH, 0.0)
+  );
+}
+
+// Pass 1 (3D): Evaluate volumetric density using precomputed 2D column cache
 @compute @workgroup_size(4, 4, 4)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (gid.x >= DENSITY_GRID || gid.y >= DENSITY_GRID || gid.z >= DENSITY_GRID) {
@@ -38,7 +66,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let wy = f32(buildParams.chunkCoord.y * i32(CHUNK_VOXELS) + ly) * VOXEL_SIZE;
   let wz = f32(buildParams.chunkCoord.z * i32(CHUNK_VOXELS) + lz) * VOXEL_SIZE;
 
-  let res = evalDensityFull(wx, wy, wz, buildParams.extra.x, buildParams.extra.y);
+  let col = columnCache[gid.x + gid.z * DENSITY_GRID];
+  let res = evalDensityFromColumn(wx, wy, wz, col, buildParams.extra.x);
   let idx = gid.x + gid.y * DENSITY_GRID + gid.z * DENSITY_GRID * DENSITY_GRID;
   densityScratch[idx] = DensityVoxel(res.density, res.packedBiome);
 }

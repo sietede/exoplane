@@ -39,6 +39,7 @@ struct SlotCounters {
 @group(0) @binding(4) var<storage, read_write> indexPool: array<u32>;
 @group(0) @binding(5) var<storage, read_write> terrainIndirect: array<IndirectArgsAtomic>;
 @group(0) @binding(6) var<storage, read_write> slotCounters: array<SlotCounters>;
+@group(0) @binding(7) var<storage, read> columnCache: array<ColumnCacheEntry>;
 
 fn sampleDensityGrid(gx: u32, gy: u32, gz: u32) -> DensityVoxel {
   let idx = gx + gy * DENSITY_GRID + gz * DENSITY_GRID * DENSITY_GRID;
@@ -147,7 +148,10 @@ fn buildVertices(@builtin(global_invocation_id) gid: vec3<u32>) {
     clamp((dUp2 + 2.0) / 10.0, 0.0, 1.0) * 0.20;
   let ao = clamp(0.18 + openScore * 0.82, 0.15, 1.0);
 
-  let packedBiome = sampleDensityGrid(gx, gy, gz).packedBiome;
+  let caveU8 = sampleDensityGrid(gx, gy, gz).packedBiome & 0xFFu;
+  let colX = min(gx + select(0u, 1u, localCellPos.x > 0.5), DENSITY_GRID - 1u);
+  let colZ = min(gz + select(0u, 1u, localCellPos.z > 0.5), DENSITY_GRID - 1u);
+  let col = columnCache[colX + colZ * DENSITY_GRID];
 
   let vIdx = atomicAdd(&slotCounters[slot].vertCount, 1u);
   if (vIdx >= MAX_VERTS_PER_SLOT) {
@@ -158,7 +162,12 @@ fn buildVertices(@builtin(global_invocation_id) gid: vec3<u32>) {
   let globalVertIdx = slot * MAX_VERTS_PER_SLOT + vIdx;
   vertexPool[globalVertIdx] = TerrainVertex(
     vec4<f32>(posMeters, ao),
-    vec4<f32>(nrm, bitcast<f32>(packedBiome))
+    vec4<u32>(
+      packNormalOct(nrm),
+      col.biomePack.x,
+      (col.biomePack.y & 0xFFFFFFu) | (caveU8 << 24u),
+      0u
+    )
   );
 }
 

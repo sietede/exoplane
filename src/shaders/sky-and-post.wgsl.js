@@ -325,7 +325,7 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
   var sky = baseSky + spaceCol * atmTrans;
 
   // Wispy high-altitude domain-warped alien cirrus clouds (in front of sky & moons)
-  if (dir.y > 0.04) {
+  if (dir.y > 0.04 && dir.y < 0.96) {
     let baseUV = dir.xz / (dir.y + 0.22) * 1.45 + vec2<f32>(u.cameraLocal.w * 0.004, -u.cameraLocal.w * 0.002);
     let w1 = fbm2D(baseUV.x * 0.65, baseUV.y * 0.65, u.worldParams.x ^ 0x1144u, 2);
     let cloudUV = baseUV + vec2<f32>(w1 * 0.55, -w1 * 0.35);
@@ -404,21 +404,18 @@ fn fs_blur(in: PostVSOut) -> @location(0) vec4<f32> {
   return vec4<f32>(acc, 1.0);
 }
 
-fn acesFilm(x: vec3<f32>) -> vec3<f32> {
-  let a = 2.51;
-  let b = 0.03;
-  let c = 2.43;
-  let d = 0.59;
-  let e = 0.14;
-  return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
-}
-
-// Pass C: Final Composite (HDR scene + bloom + screen-space volumetric sun shafts + ACES + dithering)
+// Pass B2: Half-res vertical Gaussian blur + half-res radial volumetric sun shafts (4x fewer depth taps!)
 @fragment
-fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
-  var hdr = textureSample(srcTex, linSampler, in.uv).rgb;
-  let bloom = textureSample(bloomTex, linSampler, in.uv).rgb;
-  hdr = hdr + bloom * u.sunTint.w;
+fn fs_blur_and_shafts(in: PostVSOut) -> @location(0) vec4<f32> {
+  let step = post.dirAndStep.xy;
+  let weights = array<f32, 5>(0.227027, 0.1945946, 0.1216216, 0.054054, 0.016216);
+  var acc = textureSample(srcTex, linSampler, in.uv).rgb * weights[0];
+  for (var i: i32 = 1; i < 5; i = i + 1) {
+    let off = step * f32(i);
+    acc = acc + textureSample(srcTex, linSampler, in.uv + off).rgb * weights[i];
+    acc = acc + textureSample(srcTex, linSampler, in.uv - off).rgb * weights[i];
+  }
+  var outLight = acc * u.sunTint.w;
 
   // Screen-space radial volumetric light shafts streaming past rock arches & spires
   let sunVis = post.sunScreen.z * (1.0 - u.skyZenith.w * 0.75);
@@ -430,7 +427,6 @@ fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
     var uv = in.uv;
     var illum: f32 = 0.0;
     var decay: f32 = 1.0;
-    // Slight per-pixel jitter hides radial banding
     let j = fract(sin(dot(in.pos.xy, vec2<f32>(12.9898, 78.233))) * 43758.5453);
     uv = uv + delta * j;
     for (var i: i32 = 0; i < 16; i = i + 1) {
@@ -439,7 +435,6 @@ fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
       if (uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0) {
         let px = vec2<i32>(clamp(uv * depthDims, vec2<f32>(0.0), depthDims - vec2<f32>(1.0)));
         let d = textureLoad(depthTex, px, 0);
-        // Sky pixels sit at depth >= 0.9995
         if (d >= 0.9994) {
           illum = illum + decay;
         }
@@ -448,10 +443,29 @@ fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
     }
     let shaftDistFade = 1.0 - smoothstep(0.15, 1.05, length(in.uv - sunUV));
     let shaft = (illum / f32(steps)) * sunVis * shaftDistFade * 0.42;
-    hdr = hdr + u.sunTint.rgb * shaft;
+    outLight = outLight + u.sunTint.rgb * shaft;
   }
 
-  // Exposure + ACES Filmic Tonemapping + subtle vignette
+  return vec4<f32>(outLight, 1.0);
+}
+
+fn acesFilm(x: vec3<f32>) -> vec3<f32> {
+  let a = 2.51;
+  let b = 0.03;
+  let c = 2.43;
+  let d = 0.59;
+  let e = 0.14;
+  return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+// Pass C: Final Composite (HDR scene + bilinear half-res bloom & sun shafts + ACES + dithering)
+@fragment
+fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
+  var hdr = textureSample(srcTex, linSampler, in.uv).rgb;
+  let bloomAndShafts = textureSample(bloomTex, linSampler, in.uv).rgb;
+  hdr = hdr + bloomAndShafts;
+
+  // Exposure + ACES Filmic Tonemapping
   hdr = hdr * u.ambientSky.w;
   var mapped = acesFilm(hdr);
 

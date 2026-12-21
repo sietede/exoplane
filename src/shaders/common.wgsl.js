@@ -89,7 +89,14 @@ struct ScatterRuleGpu {
 
 struct TerrainVertex {
   posAndAO: vec4<f32>,      // xyz = chunk-local pos (m), w = voxelAO
-  normalAndBiome: vec4<f32>,// xyz = unit normal, w = bitcast<f32>(packedBiome)
+  packedData: vec4<u32>,    // x = octNormal, y = b0|(b1<<8)|(b2<<16)|(b3<<24), z = w0|(w1<<8)|(w2<<16)|(cave<<24), w = 0u
+};
+
+struct ColumnCacheEntry {
+  biomePack: vec4<u32>,     // x = packedBiomeIds, y = packedBiomeWeights (low 24b), z = 0u, w = 0u
+  tp0: vec4<f32>,           // baseHeight, hillAmp, hillFreq, ridgeWeight
+  tp1: vec4<f32>,           // terraceStrength, spireStrength, overhangStrength, archStrength
+  tp2: vec4<f32>,           // caveDensity, warpAmp, rawMacroH, 0.0
 };
 
 struct InstanceGpuData {
@@ -135,6 +142,10 @@ fn fadeCurve(t: f32) -> f32 {
   return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
 }
 
+fn fadeDeriv(t: f32) -> f32 {
+  return 30.0 * t * t * (t * (t - 2.0) + 1.0);
+}
+
 fn noise2D(x: f32, z: f32, seed: u32) -> f32 {
   let fx0 = floor(x);
   let fz0 = floor(z);
@@ -175,6 +186,49 @@ fn noise3D(x: f32, y: f32, z: f32, seed: u32) -> f32 {
   let nx01 = mix(n001, n101, ux);
   let nx11 = mix(n011, n111, ux);
   return mix(mix(nx00, nx10, uy), mix(nx01, nx11, uy), uz);
+}
+
+// Analytical 3D value noise + exact spatial gradient (x=val, y=dn/dx, z=dn/dy, w=dn/dz) from a single 8-corner lookup
+fn noise3DGrad(x: f32, y: f32, z: f32, seed: u32) -> vec4<f32> {
+  let fx0 = floor(x);
+  let fy0 = floor(y);
+  let fz0 = floor(z);
+  let ix = i32(fx0);
+  let iy = i32(fy0);
+  let iz = i32(fz0);
+  let tx = x - fx0;
+  let ty = y - fy0;
+  let tz = z - fz0;
+  let ux = fadeCurve(tx);
+  let uy = fadeCurve(ty);
+  let uz = fadeCurve(tz);
+  let dux = fadeDeriv(tx);
+  let duy = fadeDeriv(ty);
+  let duz = fadeDeriv(tz);
+
+  let n000 = hashToSigned(hash3i(ix,     iy,     iz,     seed));
+  let n100 = hashToSigned(hash3i(ix + 1, iy,     iz,     seed));
+  let n010 = hashToSigned(hash3i(ix,     iy + 1, iz,     seed));
+  let n110 = hashToSigned(hash3i(ix + 1, iy + 1, iz,     seed));
+  let n001 = hashToSigned(hash3i(ix,     iy,     iz + 1, seed));
+  let n101 = hashToSigned(hash3i(ix + 1, iy,     iz + 1, seed));
+  let n011 = hashToSigned(hash3i(ix,     iy + 1, iz + 1, seed));
+  let n111 = hashToSigned(hash3i(ix + 1, iy + 1, iz + 1, seed));
+
+  let k0 = n000;
+  let k1 = n100 - n000;
+  let k2 = n010 - n000;
+  let k3 = n001 - n000;
+  let k4 = n000 - n100 - n010 + n110;
+  let k5 = n000 - n010 - n001 + n011;
+  let k6 = n000 - n100 - n001 + n101;
+  let k7 = -n000 + n100 + n010 - n110 + n001 - n101 - n011 + n111;
+
+  let val = k0 + k1 * ux + k2 * uy + k3 * uz + k4 * ux * uy + k5 * uy * uz + k6 * uz * ux + k7 * ux * uy * uz;
+  let dx = dux * (k1 + k4 * uy + k6 * uz + k7 * uy * uz);
+  let dy = duy * (k2 + k5 * uz + k4 * ux + k7 * uz * ux);
+  let dz = duz * (k3 + k6 * ux + k5 * uy + k7 * ux * uy);
+  return vec4<f32>(val, dx, dy, dz);
 }
 
 fn fbm2D(x: f32, z: f32, seed: u32, octaves: i32) -> f32 {
@@ -244,6 +298,38 @@ struct BlendedTerrain {
   caveDensity: f32,
   warpAmp: f32,
 };
+
+// High-precision 32-bit octahedral unit normal packing (< 0.0001 rad error)
+fn packNormalOct(n: vec3<f32>) -> u32 {
+  let invL1 = 1.0 / max(abs(n.x) + abs(n.y) + abs(n.z), 1e-6);
+  var p = n.xy * invL1;
+  if (n.z < 0.0) {
+    let sx = select(-1.0, 1.0, p.x >= 0.0);
+    let sy = select(-1.0, 1.0, p.y >= 0.0);
+    p = vec2<f32>((1.0 - abs(p.y)) * sx, (1.0 - abs(p.x)) * sy);
+  }
+  return pack2x16snorm(clamp(p, vec2<f32>(-1.0), vec2<f32>(1.0)));
+}
+
+fn unpackNormalOct(packed: u32) -> vec3<f32> {
+  let f = unpack2x16snorm(packed);
+  var n = vec3<f32>(f.x, f.y, 1.0 - abs(f.x) - abs(f.y));
+  let t = max(-n.z, 0.0);
+  n.x = n.x + select(t, -t, n.x >= 0.0);
+  n.y = n.y + select(t, -t, n.y >= 0.0);
+  return normalize(n);
+}
+
+fn packBiomeIds(bl: BiomeBlend) -> u32 {
+  return (bl.b0 & 0xFFu) | ((bl.b1 & 0xFFu) << 8u) | ((bl.b2 & 0xFFu) << 16u) | ((bl.b3 & 0xFFu) << 24u);
+}
+
+fn packBiomeWeights(bl: BiomeBlend) -> u32 {
+  let w0u = u32(clamp(bl.w0, 0.0, 1.0) * 255.0 + 0.5);
+  let w1u = u32(clamp(bl.w1, 0.0, 1.0) * 255.0 + 0.5);
+  let w2u = u32(clamp(bl.w2, 0.0, 1.0) * 255.0 + 0.5);
+  return (w0u & 0xFFu) | ((w1u & 0xFFu) << 8u) | ((w2u & 0xFFu) << 16u);
+}
 
 fn packBiomeInfo(b0: u32, b1: u32, w0: f32, caveFactor: f32) -> u32 {
   let w0u = u32(clamp(w0, 0.0, 1.0) * 255.0 + 0.5);
@@ -546,5 +632,78 @@ fn evalDensityFull(x: f32, y: f32, z: f32, seed: u32, biomeCount: u32) -> Densit
   caveFactor = max(caveFactor, smoothstep(macroH - 6.0, macroH - 28.0, y) * 0.85);
 
   return DensitySample(d, packBiomeInfo(bl.b0, bl.b1, bl.w0, caveFactor));
+}
+
+// Fast 3D SDF evaluator reading precomputed 2D column biome/terrain params & rawMacroH (exact mirror of evalDensityFull)
+fn evalDensityFromColumn(x: f32, y: f32, z: f32, col: ColumnCacheEntry, seed: u32) -> DensitySample {
+  if (y > 142.0) {
+    return DensitySample(y - 130.0, 0u);
+  }
+  if (y < -44.0) {
+    return DensitySample(y + 36.0, 255u);
+  }
+
+  let tp = BlendedTerrain(
+    col.tp0.x, col.tp0.y, col.tp0.z, col.tp0.w,
+    col.tp1.x, col.tp1.y, col.tp1.z, col.tp1.w,
+    col.tp2.x, col.tp2.y
+  );
+  let rawMacroH = col.tp2.z;
+
+  let overhangEnv = smoothstep(-24.0, 6.0, y) * (1.0 - smoothstep(rawMacroH - 6.0, rawMacroH + 22.0, y));
+  let warpScale = tp.warpAmp * tp.overhangStrength * overhangEnv;
+  var macroH = rawMacroH;
+  if (warpScale > 0.001) {
+    let wf: f32 = 0.018;
+    let wx = x + fbm3D(x * wf, y * wf * 1.25, z * wf, seed ^ 0xA1B2C3D4u, 2) * warpScale;
+    let wz = z + fbm3D(x * wf + 19.1, y * wf * 1.25, z * wf - 11.7, seed ^ 0x4D3C2B1Au, 2) * warpScale;
+    macroH = evalMacroHeightWithParams(wx, wz, tp, seed);
+  }
+  var d = y - macroH;
+
+  let detailEnv = 1.0 - smoothstep(macroH + 2.0, macroH + 14.0, y);
+  if (detailEnv > 0.001) {
+    d = d + fbm3D(x * 0.048, y * 0.065, z * 0.048, seed ^ 0x33445566u, 2) * 3.8 * detailEnv;
+  }
+
+  var caveFactor: f32 = 0.0;
+
+  if (tp.archStrength > 0.01 && y > -16.0 && y < macroH - 3.0) {
+    let archBand = smoothstep(macroH - 36.0, macroH - 16.0, y) * (1.0 - smoothstep(macroH - 10.0, macroH - 3.0, y));
+    if (archBand > 0.001) {
+      let a1 = abs(noise3D(x * 0.019, y * 0.026, z * 0.019, seed ^ 0x778899AAu));
+      let a2 = abs(noise3D(x * 0.019 + 13.4, y * 0.026, z * 0.019 - 7.9, seed ^ 0xBBCCDDEEu));
+      let tube = max(a1, a2);
+      let archCarve = smoothstep(0.22 * tp.archStrength + 0.06, 0.04, tube) * 24.0 * archBand * tp.archStrength;
+      if (archCarve - 2.5 > d) {
+        caveFactor = max(caveFactor, 0.45);
+      }
+      d = smax(d, archCarve - 2.5, 3.2);
+    }
+  }
+
+  if (tp.caveDensity > 0.01 && y < macroH - 5.0 && y > -38.0) {
+    let caveDepth = smoothstep(macroH - 5.0, macroH - 20.0, y) * smoothstep(-38.0, -26.0, y);
+    if (caveDepth > 0.001) {
+      let c1 = abs(fbm3D(x * 0.018, y * 0.025, z * 0.018, seed ^ 0x11223344u, 2));
+      let c2 = abs(fbm3D(x * 0.018 - 23.5, y * 0.025 + 9.2, z * 0.018 + 17.8, seed ^ 0x55667788u, 2));
+      let worm = max(c1, c2);
+      let thresh = 0.14 + 0.13 * tp.caveDensity;
+      let carve = smoothstep(thresh, 0.02, worm) * 22.0 * caveDepth;
+      if (carve > 0.01) {
+        if (carve - 2.0 > d) {
+          caveFactor = max(caveFactor, clamp(caveDepth * 1.15, 0.0, 1.0));
+        }
+        d = smax(d, carve - 2.0, 3.2);
+      }
+    }
+  }
+
+  let bedrock = y + 36.0;
+  d = min(d, bedrock);
+  caveFactor = max(caveFactor, smoothstep(macroH - 6.0, macroH - 28.0, y) * 0.85);
+
+  let cfu = u32(clamp(caveFactor, 0.0, 1.0) * 255.0 + 0.5);
+  return DensitySample(d, cfu);
 }
 `;

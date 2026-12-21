@@ -123,6 +123,11 @@ export class ChunkPool {
       size: DENSITY_GRID * DENSITY_GRID * DENSITY_GRID * 8,
       usage: GPUBufferUsage.STORAGE,
     });
+    this.columnCacheBuffer = dev.createBuffer({
+      label: 'column-cache-2d',
+      size: DENSITY_GRID * DENSITY_GRID * 64,
+      usage: GPUBufferUsage.STORAGE,
+    });
     this.cellVertTableBuffer = dev.createBuffer({
       label: 'cell-vert-table',
       size: CELL_GRID * CELL_GRID * CELL_GRID * 4,
@@ -160,18 +165,25 @@ export class ChunkPool {
   _createPipelines() {
     const dev = this.device;
 
-    // Pass 1: Density Compute
+    // Pass 0 & 1: 2D Column Cache + 3D Density Compute
     const densityMod = dev.createShaderModule({ label: 'chunk-density', code: CHUNK_DENSITY_WGSL });
     const densityBGL = dev.createBindGroupLayout({
       entries: [
         { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform', hasDynamicOffset: true } },
         { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
         { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
       ],
+    });
+    const densityPL = dev.createPipelineLayout({ bindGroupLayouts: [densityBGL] });
+    this.columnsPipeline = dev.createComputePipeline({
+      label: 'columns-pipeline',
+      layout: densityPL,
+      compute: { module: densityMod, entryPoint: 'buildColumns' },
     });
     this.densityPipeline = dev.createComputePipeline({
       label: 'density-pipeline',
-      layout: dev.createPipelineLayout({ bindGroupLayouts: [densityBGL] }),
+      layout: densityPL,
       compute: { module: densityMod, entryPoint: 'main' },
     });
     this.densityBG = dev.createBindGroup({
@@ -180,10 +192,11 @@ export class ChunkPool {
         { binding: 0, resource: { buffer: this.buildParamsBuffer, size: 48 } },
         { binding: 1, resource: { buffer: this.biomeGpuBuffer } },
         { binding: 2, resource: { buffer: this.densityScratchBuffer } },
+        { binding: 3, resource: { buffer: this.columnCacheBuffer } },
       ],
     });
 
-    // Passes 2 & 3: Surface Nets (6 storage buffers — within WebGPU's 8-per-stage default limit)
+    // Passes 2 & 3: Surface Nets (7 storage buffers — within WebGPU's 8-per-stage default limit)
     const netsMod = dev.createShaderModule({ label: 'chunk-surfacenets', code: CHUNK_SURFACENETS_WGSL });
     const netsBGL = dev.createBindGroupLayout({
       entries: [
@@ -194,6 +207,7 @@ export class ChunkPool {
         { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
         { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
         { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
       ],
     });
     const netsPL = dev.createPipelineLayout({ bindGroupLayouts: [netsBGL] });
@@ -217,6 +231,7 @@ export class ChunkPool {
         { binding: 4, resource: { buffer: this.indexPoolBuffer } },
         { binding: 5, resource: { buffer: this.terrainIndirectBuffer } },
         { binding: 6, resource: { buffer: this.slotCountersBuffer } },
+        { binding: 7, resource: { buffer: this.columnCacheBuffer } },
       ],
     });
 
@@ -258,6 +273,7 @@ export class ChunkPool {
     this.slotInstancesBuffer.destroy();
     this.chunkDrawUniformBuffer.destroy();
     this.densityScratchBuffer.destroy();
+    this.columnCacheBuffer.destroy();
     this.cellVertTableBuffer.destroy();
     this.buildParamsBuffer.destroy();
   }
@@ -278,12 +294,12 @@ export class ChunkPool {
     this._zeroAllSlotHeaders();
   }
 
-  // Fast conservative CPU sky/bedrock skip so completely empty chunks never waste GPU slots
-  _isChunkObviouslyEmpty(cx, cy, cz, seed, distSqFromPlayer = 0, playerChunkY = 0) {
+  // Fast conservative CPU sky/bedrock skip + water-presence probe (returns { empty, hasWater })
+  _inspectChunkBounds(cx, cy, cz, seed, distSqFromPlayer = 0, playerChunkY = 0) {
     const minY = cy * CHUNK_WORLD_SIZE;
     const maxY = (cy + 1) * CHUNK_WORLD_SIZE;
-    if (maxY < -42.0) return true; // strictly solid bedrock
-    if (minY > 144.0) return true; // strictly open sky
+    if (maxY < -42.0) return { empty: true, hasWater: false }; // strictly solid bedrock
+    if (minY > 144.0) return { empty: true, hasWater: false }; // strictly open sky
 
     // Sample macro height at chunk center + 4 corners
     const x0 = cx * CHUNK_WORLD_SIZE;
@@ -302,13 +318,15 @@ export class ChunkPool {
     const hMin = Math.min(h0, h1, h2, h3, hm);
 
     // Pure open air above highest nearby ridge/spire (generous +26 m margin for 3D overhangs)
-    if (minY > hMax + 26.0) return true;
+    if (minY > hMax + 26.0) return { empty: true, hasWater: false };
 
     // When flying above ground, skip deep buried underground chunks (cy < 0) far away (> ~145 m)
     // whose surface stays well above sea level — saves GPU slots while keeping shallow ponds & coastlines intact!
-    if (cy < 0 && playerChunkY >= 0 && distSqFromPlayer > 9.0 && hMin > 10.0) return true;
+    if (cy < 0 && playerChunkY >= 0 && distSqFromPlayer > 9.0 && hMin > 10.0) {
+      return { empty: true, hasWater: false };
+    }
 
-    return false;
+    return { empty: false, hasWater: hMin < 5.0 };
   }
 
   // Steal the single least-valuable slot (farthest behind the forward-shifted center) when pool is full
@@ -444,7 +462,8 @@ export class ChunkPool {
       const item = this._pendingQueue.shift();
       if (this.active.has(item.key) || this.emptySet.has(item.key)) continue;
 
-      if (this._isChunkObviouslyEmpty(item.cx, item.cy, item.cz, seed, item.d2, playerChunkY)) {
+      const bounds = this._inspectChunkBounds(item.cx, item.cy, item.cz, seed, item.d2, playerChunkY);
+      if (bounds.empty) {
         if (item.cy >= 0) this.emptySet.add(item.key);
         continue;
       }
@@ -467,7 +486,14 @@ export class ChunkPool {
       this.totalGenerated++;
 
       // Warmup chunks appear ready immediately; live-flight chunks smoothly dissolve in over 0.65 s
-      const entry = { cx: item.cx, cy: item.cy, cz: item.cz, slot, fade: boostBudget ? 1.0 : 0.0 };
+      const entry = {
+        cx: item.cx,
+        cy: item.cy,
+        cz: item.cz,
+        slot,
+        fade: boostBudget ? 1.0 : 0.0,
+        hasWater: bounds.hasWater,
+      };
       this.active.set(item.key, entry);
       toBuild.push(entry);
     }
@@ -504,7 +530,7 @@ export class ChunkPool {
       toBuild.length * UNIFORM_ALIGN
     );
 
-    // 5. Encode all 4 compute passes sequentially per chunk (reusing scratch buffers safely)
+    // 5. Encode all 5 compute passes sequentially per chunk (2D column cache -> 3D density -> Surface Nets -> scatter)
     const pass = encoder.beginComputePass({ label: 'chunk-gen-pass' });
     const densityGroups = Math.ceil(DENSITY_GRID / 4); // 9
     const vertGroups = Math.ceil(CELL_GRID / 4);       // 9
@@ -513,6 +539,10 @@ export class ChunkPool {
 
     for (let i = 0; i < toBuild.length; i++) {
       const dynOff = i * UNIFORM_ALIGN;
+
+      pass.setPipeline(this.columnsPipeline);
+      pass.setBindGroup(0, this.densityBG, [dynOff]);
+      pass.dispatchWorkgroups(densityGroups, densityGroups, 1);
 
       pass.setPipeline(this.densityPipeline);
       pass.setBindGroup(0, this.densityBG, [dynOff]);
@@ -533,12 +563,35 @@ export class ChunkPool {
     pass.end();
   }
 
-  // Update per-slot camera-relative draw uniforms, advance chunk spawn fades, & frustum-cull active chunks
-  prepareDrawList(originChunkX, originChunkY, originChunkZ, frustumPlanes, dt = 0.016) {
-    const visible = [];
+  // Update per-slot camera-relative draw uniforms, advance chunk spawn fades, frustum-cull,
+  // and split opaque (Early-Z, sorted front-to-back) vs fading terrain chunks
+  prepareDrawList(
+    originChunkX,
+    originChunkY,
+    originChunkZ,
+    frustumPlanes,
+    dt = 0.016,
+    camLocal = [0, 0, 0],
+    fogEnd = 390.0,
+    forward = [0, 0, -1],
+    sunDir = [0, 1, 0]
+  ) {
+    const visibleOpaque = [];
+    const visibleFade = [];
     const instVisible = [];
     const shadowVisible = [];
+    let anyWaterChunk = false;
     const fadeStep = dt / CHUNK_FADE_DURATION;
+    // Any chunk whose farthest corner lies strictly inside (fogEnd - 6 m) needs zero Bayer distance-fade discard
+    const opaqueSafeDist = Math.max(0.0, fogEnd - 50.0);
+    const opaqueSafeDistSq = opaqueSafeDist * opaqueSafeDist;
+
+    const fLen = Math.hypot(forward[0], forward[2]) || 1.0;
+    const fwdX = forward[0] / fLen;
+    const fwdZ = forward[2] / fLen;
+    const sLen = Math.hypot(sunDir[0], sunDir[2]);
+    const sunX = sLen > 0.01 ? sunDir[0] / sLen : 0.0;
+    const sunZ = sLen > 0.01 ? sunDir[2] / sLen : 0.0;
 
     for (const entry of this.active.values()) {
       if (entry.fade < 1.0) {
@@ -565,15 +618,31 @@ export class ChunkPool {
       const cy = oy + CHUNK_WORLD_SIZE * 0.5;
       const cz = oz + CHUNK_WORLD_SIZE * 0.5;
 
-      // Shadow caster inclusion (within ~195 m horizontally of camera origin)
-      if (cx * cx + cz * cz < 195.0 * 195.0) {
-        shadowVisible.push(entry);
+      const dx = cx - camLocal[0];
+      const dy = cy - camLocal[1];
+      const dz = cz - camLocal[2];
+      const horizSq = dx * dx + dz * dz;
+
+      // Shadow caster inclusion: within ~195 m horizontally; only skip rear chunks that are also downwind of the sun
+      // so tall peaks behind the camera at low sun still cast long dawn/dusk shadows into view!
+      if (horizSq < 195.0 * 195.0) {
+        const aheadM = dx * fwdX + dz * fwdZ;
+        const sunSideM = dx * sunX + dz * sunZ;
+        if (horizSq < 90.0 * 90.0 || aheadM > -85.0 || sunSideM > -45.0) {
+          shadowVisible.push(entry);
+        }
       }
 
       const inTerrainFrustum = sphereInFrustum(cx, cy, cz, 44.0, frustumPlanes);
       if (inTerrainFrustum) {
-        const item = { ...entry, ox, oy, oz };
-        visible.push(item);
+        const distSq = dx * dx + dy * dy + dz * dz;
+        const item = { ...entry, ox, oy, oz, distSq };
+        if (entry.hasWater) anyWaterChunk = true;
+        if (entry.fade >= 0.999 && distSq < opaqueSafeDistSq) {
+          visibleOpaque.push(item);
+        } else {
+          visibleFade.push(item);
+        }
         instVisible.push(item);
       } else if (sphereInFrustum(cx, cy, cz, 84.0, frustumPlanes)) {
         // Wider 84 m sphere keeps elevated & orbiting creatures visible even after their parent ground chunk passes below/behind camera
@@ -581,11 +650,14 @@ export class ChunkPool {
       }
     }
 
+    // Front-to-back sort maximizes hardware Early-Z culling on opaque terrain chunks
+    visibleOpaque.sort((a, b) => a.distSq - b.distSq);
+
     if (this.active.size > 0) {
       this.device.queue.writeBuffer(this.chunkDrawUniformBuffer, 0, this._chunkDrawCpu);
     }
 
-    return { visible, instVisible, shadowVisible };
+    return { visibleOpaque, visibleFade, instVisible, shadowVisible, anyWaterChunk };
   }
 }
 

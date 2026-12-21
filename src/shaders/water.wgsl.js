@@ -96,6 +96,34 @@ fn vs_water(v: WaterVSIn) -> WaterVSOut {
   return out;
 }
 
+// Analytical 2D value noise gradient (x=val, y=dn/dx, z=dn/dz) — 3x fewer hashes than 3-tap finite diff
+fn noise2DGrad(x: f32, z: f32, seed: u32) -> vec3<f32> {
+  let fx0 = floor(x);
+  let fz0 = floor(z);
+  let ix = i32(fx0);
+  let iz = i32(fz0);
+  let tx = x - fx0;
+  let tz = z - fz0;
+  let ux = fadeCurve(tx);
+  let uz = fadeCurve(tz);
+  let dux = fadeDeriv(tx);
+  let duz = fadeDeriv(tz);
+
+  let a = hashToSigned(hash2i(ix,     iz,     seed));
+  let b = hashToSigned(hash2i(ix + 1, iz,     seed));
+  let c = hashToSigned(hash2i(ix,     iz + 1, seed));
+  let d = hashToSigned(hash2i(ix + 1, iz + 1, seed));
+
+  let k1 = b - a;
+  let k2 = c - a;
+  let k3 = a - b - c + d;
+  return vec3<f32>(
+    a + k1 * ux + k2 * uz + k3 * ux * uz,
+    dux * (k1 + k3 * uz),
+    duz * (k2 + k3 * ux)
+  );
+}
+
 // Multi-octave analytical wave surface gradient (crisp swells + cross-ripples, distance-filtered against aliasing)
 fn evalWaterNormal(relXZ: vec2<f32>, waveXZ: vec2<f32>, originXZ: vec2<i32>, t: f32, dist: f32, shallowAtten: f32) -> vec3<f32> {
   var gx: f32 = 0.0;
@@ -132,23 +160,23 @@ fn evalWaterNormal(relXZ: vec2<f32>, waveXZ: vec2<f32>, originXZ: vec2<i32>, t: 
     gz = gz + d5.y * c5 + d6.y * c6;
   }
 
-  // Fine capillary wind shimmer via 2D procedural noise finite difference
+  // Fine capillary wind shimmer via analytical 2D noise gradient (2 noise evaluations instead of 6)
   if (fineFade > 0.01) {
     let pA = waveXZ * 0.62 + vec2<f32>(t * 0.65, -t * 0.48);
     let pB = waveXZ * 1.32 + vec2<f32>(-t * 0.82, t * 0.74);
-    let eps: f32 = 0.14;
-    let n0 = noise2D(pA.x, pA.y, 8231u) * 0.62 + noise2D(pB.x, pB.y, 4421u) * 0.38;
-    let nx = noise2D(pA.x + eps, pA.y, 8231u) * 0.62 + noise2D(pB.x + eps, pB.y, 4421u) * 0.38;
-    let nz = noise2D(pA.x, pA.y + eps, 8231u) * 0.62 + noise2D(pB.x, pB.y + eps, 4421u) * 0.38;
-    gx = gx + ((nx - n0) / eps) * (0.072 * fineFade);
-    gz = gz + ((nz - n0) / eps) * (0.072 * fineFade);
+    let gA = noise2DGrad(pA.x, pA.y, 8231u);
+    let gB = noise2DGrad(pB.x, pB.y, 4421u);
+    let wF = 0.072 * fineFade;
+    gx = gx + (gA.y * (0.62 * 0.62) + gB.y * (0.38 * 1.32)) * wF;
+    gz = gz + (gA.z * (0.62 * 0.62) + gB.z * (0.38 * 1.32)) * wF;
   }
 
   return normalize(vec3<f32>(-gx, 1.0, -gz));
 }
 
-fn sampleWaterShadow(relPos: vec3<f32>) -> f32 {
-  if (u.fogColor.w < 0.5) {
+// Fast 4-tap bilinear PCF shadow sampling for rippling ocean water
+fn sampleWaterShadow(relPos: vec3<f32>, dist: f32) -> f32 {
+  if (u.fogColor.w < 0.5 || dist > 178.0) {
     return 1.0;
   }
   let biasedPos = relPos + vec3<f32>(0.0, 0.35, 0.0) + u.sunDir.xyz * 0.35;
@@ -162,17 +190,15 @@ fn sampleWaterShadow(relPos: vec3<f32>) -> f32 {
     return 1.0;
   }
 
-  let texSize = vec2<f32>(textureDimensions(shadowMap));
-  let texel = 1.0 / texSize;
+  let texel = 1.0 / vec2<f32>(textureDimensions(shadowMap));
+  let o = texel * 1.15;
+  let dRef = depth - 0.0018;
   var sum: f32 = 0.0;
-  for (var dy: i32 = -1; dy <= 1; dy = dy + 1) {
-    for (var dx: i32 = -1; dx <= 1; dx = dx + 1) {
-      let off = vec2<f32>(f32(dx), f32(dy)) * texel * 1.4;
-      let sampleUV = clamp(uv + off, vec2<f32>(0.0), vec2<f32>(1.0));
-      sum = sum + textureSampleCompareLevel(shadowMap, shadowSampler, sampleUV, depth - 0.0018);
-    }
-  }
-  let shadow = sum / 9.0;
+  sum = sum + textureSampleCompareLevel(shadowMap, shadowSampler, clamp(uv + vec2<f32>(-o.x, -o.y), vec2<f32>(0.0), vec2<f32>(1.0)), dRef);
+  sum = sum + textureSampleCompareLevel(shadowMap, shadowSampler, clamp(uv + vec2<f32>( o.x, -o.y), vec2<f32>(0.0), vec2<f32>(1.0)), dRef);
+  sum = sum + textureSampleCompareLevel(shadowMap, shadowSampler, clamp(uv + vec2<f32>(-o.x,  o.y), vec2<f32>(0.0), vec2<f32>(1.0)), dRef);
+  sum = sum + textureSampleCompareLevel(shadowMap, shadowSampler, clamp(uv + vec2<f32>( o.x,  o.y), vec2<f32>(0.0), vec2<f32>(1.0)), dRef);
+  let shadow = sum * 0.25;
   let fade = smoothstep(0.84, 0.99, edgeDist);
   return mix(shadow, 1.0, fade);
 }
@@ -186,13 +212,9 @@ fn reconstructRelPos(uv: vec2<f32>, depth: f32) -> vec3<f32> {
 
 @fragment
 fn fs_water(in: WaterVSOut) -> @location(0) vec4<f32> {
+  // Foreground rock/sea-stack occlusion is already culled by hardware Early-Z (depthReadOnly: true, depthCompare: 'less')
   let px = vec2<i32>(in.clipPos.xy);
   let sceneDepth = textureLoad(sceneDepthTex, px, 0);
-
-  // Manual exact depth test: discard water occluded by foreground rock, sea stacks, arches, or creatures
-  if (in.clipPos.z >= sceneDepth) {
-    discard;
-  }
 
   let isSkyBehind = sceneDepth >= 0.9994;
   // Never bleed water through unloaded or dither-fading distant dry land hills
@@ -221,19 +243,21 @@ fn fs_water(in: WaterVSOut) -> @location(0) vec4<f32> {
 
   // Subtle depth-safe screen-space refraction for crisp underwater reef/kelp/swimmer visibility
   let refrStrength = 0.015 * smoothstep(0.08, 1.8, vertDepth) * (1.0 - smoothstep(25.0, 150.0, dist));
-  var refrUV = clamp(screenUV + nrm.xz * refrStrength, vec2<f32>(0.001), vec2<f32>(0.999));
-  let refrPx = vec2<i32>(clamp(refrUV * u.screenParams.xy, vec2<f32>(0.0), u.screenParams.xy - vec2<f32>(1.0)));
-  let refrDepth = textureLoad(sceneDepthTex, refrPx, 0);
-  if (refrDepth <= in.clipPos.z) {
-    // Prevent above-water sea stacks from bleeding into underwater refraction
-    refrUV = screenUV;
+  var refrUV = screenUV;
+  if (refrStrength > 0.0005 && !isSkyBehind) {
+    let candUV = clamp(screenUV + nrm.xz * refrStrength, vec2<f32>(0.001), vec2<f32>(0.999));
+    let refrPx = vec2<i32>(clamp(candUV * u.screenParams.xy, vec2<f32>(0.0), u.screenParams.xy - vec2<f32>(1.0)));
+    let refrDepth = textureLoad(sceneDepthTex, refrPx, 0);
+    if (refrDepth > in.clipPos.z) {
+      refrUV = candUV;
+    }
   }
   let seabedColor = textureSampleLevel(sceneColorTex, linSampler, refrUV, 0.0).rgb;
 
   // Physical Beer-Lambert depth absorption: clear turquoise shallows -> deep abyssal sapphire trenches
   let daylight = cel.env.x;
   let nightVis = cel.env.z;
-  let shadow = sampleWaterShadow(in.relPos);
+  let shadow = sampleWaterShadow(in.relPos, dist);
 
   // Extinction coefficients: red absorbs fastest, green intermediate, blue penetrates deepest
   let opticalDepth = min(rayWaterDist * 0.72 + vertDepth * 0.45, 36.0);
@@ -251,8 +275,6 @@ fn fs_water(in: WaterVSOut) -> @location(0) vec4<f32> {
   let sss = vec3<f32>(0.04, 0.56, 0.62) * (sunBacklit * in.waveCrest * 0.65 * shadow * (0.35 + 0.65 * daylight));
 
   // Combine refracted underwater scene (reefs, kelp, glowing coral, swimmers) with absorbed ocean body.
-  // If seabed behind shallow water is still streaming or Bayer-fading (isSkyBehind), use a smooth sunlit
-  // shallow-floor fallback instead of snapping abruptly to dark deepAbyss (eliminates chunk-edge water seams).
   let fallbackFloor = mix(u.ambientGround.rgb * 1.45 + u.sunTint.rgb * (0.55 * daylight), bodyCol, smoothstep(0.6, 8.5, vertDepth));
   let fallbackWater = fallbackFloor * transmittance + bodyCol * (1.0 - transmittance);
   let underwaterVis = select(1.0, 0.0, isSkyBehind);
@@ -263,7 +285,6 @@ fn fs_water(in: WaterVSOut) -> @location(0) vec4<f32> {
   let reflectDir = reflect(viewDir, nrm);
   let clampedRefl = normalize(vec3<f32>(reflectDir.x, max(0.015, reflectDir.y), reflectDir.z));
   var skyRefl = evalSkyBackdrop(clampedRefl, u, cel);
-  // Subtle starlight shimmer in nighttime water reflections
   skyRefl = skyRefl + u.skyHorizon.rgb * (0.08 * (1.0 - ndv));
 
   waterCol = mix(waterCol, skyRefl, fresnel * 0.88);
@@ -307,24 +328,30 @@ fn fs_water(in: WaterVSOut) -> @location(0) vec4<f32> {
   }
   waterCol = waterCol + specAccum;
 
-  // Animated lapping shoreline foam where ocean meets coastlines, islets, sea stacks & sea-beacons
+  // Animated lapping shoreline foam — strictly gated to actual shallow shorelines within foam distance
   let foamDistFade = 1.0 - smoothstep(85.0, u.fogParams.y * 0.85, dist);
-  let foamNoise = fbm2D(in.waveXZ.x * 0.38 + t * 0.14, in.waveXZ.y * 0.38 - t * 0.12, 6719u, 3);
-  let shoreBand = (1.0 - smoothstep(0.0, 1.75, vertDepth)) * select(1.0, 0.0, isSkyBehind);
-  let lapWave = sin(vertDepth * 6.8 - t * 2.6 + foamNoise * 4.2) * 0.5 + 0.5;
-  let edgeContact = (1.0 - smoothstep(0.0, 0.55, vertDepth)) * smoothstep(-0.35, 0.35, foamNoise + 0.28);
-  let foamMask = clamp(edgeContact * 0.78 + shoreBand * smoothstep(0.36, 0.80, lapWave + foamNoise * 0.42) * 0.76, 0.0, 1.0) * foamDistFade;
-  let foamLit = (vec3<f32>(0.76, 0.90, 0.96) * (u.ambientSky.rgb * 1.05 + u.sunTint.rgb * (0.90 * shadow * daylight + 0.14)));
-  waterCol = mix(waterCol, foamLit, foamMask * 0.80);
+  var foamMask: f32 = 0.0;
+  if (foamDistFade > 0.005 && !isSkyBehind && vertDepth < 2.1) {
+    let foamNoise = fbm2D(in.waveXZ.x * 0.38 + t * 0.14, in.waveXZ.y * 0.38 - t * 0.12, 6719u, 3);
+    let shoreBand = 1.0 - smoothstep(0.0, 1.75, vertDepth);
+    let lapWave = sin(vertDepth * 6.8 - t * 2.6 + foamNoise * 4.2) * 0.5 + 0.5;
+    let edgeContact = (1.0 - smoothstep(0.0, 0.55, vertDepth)) * smoothstep(-0.35, 0.35, foamNoise + 0.28);
+    foamMask = clamp(edgeContact * 0.78 + shoreBand * smoothstep(0.36, 0.80, lapWave + foamNoise * 0.42) * 0.76, 0.0, 1.0) * foamDistFade;
+    let foamLit = vec3<f32>(0.76, 0.90, 0.96) * (u.ambientSky.rgb * 1.05 + u.sunTint.rgb * (0.90 * shadow * daylight + 0.14));
+    waterCol = mix(waterCol, foamLit, foamMask * 0.80);
+  }
 
-  // Bioluminescent abyssal plankton shimmer (luminous cyan surf & drifting midnight sea-glow!)
-  let bioPatch = smoothstep(0.05, 0.62, fbm2D(in.waveXZ.x * 0.022 + t * 0.02, in.waveXZ.y * 0.022 - t * 0.015, 9127u, 2));
-  let bioSparkle = smoothstep(0.30, 0.78, noise2D(in.waveXZ.x * 0.45 - t * 0.35, in.waveXZ.y * 0.45 + t * 0.28, 3541u));
-  let bioTime = 0.22 + nightVis * 1.15 + cel.env.y * 0.45;
-  let bioShore = foamMask * (0.45 + 0.55 * bioPatch) * 0.65;
-  let bioCrest = pow(in.waveCrest, 2.2) * bioPatch * (0.35 + 0.65 * bioSparkle) * 0.38;
-  let bioCol = vec3<f32>(0.08, 0.88, 1.00);
-  waterCol = waterCol + bioCol * ((bioShore + bioCrest) * bioTime * (1.0 - smoothstep(90.0, 290.0, dist)));
+  // Bioluminescent abyssal plankton shimmer — skipped beyond fade distance
+  let bioDistFade = 1.0 - smoothstep(90.0, 290.0, dist);
+  if (bioDistFade > 0.005) {
+    let bioPatch = smoothstep(0.05, 0.62, fbm2D(in.waveXZ.x * 0.022 + t * 0.02, in.waveXZ.y * 0.022 - t * 0.015, 9127u, 2));
+    let bioSparkle = smoothstep(0.30, 0.78, noise2D(in.waveXZ.x * 0.45 - t * 0.35, in.waveXZ.y * 0.45 + t * 0.28, 3541u));
+    let bioTime = 0.22 + nightVis * 1.15 + cel.env.y * 0.45;
+    let bioShore = foamMask * (0.45 + 0.55 * bioPatch) * 0.65;
+    let bioCrest = pow(in.waveCrest, 2.2) * bioPatch * (0.35 + 0.65 * bioSparkle) * 0.38;
+    let bioCol = vec3<f32>(0.08, 0.88, 1.00);
+    waterCol = waterCol + bioCol * ((bioShore + bioCrest) * bioTime * bioDistFade);
+  }
 
   // Seamless sky-matched aerial perspective & horizon dissolve
   waterCol = applyAerialFog(waterCol, dist, viewDir, in.worldY, u, cel);

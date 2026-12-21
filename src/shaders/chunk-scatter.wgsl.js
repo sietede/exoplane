@@ -43,7 +43,7 @@ fn scatterProps(@builtin(global_invocation_id) gid: vec3<u32>) {
     return;
   }
 
-  let nrm = v.normalAndBiome.xyz;
+  let nrm = unpackNormalOct(v.packedData.x);
   let seed = buildParams.extra.x;
   let biomeCount = buildParams.extra.y;
   if (biomeCount == 0u) {
@@ -63,17 +63,23 @@ fn scatterProps(@builtin(global_invocation_id) gid: vec3<u32>) {
   let groveMask = smoothstep(-0.18, 0.52, groveRaw);
   let clumpMult = 0.08 + groveMask * 1.65;
 
-  // Probabilistic 4-way biome pick lets flora & ambient life intermingle organically across biome borders
-  let bl = evalBiomeBlend(wxM, wzM, seed, biomeCount);
+  // Probabilistic 4-way biome pick directly from baked vertex biome blend (zero redundant Voronoi!)
+  let pIds = v.packedData.y;
+  let pWts = v.packedData.z;
+  let w0 = f32(pWts & 0xFFu) * (1.0 / 255.0);
+  let w1 = f32((pWts >> 8u) & 0xFFu) * (1.0 / 255.0);
+  let w2 = f32((pWts >> 16u) & 0xFFu) * (1.0 / 255.0);
+  let w3 = max(0.0, 1.0 - w0 - w1 - w2);
+  let invW = 1.0 / max(w0 + w1 + w2 + w3, 1e-5);
   let bRoll = hashToFloat01(hash3i(vx, vy, vz, seed ^ 0x6C8E9CF5u));
-  var chosenB = bl.b0;
-  if (bRoll > bl.w0) {
-    if (bRoll <= bl.w0 + bl.w1) {
-      chosenB = bl.b1;
-    } else if (bRoll <= bl.w0 + bl.w1 + bl.w2) {
-      chosenB = bl.b2;
+  var chosenB = pIds & 0xFFu;
+  if (bRoll > w0 * invW) {
+    if (bRoll <= (w0 + w1) * invW) {
+      chosenB = (pIds >> 8u) & 0xFFu;
+    } else if (bRoll <= (w0 + w1 + w2) * invW) {
+      chosenB = (pIds >> 16u) & 0xFFu;
     } else {
-      chosenB = bl.b3;
+      chosenB = (pIds >> 24u) & 0xFFu;
     }
   }
   chosenB = min(chosenB, biomeCount - 1u);
