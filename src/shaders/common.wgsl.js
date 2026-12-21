@@ -2,7 +2,7 @@
 // grounded 3D SDF density, and atmospheric fog helpers.
 // Exact mathematical mirror of src/seed.js, src/biomes/index.js, and src/world/density.js.
 
-import { MAX_SUNS, MAX_MOONS, SEA_LEVEL } from '../config.js';
+import { MAX_SUNS, MAX_MOONS, SEA_LEVEL, BIOME_CELL_SIZE_MIN, BIOME_CELL_SIZE_MAX } from '../config.js';
 
 const WGSL_SUN_SLOTS = Math.max(1, MAX_SUNS);
 const WGSL_MOON_SLOTS = Math.max(1, MAX_MOONS);
@@ -14,7 +14,8 @@ const CELL_GRID: u32 = 33u;
 const VOXEL_SIZE: f32 = 1.5;
 const CHUNK_WORLD_SIZE: f32 = 48.0;
 const SEA_LEVEL: f32 = ${SEA_LEVEL.toFixed(1)};
-const BIOME_CELL_SIZE: f32 = 1040.0;
+const BIOME_CELL_SIZE_MIN: f32 = ${BIOME_CELL_SIZE_MIN.toFixed(1)};
+const BIOME_CELL_SIZE_MAX: f32 = ${BIOME_CELL_SIZE_MAX.toFixed(1)};
 const MAX_VERTS_PER_SLOT: u32 = 9216u;
 const MAX_INDICES_PER_SLOT: u32 = 49152u;
 const MAX_INSTANCES_PER_SLOT: u32 = 512u;
@@ -329,14 +330,20 @@ fn pickCellBiome(rx: i32, rz: i32, seed: u32, biomeCount: u32) -> u32 {
   return bestIdx;
 }
 
+fn evalBiomeCellSize(seed: u32) -> f32 {
+  let h = pcg32(seed ^ 0x5EEDB10Eu);
+  return BIOME_CELL_SIZE_MIN + hashToFloat01(h) * (BIOME_CELL_SIZE_MAX - BIOME_CELL_SIZE_MIN);
+}
+
 fn evalBiomeBlend(wx: f32, wz: f32, seed: u32, biomeCount: u32) -> BiomeBlend {
-  let warpFreq: f32 = 0.00036;
-  let warpAmp: f32 = 370.0;
+  let cellSize = evalBiomeCellSize(seed);
+  let warpFreq: f32 = 0.3744 / cellSize;
+  let warpAmp: f32 = 0.3558 * cellSize;
   let px = wx + fbm2D(wx * warpFreq, wz * warpFreq, seed ^ 0x051A7F31u, 2) * warpAmp;
   let pz = wz + fbm2D(wx * warpFreq + 31.7, wz * warpFreq - 19.3, seed ^ 0x09B2E41Du, 2) * warpAmp;
 
-  let gx = i32(floor(px / BIOME_CELL_SIZE));
-  let gz = i32(floor(pz / BIOME_CELL_SIZE));
+  let gx = i32(floor(px / cellSize));
+  let gz = i32(floor(pz / cellSize));
 
   var scores: array<f32, 16>;
   var bids: array<u32, 16>;
@@ -351,9 +358,9 @@ fn evalBiomeBlend(wx: f32, wz: f32, seed: u32, biomeCount: u32) -> BiomeBlend {
       let hB = hash2i(cx, cz, seed ^ 0x2468ACE1u);
       let hR = hash2i(cx, cz, seed ^ 0x7F4A7C15u);
 
-      let sx = (f32(cx) + 0.15 + 0.70 * hashToFloat01(hA)) * BIOME_CELL_SIZE;
-      let sz = (f32(cz) + 0.15 + 0.70 * hashToFloat01(hB)) * BIOME_CELL_SIZE;
-      let rr = pow(hashToFloat01(hR), 1.35) * 0.58 * BIOME_CELL_SIZE;
+      let sx = (f32(cx) + 0.15 + 0.70 * hashToFloat01(hA)) * cellSize;
+      let sz = (f32(cz) + 0.15 + 0.70 * hashToFloat01(hB)) * cellSize;
+      let rr = pow(hashToFloat01(hR), 1.35) * 0.58 * cellSize;
 
       let ddx = px - sx;
       let ddz = pz - sz;
@@ -365,8 +372,8 @@ fn evalBiomeBlend(wx: f32, wz: f32, seed: u32, biomeCount: u32) -> BiomeBlend {
     }
   }
 
-  // Compact C1 smoothstep kernel (~140 m wide transition strip; strictly 0 before cells leave 4x4 window)
-  let blendWidth: f32 = 280.0 * BIOME_CELL_SIZE;
+  // Compact C1 smoothstep kernel (~120-175 m wide transition strip; strictly 0 before cells leave 4x4 window)
+  let blendWidth: f32 = (180.0 + 0.095 * cellSize) * cellSize;
   var ids = array<u32, 4>(0u, 0u, 0u, 0u);
   var ws = array<f32, 4>(0.0, 0.0, 0.0, 0.0);
   var used: u32 = 0u;

@@ -334,7 +334,8 @@ const MAX_VISIBLE_PER_MESH = 6144;
 
 // Terrain & biome macro geometry
 const SEA_LEVEL = 0.0;           // global ocean surface altitude (m)
-const BIOME_CELL_SIZE = 1040.0; // meters (before variable power-radius & domain warping)
+const BIOME_CELL_SIZE_MIN = 700.0;  // meters (mosaic worlds — rapid biome shifts)
+const BIOME_CELL_SIZE_MAX = 1850.0; // meters (continental worlds — vast sweeping expanses)
 const STRUCTURE_CELL_SIZE = 220.0; // sparse deterministic POI grid spacing (m)
 const PLAYER_RADIUS = 2.2; // meters (SDF collision sphere)
 
@@ -425,7 +426,7 @@ const MAX_SUNS = 1;
 const MAX_MOONS = 1;
 const DAY_CYCLE_DEFAULT_SECONDS = 2400.0; // baseline ~40-min alien day at 1x (10x = ~4-min cycle)
 
-__exp.CHUNK_VOXELS = CHUNK_VOXELS; __exp.DENSITY_GRID = DENSITY_GRID; __exp.CELL_GRID = CELL_GRID; __exp.VOXEL_SIZE = VOXEL_SIZE; __exp.CHUNK_WORLD_SIZE = CHUNK_WORLD_SIZE; __exp.MIN_CHUNK_Y = MIN_CHUNK_Y; __exp.MAX_CHUNK_Y = MAX_CHUNK_Y; __exp.MAX_VERTS_PER_SLOT = MAX_VERTS_PER_SLOT; __exp.MAX_INDICES_PER_SLOT = MAX_INDICES_PER_SLOT; __exp.MAX_INSTANCES_PER_SLOT = MAX_INSTANCES_PER_SLOT; __exp.MAX_VISIBLE_PER_MESH = MAX_VISIBLE_PER_MESH; __exp.SEA_LEVEL = SEA_LEVEL; __exp.BIOME_CELL_SIZE = BIOME_CELL_SIZE; __exp.STRUCTURE_CELL_SIZE = STRUCTURE_CELL_SIZE; __exp.PLAYER_RADIUS = PLAYER_RADIUS; __exp.MAX_FLIGHT_SPEED = MAX_FLIGHT_SPEED; __exp.MIN_FLIGHT_SPEED = MIN_FLIGHT_SPEED; __exp.DEFAULT_CRUISE_SPEED = DEFAULT_CRUISE_SPEED; __exp.MAX_YAW_RATE = MAX_YAW_RATE; __exp.MAX_PITCH_RATE = MAX_PITCH_RATE; __exp.ALTITUDE_LIMITS = ALTITUDE_LIMITS; __exp.VIEW_DISTANCES = VIEW_DISTANCES; __exp.QUALITY_PRESETS = QUALITY_PRESETS; __exp.MAX_SUNS = MAX_SUNS; __exp.MAX_MOONS = MAX_MOONS; __exp.DAY_CYCLE_DEFAULT_SECONDS = DAY_CYCLE_DEFAULT_SECONDS;
+__exp.CHUNK_VOXELS = CHUNK_VOXELS; __exp.DENSITY_GRID = DENSITY_GRID; __exp.CELL_GRID = CELL_GRID; __exp.VOXEL_SIZE = VOXEL_SIZE; __exp.CHUNK_WORLD_SIZE = CHUNK_WORLD_SIZE; __exp.MIN_CHUNK_Y = MIN_CHUNK_Y; __exp.MAX_CHUNK_Y = MAX_CHUNK_Y; __exp.MAX_VERTS_PER_SLOT = MAX_VERTS_PER_SLOT; __exp.MAX_INDICES_PER_SLOT = MAX_INDICES_PER_SLOT; __exp.MAX_INSTANCES_PER_SLOT = MAX_INSTANCES_PER_SLOT; __exp.MAX_VISIBLE_PER_MESH = MAX_VISIBLE_PER_MESH; __exp.SEA_LEVEL = SEA_LEVEL; __exp.BIOME_CELL_SIZE_MIN = BIOME_CELL_SIZE_MIN; __exp.BIOME_CELL_SIZE_MAX = BIOME_CELL_SIZE_MAX; __exp.STRUCTURE_CELL_SIZE = STRUCTURE_CELL_SIZE; __exp.PLAYER_RADIUS = PLAYER_RADIUS; __exp.MAX_FLIGHT_SPEED = MAX_FLIGHT_SPEED; __exp.MIN_FLIGHT_SPEED = MIN_FLIGHT_SPEED; __exp.DEFAULT_CRUISE_SPEED = DEFAULT_CRUISE_SPEED; __exp.MAX_YAW_RATE = MAX_YAW_RATE; __exp.MAX_PITCH_RATE = MAX_PITCH_RATE; __exp.ALTITUDE_LIMITS = ALTITUDE_LIMITS; __exp.VIEW_DISTANCES = VIEW_DISTANCES; __exp.QUALITY_PRESETS = QUALITY_PRESETS; __exp.MAX_SUNS = MAX_SUNS; __exp.MAX_MOONS = MAX_MOONS; __exp.DAY_CYCLE_DEFAULT_SECONDS = DAY_CYCLE_DEFAULT_SECONDS;
 },
 /* src/seed.js */
 1: (__req, __exp) => {
@@ -1773,8 +1774,8 @@ const crystalShatter = __req(4).default;
 const ochreArches = __req(5).default;
 const veridianMist = __req(6).default;
 const abyssalOcean = __req(7).default;
-const { BIOME_CELL_SIZE } = __req(0);
-const { fnv1a32, hash2i, hash3i, hashToFloat01, fbm2D } = __req(1);
+const { BIOME_CELL_SIZE_MIN, BIOME_CELL_SIZE_MAX } = __req(0);
+const { fnv1a32, pcg32, hash2i, hash3i, hashToFloat01, fbm2D } = __req(1);
 
 // Register all biome plugins here — no shader changes required when adding more!
 const REGISTERED_BIOMES = [
@@ -1976,16 +1977,23 @@ function pickCellBiome(rx, rz, seed) {
   return bestIdx;
 }
 
+// Deterministic per-seed base Voronoi cell spacing (700 m mosaic worlds .. 1,850 m continental worlds)
+function evalBiomeCellSize(seed) {
+  const h = pcg32(((seed >>> 0) ^ 0x5EEDB10E) >>> 0);
+  return BIOME_CELL_SIZE_MIN + hashToFloat01(h) * (BIOME_CELL_SIZE_MAX - BIOME_CELL_SIZE_MIN);
+}
+
 // Domain-Warped 4x4 Power Diagram (Laguerre-Voronoi) biome blend evaluator (exact CPU mirror of WGSL).
 // Compact C1 smoothstep kernel over 16 neighbors + 4-way deduplicated sorting => ZERO boundary discontinuities.
 function evalBiomeBlend(wx, wz, seed) {
-  const warpFreq = 0.00036;
-  const warpAmp = 370.0;
+  const cellSize = evalBiomeCellSize(seed);
+  const warpFreq = 0.3744 / cellSize;
+  const warpAmp = 0.3558 * cellSize;
   const px = wx + fbm2D(wx * warpFreq, wz * warpFreq, (seed ^ 0x51A7F31) >>> 0, 2) * warpAmp;
   const pz = wz + fbm2D(wx * warpFreq + 31.7, wz * warpFreq - 19.3, (seed ^ 0x9B2E41D) >>> 0, 2) * warpAmp;
 
-  const gx = Math.floor(px / BIOME_CELL_SIZE);
-  const gz = Math.floor(pz / BIOME_CELL_SIZE);
+  const gx = Math.floor(px / cellSize);
+  const gz = Math.floor(pz / cellSize);
 
   const scores = new Float64Array(16);
   const bids = new Int32Array(16);
@@ -2000,11 +2008,11 @@ function evalBiomeBlend(wx, wz, seed) {
       const hB = hash2i(cx, cz, (seed ^ 0x2468ACE1) >>> 0);
       const hR = hash2i(cx, cz, (seed ^ 0x7F4A7C15) >>> 0);
 
-      const sx = (cx + 0.15 + 0.70 * hashToFloat01(hA)) * BIOME_CELL_SIZE;
-      const sz = (cz + 0.15 + 0.70 * hashToFloat01(hB)) * BIOME_CELL_SIZE;
+      const sx = (cx + 0.15 + 0.70 * hashToFloat01(hA)) * cellSize;
+      const sz = (cz + 0.15 + 0.70 * hashToFloat01(hB)) * cellSize;
 
-      // Skewed power radius creates highly variable biome areas (~300 m pockets to 4+ km expanses)
-      const rr = Math.pow(hashToFloat01(hR), 1.35) * 0.58 * BIOME_CELL_SIZE;
+      // Skewed power radius creates wide biome size variety (~200 m pockets up to 5+ km fused regions)
+      const rr = Math.pow(hashToFloat01(hR), 1.35) * 0.58 * cellSize;
       const ddx = px - sx;
       const ddz = pz - sz;
       const sc = ddx * ddx + ddz * ddz - rr * rr;
@@ -2015,8 +2023,8 @@ function evalBiomeBlend(wx, wz, seed) {
     }
   }
 
-  // Compact C1 smoothstep kernel (~140 m wide transition strip; strictly 0 before cells leave 4x4 window)
-  const blendWidth = 280.0 * BIOME_CELL_SIZE;
+  // Compact C1 smoothstep kernel (~120-175 m wide transition strip; strictly 0 before cells leave 4x4 window)
+  const blendWidth = (180.0 + 0.095 * cellSize) * cellSize;
   const ids = [0, 0, 0, 0];
   const ws = [0.0, 0.0, 0.0, 0.0];
   let used = 0;
@@ -2087,7 +2095,7 @@ function blendAtmosphere(blend) {
   };
 }
 
-__exp.REGISTERED_BIOMES = REGISTERED_BIOMES; __exp.BIOME_GPU_STRIDE_FLOATS = BIOME_GPU_STRIDE_FLOATS; __exp.RULE_GPU_STRIDE_FLOATS = RULE_GPU_STRIDE_FLOATS; __exp.packBiomesForGpu = packBiomesForGpu; __exp.pickCellBiome = pickCellBiome; __exp.evalBiomeBlend = evalBiomeBlend; __exp.blendAtmosphere = blendAtmosphere;
+__exp.REGISTERED_BIOMES = REGISTERED_BIOMES; __exp.BIOME_GPU_STRIDE_FLOATS = BIOME_GPU_STRIDE_FLOATS; __exp.RULE_GPU_STRIDE_FLOATS = RULE_GPU_STRIDE_FLOATS; __exp.packBiomesForGpu = packBiomesForGpu; __exp.pickCellBiome = pickCellBiome; __exp.evalBiomeCellSize = evalBiomeCellSize; __exp.evalBiomeBlend = evalBiomeBlend; __exp.blendAtmosphere = blendAtmosphere;
 },
 /* src/world/mesh-handle.js */
 9: (__req, __exp) => {
@@ -3889,7 +3897,7 @@ __exp.registerAllStructures = registerAllStructures; __exp.gatherNearbyStructure
 // Shared WGSL structs, integer lattice hashes, 2D/3D noise, Rendezvous Power-Voronoi,
 // grounded 3D SDF density, and atmospheric fog helpers.
 // Exact mathematical mirror of src/seed.js, src/biomes/index.js, and src/world/density.js.
-const { MAX_SUNS, MAX_MOONS, SEA_LEVEL } = __req(0);
+const { MAX_SUNS, MAX_MOONS, SEA_LEVEL, BIOME_CELL_SIZE_MIN, BIOME_CELL_SIZE_MAX } = __req(0);
 
 const WGSL_SUN_SLOTS = Math.max(1, MAX_SUNS);
 const WGSL_MOON_SLOTS = Math.max(1, MAX_MOONS);
@@ -3900,7 +3908,8 @@ const CELL_GRID: u32 = 33u;
 const VOXEL_SIZE: f32 = 1.5;
 const CHUNK_WORLD_SIZE: f32 = 48.0;
 const SEA_LEVEL: f32 = ${SEA_LEVEL.toFixed(1)};
-const BIOME_CELL_SIZE: f32 = 1040.0;
+const BIOME_CELL_SIZE_MIN: f32 = ${BIOME_CELL_SIZE_MIN.toFixed(1)};
+const BIOME_CELL_SIZE_MAX: f32 = ${BIOME_CELL_SIZE_MAX.toFixed(1)};
 const MAX_VERTS_PER_SLOT: u32 = 9216u;
 const MAX_INDICES_PER_SLOT: u32 = 49152u;
 const MAX_INSTANCES_PER_SLOT: u32 = 512u;
@@ -4215,14 +4224,20 @@ fn pickCellBiome(rx: i32, rz: i32, seed: u32, biomeCount: u32) -> u32 {
   return bestIdx;
 }
 
+fn evalBiomeCellSize(seed: u32) -> f32 {
+  let h = pcg32(seed ^ 0x5EEDB10Eu);
+  return BIOME_CELL_SIZE_MIN + hashToFloat01(h) * (BIOME_CELL_SIZE_MAX - BIOME_CELL_SIZE_MIN);
+}
+
 fn evalBiomeBlend(wx: f32, wz: f32, seed: u32, biomeCount: u32) -> BiomeBlend {
-  let warpFreq: f32 = 0.00036;
-  let warpAmp: f32 = 370.0;
+  let cellSize = evalBiomeCellSize(seed);
+  let warpFreq: f32 = 0.3744 / cellSize;
+  let warpAmp: f32 = 0.3558 * cellSize;
   let px = wx + fbm2D(wx * warpFreq, wz * warpFreq, seed ^ 0x051A7F31u, 2) * warpAmp;
   let pz = wz + fbm2D(wx * warpFreq + 31.7, wz * warpFreq - 19.3, seed ^ 0x09B2E41Du, 2) * warpAmp;
 
-  let gx = i32(floor(px / BIOME_CELL_SIZE));
-  let gz = i32(floor(pz / BIOME_CELL_SIZE));
+  let gx = i32(floor(px / cellSize));
+  let gz = i32(floor(pz / cellSize));
 
   var scores: array<f32, 16>;
   var bids: array<u32, 16>;
@@ -4237,9 +4252,9 @@ fn evalBiomeBlend(wx: f32, wz: f32, seed: u32, biomeCount: u32) -> BiomeBlend {
       let hB = hash2i(cx, cz, seed ^ 0x2468ACE1u);
       let hR = hash2i(cx, cz, seed ^ 0x7F4A7C15u);
 
-      let sx = (f32(cx) + 0.15 + 0.70 * hashToFloat01(hA)) * BIOME_CELL_SIZE;
-      let sz = (f32(cz) + 0.15 + 0.70 * hashToFloat01(hB)) * BIOME_CELL_SIZE;
-      let rr = pow(hashToFloat01(hR), 1.35) * 0.58 * BIOME_CELL_SIZE;
+      let sx = (f32(cx) + 0.15 + 0.70 * hashToFloat01(hA)) * cellSize;
+      let sz = (f32(cz) + 0.15 + 0.70 * hashToFloat01(hB)) * cellSize;
+      let rr = pow(hashToFloat01(hR), 1.35) * 0.58 * cellSize;
 
       let ddx = px - sx;
       let ddz = pz - sz;
@@ -4251,8 +4266,8 @@ fn evalBiomeBlend(wx: f32, wz: f32, seed: u32, biomeCount: u32) -> BiomeBlend {
     }
   }
 
-  // Compact C1 smoothstep kernel (~140 m wide transition strip; strictly 0 before cells leave 4x4 window)
-  let blendWidth: f32 = 280.0 * BIOME_CELL_SIZE;
+  // Compact C1 smoothstep kernel (~120-175 m wide transition strip; strictly 0 before cells leave 4x4 window)
+  let blendWidth: f32 = (180.0 + 0.095 * cellSize) * cellSize;
   var ids = array<u32, 4>(0u, 0u, 0u, 0u);
   var ws = array<f32, 4>(0.0, 0.0, 0.0, 0.0);
   var used: u32 = 0u;

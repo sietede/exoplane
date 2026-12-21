@@ -257,14 +257,14 @@ export default {
 * Each biome stores a stable 32-bit FNV-1a hash of its string `id` (`idHash: u32`) and optional `rarity` weight for Rendezvous Hashing.
 
 #### Variable-Size Seed-Stable Biome Picking: Domain-Warped Power Diagram + Rendezvous Hashing
-1. **Macro Domain Warp:** Warp `(x, z)` by smooth 2-octave 2D FBM (`warpFreq = 0.00036`, `warpAmp = 370.0 m`) for organic, curving geological borders.
-2. **Macro Grid:** Tile the warped plane into `BIOME_CELL_SIZE = 1040.0 m` cells.
+1. **Seed-Driven Planetary Scale (`evalBiomeCellSize(seed)`):** Each seed deterministically rolls a base Voronoi cell spacing `cellSize ∈ [700 m, 1,850 m]` via `pcg32(seed ^ 0x5EEDB10E)`, giving different seeds distinct macro personalities—from rapid-variety mosaic worlds (`~700–980 m`) to sweeping continental worlds (`~1,560–1,850 m`).
+2. **Macro Domain Warp & Grid:** Warp `(x, z)` proportionally to `cellSize` (`warpFreq = 0.3744 / cellSize`, `warpAmp = 0.3558 * cellSize`) for organic curving borders, then tile the warped plane into `cellSize` cells.
 3. **Per-Cell Site, Rendezvous Pick & Variable Power Radius:**
    * Jittered site center inside `[0.15, 0.85]` of each cell.
    * **Rendezvous Hashing (Highest Random Weight):** Pick the biome `b` maximizing `hashToFloat01(hash3i(rx, rz, biome[b].idHash, worldSeed)) * biome[b].rarity`. Adding a new biome later preserves ~`(N / (N + 1))` of existing seeds' explored landscapes while organically integrating the new biome across the rest.
-   * Skewed **power radius** `r = pow(randR, 1.35) * 0.58 * BIOME_CELL_SIZE` yields wildly variable biome sizes (~300 m pockets to 4+ km expanses), with adjacent same-biome cells fusing seamlessly.
+   * Skewed **power radius** `r = pow(randR, 1.35) * 0.58 * cellSize` yields widely variable biome areas (~200 m pockets on mosaic seeds up to 5+ km fused continents on expansive seeds), with adjacent same-biome cells fusing seamlessly.
 4. **4×4 Power Distance & Discontinuity-Free 4-Way Blending:**
-   * Evaluates all 16 neighbors (`dx, dz ∈ [-1, 2]`) with power score `dot(p - site_i) - r_i²` and a compact `C¹` smoothstep kernel (`blendWidth = 280 * BIOME_CELL_SIZE`, ~140 m transition strip) that reaches strictly `0` before cells leave the 4×4 window, accumulating deduplicated top-4 biome weights (`b0..b3, w0..w3`). Terrain shaders blend all 4 biomes smoothly per-vertex (no flat-shaded triangle sawtooth edges), and `chunk-scatter.wgsl.js` selects props/ambient life probabilistically by weight so flora intermingles organically across borders.
+   * Evaluates all 16 neighbors (`dx, dz ∈ [-1, 2]`) with power score `dot(p - site_i) - r_i²` and a compact `C¹` smoothstep kernel (`blendWidth = (180 + 0.095 * cellSize) * cellSize`, ~120–175 m transition strip) that reaches strictly `0` before cells leave the 4×4 window, accumulating deduplicated top-4 biome weights (`b0..b3, w0..w3`). Terrain shaders blend all 4 biomes smoothly per-vertex (no flat-shaded triangle sawtooth edges), and `chunk-scatter.wgsl.js` selects props/ambient life probabilistically by weight so flora intermingles organically across borders.
 
 ---
 

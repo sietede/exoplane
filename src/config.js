@@ -19,7 +19,8 @@ export const MAX_VISIBLE_PER_MESH = 6144;
 
 // Terrain & biome macro geometry
 export const SEA_LEVEL = 0.0;           // global ocean surface altitude (m)
-export const BIOME_CELL_SIZE = 1040.0; // meters (before variable power-radius & domain warping)
+export const BIOME_CELL_SIZE_MIN = 700.0;  // meters (mosaic worlds — rapid biome shifts)
+export const BIOME_CELL_SIZE_MAX = 1850.0; // meters (continental worlds — vast sweeping expanses)
 export const STRUCTURE_CELL_SIZE = 220.0; // sparse deterministic POI grid spacing (m)
 export const PLAYER_RADIUS = 2.2; // meters (SDF collision sphere)
 

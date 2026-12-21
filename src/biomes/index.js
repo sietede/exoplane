@@ -7,8 +7,8 @@ import ochreArches from './ochre-arches.js';
 import veridianMist from './veridian-mist.js';
 import abyssalOcean from './abyssal-ocean.js';
 
-import { BIOME_CELL_SIZE } from '../config.js';
-import { fnv1a32, hash2i, hash3i, hashToFloat01, fbm2D } from '../seed.js';
+import { BIOME_CELL_SIZE_MIN, BIOME_CELL_SIZE_MAX } from '../config.js';
+import { fnv1a32, pcg32, hash2i, hash3i, hashToFloat01, fbm2D } from '../seed.js';
 
 // Register all biome plugins here — no shader changes required when adding more!
 export const REGISTERED_BIOMES = [
@@ -211,16 +211,23 @@ export function pickCellBiome(rx, rz, seed) {
   return bestIdx;
 }
 
+// Deterministic per-seed base Voronoi cell spacing (700 m mosaic worlds .. 1,850 m continental worlds)
+export function evalBiomeCellSize(seed) {
+  const h = pcg32(((seed >>> 0) ^ 0x5EEDB10E) >>> 0);
+  return BIOME_CELL_SIZE_MIN + hashToFloat01(h) * (BIOME_CELL_SIZE_MAX - BIOME_CELL_SIZE_MIN);
+}
+
 // Domain-Warped 4x4 Power Diagram (Laguerre-Voronoi) biome blend evaluator (exact CPU mirror of WGSL).
 // Compact C1 smoothstep kernel over 16 neighbors + 4-way deduplicated sorting => ZERO boundary discontinuities.
 export function evalBiomeBlend(wx, wz, seed) {
-  const warpFreq = 0.00036;
-  const warpAmp = 370.0;
+  const cellSize = evalBiomeCellSize(seed);
+  const warpFreq = 0.3744 / cellSize;
+  const warpAmp = 0.3558 * cellSize;
   const px = wx + fbm2D(wx * warpFreq, wz * warpFreq, (seed ^ 0x51A7F31) >>> 0, 2) * warpAmp;
   const pz = wz + fbm2D(wx * warpFreq + 31.7, wz * warpFreq - 19.3, (seed ^ 0x9B2E41D) >>> 0, 2) * warpAmp;
 
-  const gx = Math.floor(px / BIOME_CELL_SIZE);
-  const gz = Math.floor(pz / BIOME_CELL_SIZE);
+  const gx = Math.floor(px / cellSize);
+  const gz = Math.floor(pz / cellSize);
 
   const scores = new Float64Array(16);
   const bids = new Int32Array(16);
@@ -235,11 +242,11 @@ export function evalBiomeBlend(wx, wz, seed) {
       const hB = hash2i(cx, cz, (seed ^ 0x2468ACE1) >>> 0);
       const hR = hash2i(cx, cz, (seed ^ 0x7F4A7C15) >>> 0);
 
-      const sx = (cx + 0.15 + 0.70 * hashToFloat01(hA)) * BIOME_CELL_SIZE;
-      const sz = (cz + 0.15 + 0.70 * hashToFloat01(hB)) * BIOME_CELL_SIZE;
+      const sx = (cx + 0.15 + 0.70 * hashToFloat01(hA)) * cellSize;
+      const sz = (cz + 0.15 + 0.70 * hashToFloat01(hB)) * cellSize;
 
-      // Skewed power radius creates highly variable biome areas (~300 m pockets to 4+ km expanses)
-      const rr = Math.pow(hashToFloat01(hR), 1.35) * 0.58 * BIOME_CELL_SIZE;
+      // Skewed power radius creates wide biome size variety (~200 m pockets up to 5+ km fused regions)
+      const rr = Math.pow(hashToFloat01(hR), 1.35) * 0.58 * cellSize;
       const ddx = px - sx;
       const ddz = pz - sz;
       const sc = ddx * ddx + ddz * ddz - rr * rr;
@@ -250,8 +257,8 @@ export function evalBiomeBlend(wx, wz, seed) {
     }
   }
 
-  // Compact C1 smoothstep kernel (~140 m wide transition strip; strictly 0 before cells leave 4x4 window)
-  const blendWidth = 280.0 * BIOME_CELL_SIZE;
+  // Compact C1 smoothstep kernel (~120-175 m wide transition strip; strictly 0 before cells leave 4x4 window)
+  const blendWidth = (180.0 + 0.095 * cellSize) * cellSize;
   const ids = [0, 0, 0, 0];
   const ws = [0.0, 0.0, 0.0, 0.0];
   let used = 0;
