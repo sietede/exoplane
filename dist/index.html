@@ -8742,7 +8742,8 @@ class AlienWorldApp {
     this._resize();
     window.addEventListener('resize', () => this._resize());
 
-    // 6. Bind UI overlay & mobile touch controls
+    // 6. Bind UI overlay, mobile touch controls & screen wake lock
+    this._bindWakeLock();
     this._bindMenuUi();
     this._bindTouchControls();
 
@@ -8754,6 +8755,7 @@ class AlienWorldApp {
   }
 
   _showWebGpuError(msg) {
+    this._setWakeLockWanted?.(false);
     this.overlay.classList.add('hidden');
     this.hud.classList.add('hidden');
     this.errorBox.textContent = msg;
@@ -9521,8 +9523,8 @@ class AlienWorldApp {
     exploreBtn.addEventListener('click', () => {
       applySeed(seedInput.value);
       this.audio.start();
-      this._showMenu(false);
       this.flight.requestControl();
+      this._showMenu(false);
       exploreBtn.textContent = 'Resume Flight';
     });
 
@@ -9550,6 +9552,8 @@ class AlienWorldApp {
         phaseLabel: this._lastCelestial?.phaseLabel ?? 'Day',
         daylight: this._lastCelestial?.daylight ?? 1.0,
         waterRendered: !!this._lastWaterRendered,
+        wakeLockWanted: !!this._wakeLockWanted,
+        wakeLockActive: !!(this._wakeLock && !this._wakeLock.released),
       }),
       teleport: (wx, wz) => {
         this.flight.spawnAt(wx, wz, this.worldSeed);
@@ -9589,6 +9593,73 @@ class AlienWorldApp {
         setActiveTimeScaleBtn();
       },
     };
+  }
+
+  _bindWakeLock() {
+    this._wakeLock = null;
+    this._wakeLockWanted = false;
+    this._wakeLockPending = false;
+
+    const retryIfNeeded = () => {
+      if (this._wakeLockWanted && !this._wakeLock && !this._wakeLockPending && document.visibilityState === 'visible') {
+        this._acquireWakeLock();
+      }
+    };
+
+    // Mobile browsers automatically release wake locks when backgrounded; re-acquire on return if still flying
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        retryIfNeeded();
+      } else {
+        this._releaseWakeLock();
+      }
+    });
+
+    // Fallback re-acquire on next tap/pointer if OS temporarily rejected wake lock on visibility return
+    window.addEventListener('pointerdown', retryIfNeeded, { passive: true });
+    window.addEventListener('pagehide', () => this._releaseWakeLock());
+  }
+
+  _setWakeLockWanted(wanted) {
+    this._wakeLockWanted = !!wanted;
+    if (this._wakeLockWanted) {
+      this._acquireWakeLock();
+    } else {
+      this._releaseWakeLock();
+    }
+  }
+
+  async _acquireWakeLock() {
+    if (!this._wakeLockWanted || this._wakeLock || this._wakeLockPending) return;
+    if (typeof navigator === 'undefined' || !navigator.wakeLock || typeof navigator.wakeLock.request !== 'function') return;
+    if (document.visibilityState !== 'visible') return;
+
+    this._wakeLockPending = true;
+    try {
+      const sentinel = await navigator.wakeLock.request('screen');
+      this._wakeLockPending = false;
+      // Guard against async race if user opened the menu or hid the tab while request() was in flight
+      if (!this._wakeLockWanted || document.visibilityState !== 'visible') {
+        sentinel.release().catch(() => {});
+        return;
+      }
+      this._wakeLock = sentinel;
+      sentinel.addEventListener('release', () => {
+        if (this._wakeLock === sentinel) {
+          this._wakeLock = null;
+        }
+      });
+    } catch {
+      this._wakeLockPending = false;
+    }
+  }
+
+  _releaseWakeLock() {
+    const sentinel = this._wakeLock;
+    this._wakeLock = null;
+    if (sentinel && !sentinel.released) {
+      sentinel.release().catch(() => {});
+    }
   }
 
   _bindTouchControls() {
@@ -9650,6 +9721,7 @@ class AlienWorldApp {
 
   _showMenu(show) {
     this.overlay.classList.toggle('hidden', !show);
+    this._setWakeLockWanted(!show && !this._deviceLost);
   }
 
   _toggleHud() {
