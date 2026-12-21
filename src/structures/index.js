@@ -408,7 +408,7 @@ function resolveCellStructure(cx, cz, seed, meshRegistry) {
 
   let result = null;
   const hExist = hash2i(cx, cz, (seed ^ 0x6C8E9CF5) >>> 0);
-  if (hashToFloat01(hExist) <= 0.34) {
+  if (hashToFloat01(hExist) <= 0.17) {
     const hRot = hash2i(cx, cz, (seed ^ 0x1A2B3C4D) >>> 0);
     const hScale = hash2i(cx, cz, (seed ^ 0x5E6F7A8B) >>> 0);
     const baseYaw = hashToFloat01(hRot) * Math.PI * 2;

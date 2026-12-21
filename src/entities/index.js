@@ -37,7 +37,7 @@ function smoothstep01(edge0, edge1, x) {
 }
 
 export class StatefulEntityPool {
-  constructor(meshRegistry, maxCount = 40) {
+  constructor(meshRegistry, maxCount = 20) {
     this.meshRegistry = meshRegistry;
     this.maxCount = maxCount;
     this.entities = [];

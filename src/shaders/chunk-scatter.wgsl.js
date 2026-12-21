@@ -97,7 +97,7 @@ fn scatterProps(@builtin(global_invocation_id) gid: vec3<u32>) {
       (wantCeil && mode == 1u && wyM >= SEA_LEVEL + 0.5) ||
       (wantGround && mode == 3u && wyM < SEA_LEVEL - 0.6 && wyM > SEA_LEVEL - 18.0) ||
       (wantGround && mode == 4u && wyM >= SEA_LEVEL - 0.4);
-    if (modeOk && r0 < rule.params.x * 0.24 * densityScale * clumpMult) {
+    if (modeOk && r0 < rule.params.x * 0.12 * densityScale * clumpMult) {
       let iSlot = atomicAdd(&slotCounters[slot].instCount, 1u);
       if (iSlot < MAX_INSTANCES_PER_SLOT) {
         let h1 = hash3i(vx, vy, vz, seed ^ 0x99887766u);
@@ -138,7 +138,7 @@ fn scatterProps(@builtin(global_invocation_id) gid: vec3<u32>) {
     let rule = scatterRules[rulePick];
     let isWaterHabit = rule.ruleMeta.w == 2u;
     let rAmb = hashToFloat01(pcg32(hAmb));
-    if (rAmb < rule.params.x * 0.11 * densityScale) {
+    if (rAmb < rule.params.x * 0.055 * densityScale) {
       let h1 = pcg32(hAmb ^ 0x13572468u);
       let h2 = pcg32(h1 ^ 0x86427531u);
       var validSpawn = true;

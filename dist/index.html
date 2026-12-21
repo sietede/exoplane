@@ -393,7 +393,7 @@ const QUALITY_PRESETS = {
     shadowMapSize: 1024,
     chunksPerFrame: 6,
     scatterDensityScale: 0.60,
-    statefulCreatures: 24,
+    statefulCreatures: 12,
     bloomEnabled: true,
     volumetricsSteps: 8,
   },
@@ -403,7 +403,7 @@ const QUALITY_PRESETS = {
     shadowMapSize: 2048,
     chunksPerFrame: 8,
     scatterDensityScale: 0.90,
-    statefulCreatures: 40,
+    statefulCreatures: 20,
     bloomEnabled: true,
     volumetricsSteps: 12,
   },
@@ -413,7 +413,7 @@ const QUALITY_PRESETS = {
     shadowMapSize: 4096,
     chunksPerFrame: 10,
     scatterDensityScale: 1.0,
-    statefulCreatures: 56,
+    statefulCreatures: 28,
     bloomEnabled: true,
     volumetricsSteps: 16,
   },
@@ -3229,7 +3229,7 @@ function smoothstep01(edge0, edge1, x) {
   return t * t * (3.0 - 2.0 * t);
 }
 class StatefulEntityPool {
-  constructor(meshRegistry, maxCount = 40) {
+  constructor(meshRegistry, maxCount = 20) {
     this.meshRegistry = meshRegistry;
     this.maxCount = maxCount;
     this.entities = [];
@@ -3802,7 +3802,7 @@ function resolveCellStructure(cx, cz, seed, meshRegistry) {
 
   let result = null;
   const hExist = hash2i(cx, cz, (seed ^ 0x6C8E9CF5) >>> 0);
-  if (hashToFloat01(hExist) <= 0.34) {
+  if (hashToFloat01(hExist) <= 0.17) {
     const hRot = hash2i(cx, cz, (seed ^ 0x1A2B3C4D) >>> 0);
     const hScale = hash2i(cx, cz, (seed ^ 0x5E6F7A8B) >>> 0);
     const baseYaw = hashToFloat01(hRot) * Math.PI * 2;
@@ -4817,7 +4817,7 @@ fn scatterProps(@builtin(global_invocation_id) gid: vec3<u32>) {
       (wantCeil && mode == 1u && wyM >= SEA_LEVEL + 0.5) ||
       (wantGround && mode == 3u && wyM < SEA_LEVEL - 0.6 && wyM > SEA_LEVEL - 18.0) ||
       (wantGround && mode == 4u && wyM >= SEA_LEVEL - 0.4);
-    if (modeOk && r0 < rule.params.x * 0.24 * densityScale * clumpMult) {
+    if (modeOk && r0 < rule.params.x * 0.12 * densityScale * clumpMult) {
       let iSlot = atomicAdd(&slotCounters[slot].instCount, 1u);
       if (iSlot < MAX_INSTANCES_PER_SLOT) {
         let h1 = hash3i(vx, vy, vz, seed ^ 0x99887766u);
@@ -4858,7 +4858,7 @@ fn scatterProps(@builtin(global_invocation_id) gid: vec3<u32>) {
     let rule = scatterRules[rulePick];
     let isWaterHabit = rule.ruleMeta.w == 2u;
     let rAmb = hashToFloat01(pcg32(hAmb));
-    if (rAmb < rule.params.x * 0.11 * densityScale) {
+    if (rAmb < rule.params.x * 0.055 * densityScale) {
       let h1 = pcg32(hAmb ^ 0x13572468u);
       let h2 = pcg32(h1 ^ 0x86427531u);
       var validSpawn = true;

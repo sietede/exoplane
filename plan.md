@@ -347,7 +347,7 @@ Every renderable prop, creature, or structure registers a standardized **`MeshHa
 * **Layer 1 — Stateless GPU-Animated Ambient Life (zero CPU cost):**
   * Ground flora wind sway, ceiling tendril sway, pulsing jelly-floaters, orbiting wing-flapping sky-rays/crystal-moths, and continuous harmonic drifting spore motes (no discontinuous wrapping teleports).
   * Smooth outer-distance scale-in (`outerFade`) in `instances.wgsl.js` ensures distant props and ambient life emerge gracefully from the mist instead of popping in at chunk edges.
-* **Layer 2 — Stateful SDF-Aware Active Creatures (`src/entities/index.js`, 24–56 active creatures):**
+* **Layer 2 — Stateful SDF-Aware Active Creatures (`src/entities/index.js`, 12–28 active creatures):**
   * Fixed-size CPU pool querying `evalDensity()` + `evalDensityNormal()` to steer around cliffs, canyons, and arches while cruising at natural canyon heights (`10–34 m` AGL).
   * **Zero pop-in recycling:** Initial spawn spreads creatures gently across `58–195 m`; during live flight, despawned creatures strictly recycle in the far outer mist ring (`165–205 m`, biased ahead of flight direction) with a smooth 2-second age fade-in and outer-edge distance fade.
 
