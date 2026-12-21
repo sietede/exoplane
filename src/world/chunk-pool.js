@@ -536,6 +536,7 @@ export class ChunkPool {
   // Update per-slot camera-relative draw uniforms, advance chunk spawn fades, & frustum-cull active chunks
   prepareDrawList(originChunkX, originChunkY, originChunkZ, frustumPlanes, dt = 0.016) {
     const visible = [];
+    const instVisible = [];
     const shadowVisible = [];
     const fadeStep = dt / CHUNK_FADE_DURATION;
 
@@ -569,8 +570,14 @@ export class ChunkPool {
         shadowVisible.push(entry);
       }
 
-      if (sphereInFrustum(cx, cy, cz, 44.0, frustumPlanes)) {
-        visible.push({ ...entry, ox, oy, oz });
+      const inTerrainFrustum = sphereInFrustum(cx, cy, cz, 44.0, frustumPlanes);
+      if (inTerrainFrustum) {
+        const item = { ...entry, ox, oy, oz };
+        visible.push(item);
+        instVisible.push(item);
+      } else if (sphereInFrustum(cx, cy, cz, 84.0, frustumPlanes)) {
+        // Wider 84 m sphere keeps elevated & orbiting creatures visible even after their parent ground chunk passes below/behind camera
+        instVisible.push({ ...entry, ox, oy, oz });
       }
     }
 
@@ -578,7 +585,7 @@ export class ChunkPool {
       this.device.queue.writeBuffer(this.chunkDrawUniformBuffer, 0, this._chunkDrawCpu);
     }
 
-    return { visible, shadowVisible };
+    return { visible, instVisible, shadowVisible };
   }
 }
 

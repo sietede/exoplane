@@ -154,8 +154,10 @@ fn scatterProps(@builtin(global_invocation_id) gid: vec3<u32>) {
           spawnY = targetWorldY - f32(buildParams.chunkCoord.y) * CHUNK_WORLD_SIZE;
         }
       } else {
-        // Keep airborne ambient life cleanly above both terrain and ocean surface
-        let lift = 3.5 + hashToFloat01(pcg32(h1 ^ 0x2222u)) * 18.0;
+        // Keep airborne ambient life cleanly above both terrain slopes and ocean surface (higher for wide-orbit gliders)
+        let orbitR = clamp(rule.colorB.w, 0.0, 255.0);
+        let minLift = 4.5 + min(12.0, orbitR * 0.45);
+        let lift = minLift + hashToFloat01(pcg32(h1 ^ 0x2222u)) * 16.0;
         let baseAirY = max(wyM, SEA_LEVEL + 1.5);
         spawnY = (baseAirY + lift) - f32(buildParams.chunkCoord.y) * CHUNK_WORLD_SIZE;
       }

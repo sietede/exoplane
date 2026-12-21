@@ -214,8 +214,8 @@ export function pickCellBiome(rx, rz, seed) {
 // Domain-Warped 4x4 Power Diagram (Laguerre-Voronoi) biome blend evaluator (exact CPU mirror of WGSL).
 // Compact C1 smoothstep kernel over 16 neighbors + 4-way deduplicated sorting => ZERO boundary discontinuities.
 export function evalBiomeBlend(wx, wz, seed) {
-  const warpFreq = 0.00072;
-  const warpAmp = 185.0;
+  const warpFreq = 0.00036;
+  const warpAmp = 370.0;
   const px = wx + fbm2D(wx * warpFreq, wz * warpFreq, (seed ^ 0x51A7F31) >>> 0, 2) * warpAmp;
   const pz = wz + fbm2D(wx * warpFreq + 31.7, wz * warpFreq - 19.3, (seed ^ 0x9B2E41D) >>> 0, 2) * warpAmp;
 
@@ -238,7 +238,7 @@ export function evalBiomeBlend(wx, wz, seed) {
       const sx = (cx + 0.15 + 0.70 * hashToFloat01(hA)) * BIOME_CELL_SIZE;
       const sz = (cz + 0.15 + 0.70 * hashToFloat01(hB)) * BIOME_CELL_SIZE;
 
-      // Skewed power radius creates highly variable biome areas (~150 m pockets to 2+ km expanses)
+      // Skewed power radius creates highly variable biome areas (~300 m pockets to 4+ km expanses)
       const rr = Math.pow(hashToFloat01(hR), 1.35) * 0.58 * BIOME_CELL_SIZE;
       const ddx = px - sx;
       const ddz = pz - sz;
@@ -250,8 +250,8 @@ export function evalBiomeBlend(wx, wz, seed) {
     }
   }
 
-  // Compact C1 smoothstep kernel (~115 m wide transition strip; strictly 0 before cells leave 4x4 window)
-  const blendWidth = 240.0 * BIOME_CELL_SIZE;
+  // Compact C1 smoothstep kernel (~140 m wide transition strip; strictly 0 before cells leave 4x4 window)
+  const blendWidth = 280.0 * BIOME_CELL_SIZE;
   const ids = [0, 0, 0, 0];
   const ws = [0.0, 0.0, 0.0, 0.0];
   let used = 0;

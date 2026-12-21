@@ -1225,15 +1225,15 @@ class AlienWorldApp {
     this.chunkPool.update(encoder, originX, originY, originZ, forward, this.worldSeed, dt, boostBuild);
 
     // 6b. Frustum-cull active chunks & prepare draw uniforms (including smooth spawn fade)
-    const { visible: visibleChunks, shadowVisible } = this.chunkPool.prepareDrawList(
+    const { visible: visibleChunks, instVisible: instChunks, shadowVisible } = this.chunkPool.prepareDrawList(
       originX, originY, originZ, frustumPlanes, dt
     );
 
-    // 6c. GPU Instance Culling & Compaction (props, structures, GPU-ambient + CPU-stateful creatures)
+    // 6c. GPU Instance Culling & Compaction (uses wider 84 m instChunks so orbiting/elevated creatures never vanish mid-air)
     const dynCount = this._uploadDynamicInstances(originX, originY, originZ);
-    const activeCount = Math.min(512, visibleChunks.length);
+    const activeCount = Math.min(512, instChunks.length);
     for (let i = 0; i < activeCount; i++) {
-      const c = visibleChunks[i];
+      const c = instChunks[i];
       const o = i * 8;
       this._activeMetaF32[o + 0] = c.ox;
       this._activeMetaF32[o + 1] = c.oy;

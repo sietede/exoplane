@@ -14,7 +14,7 @@ const CELL_GRID: u32 = 33u;
 const VOXEL_SIZE: f32 = 1.5;
 const CHUNK_WORLD_SIZE: f32 = 48.0;
 const SEA_LEVEL: f32 = ${SEA_LEVEL.toFixed(1)};
-const BIOME_CELL_SIZE: f32 = 520.0;
+const BIOME_CELL_SIZE: f32 = 1040.0;
 const MAX_VERTS_PER_SLOT: u32 = 9216u;
 const MAX_INDICES_PER_SLOT: u32 = 49152u;
 const MAX_INSTANCES_PER_SLOT: u32 = 512u;
@@ -330,8 +330,8 @@ fn pickCellBiome(rx: i32, rz: i32, seed: u32, biomeCount: u32) -> u32 {
 }
 
 fn evalBiomeBlend(wx: f32, wz: f32, seed: u32, biomeCount: u32) -> BiomeBlend {
-  let warpFreq: f32 = 0.00072;
-  let warpAmp: f32 = 185.0;
+  let warpFreq: f32 = 0.00036;
+  let warpAmp: f32 = 370.0;
   let px = wx + fbm2D(wx * warpFreq, wz * warpFreq, seed ^ 0x051A7F31u, 2) * warpAmp;
   let pz = wz + fbm2D(wx * warpFreq + 31.7, wz * warpFreq - 19.3, seed ^ 0x09B2E41Du, 2) * warpAmp;
 
@@ -365,8 +365,8 @@ fn evalBiomeBlend(wx: f32, wz: f32, seed: u32, biomeCount: u32) -> BiomeBlend {
     }
   }
 
-  // Compact C1 smoothstep kernel (~115 m wide transition strip; strictly 0 before cells leave 4x4 window)
-  let blendWidth: f32 = 240.0 * BIOME_CELL_SIZE;
+  // Compact C1 smoothstep kernel (~140 m wide transition strip; strictly 0 before cells leave 4x4 window)
+  let blendWidth: f32 = 280.0 * BIOME_CELL_SIZE;
   var ids = array<u32, 4>(0u, 0u, 0u, 0u);
   var ws = array<f32, 4>(0.0, 0.0, 0.0, 0.0);
   var used: u32 = 0u;

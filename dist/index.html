@@ -334,7 +334,7 @@ const MAX_VISIBLE_PER_MESH = 6144;
 
 // Terrain & biome macro geometry
 const SEA_LEVEL = 0.0;           // global ocean surface altitude (m)
-const BIOME_CELL_SIZE = 520.0; // meters (before variable power-radius & domain warping)
+const BIOME_CELL_SIZE = 1040.0; // meters (before variable power-radius & domain warping)
 const STRUCTURE_CELL_SIZE = 220.0; // sparse deterministic POI grid spacing (m)
 const PLAYER_RADIUS = 2.2; // meters (SDF collision sphere)
 
@@ -1979,8 +1979,8 @@ function pickCellBiome(rx, rz, seed) {
 // Domain-Warped 4x4 Power Diagram (Laguerre-Voronoi) biome blend evaluator (exact CPU mirror of WGSL).
 // Compact C1 smoothstep kernel over 16 neighbors + 4-way deduplicated sorting => ZERO boundary discontinuities.
 function evalBiomeBlend(wx, wz, seed) {
-  const warpFreq = 0.00072;
-  const warpAmp = 185.0;
+  const warpFreq = 0.00036;
+  const warpAmp = 370.0;
   const px = wx + fbm2D(wx * warpFreq, wz * warpFreq, (seed ^ 0x51A7F31) >>> 0, 2) * warpAmp;
   const pz = wz + fbm2D(wx * warpFreq + 31.7, wz * warpFreq - 19.3, (seed ^ 0x9B2E41D) >>> 0, 2) * warpAmp;
 
@@ -2003,7 +2003,7 @@ function evalBiomeBlend(wx, wz, seed) {
       const sx = (cx + 0.15 + 0.70 * hashToFloat01(hA)) * BIOME_CELL_SIZE;
       const sz = (cz + 0.15 + 0.70 * hashToFloat01(hB)) * BIOME_CELL_SIZE;
 
-      // Skewed power radius creates highly variable biome areas (~150 m pockets to 2+ km expanses)
+      // Skewed power radius creates highly variable biome areas (~300 m pockets to 4+ km expanses)
       const rr = Math.pow(hashToFloat01(hR), 1.35) * 0.58 * BIOME_CELL_SIZE;
       const ddx = px - sx;
       const ddz = pz - sz;
@@ -2015,8 +2015,8 @@ function evalBiomeBlend(wx, wz, seed) {
     }
   }
 
-  // Compact C1 smoothstep kernel (~115 m wide transition strip; strictly 0 before cells leave 4x4 window)
-  const blendWidth = 240.0 * BIOME_CELL_SIZE;
+  // Compact C1 smoothstep kernel (~140 m wide transition strip; strictly 0 before cells leave 4x4 window)
+  const blendWidth = 280.0 * BIOME_CELL_SIZE;
   const ids = [0, 0, 0, 0];
   const ws = [0.0, 0.0, 0.0, 0.0];
   let used = 0;
@@ -3900,7 +3900,7 @@ const CELL_GRID: u32 = 33u;
 const VOXEL_SIZE: f32 = 1.5;
 const CHUNK_WORLD_SIZE: f32 = 48.0;
 const SEA_LEVEL: f32 = ${SEA_LEVEL.toFixed(1)};
-const BIOME_CELL_SIZE: f32 = 520.0;
+const BIOME_CELL_SIZE: f32 = 1040.0;
 const MAX_VERTS_PER_SLOT: u32 = 9216u;
 const MAX_INDICES_PER_SLOT: u32 = 49152u;
 const MAX_INSTANCES_PER_SLOT: u32 = 512u;
@@ -4216,8 +4216,8 @@ fn pickCellBiome(rx: i32, rz: i32, seed: u32, biomeCount: u32) -> u32 {
 }
 
 fn evalBiomeBlend(wx: f32, wz: f32, seed: u32, biomeCount: u32) -> BiomeBlend {
-  let warpFreq: f32 = 0.00072;
-  let warpAmp: f32 = 185.0;
+  let warpFreq: f32 = 0.00036;
+  let warpAmp: f32 = 370.0;
   let px = wx + fbm2D(wx * warpFreq, wz * warpFreq, seed ^ 0x051A7F31u, 2) * warpAmp;
   let pz = wz + fbm2D(wx * warpFreq + 31.7, wz * warpFreq - 19.3, seed ^ 0x09B2E41Du, 2) * warpAmp;
 
@@ -4251,8 +4251,8 @@ fn evalBiomeBlend(wx: f32, wz: f32, seed: u32, biomeCount: u32) -> BiomeBlend {
     }
   }
 
-  // Compact C1 smoothstep kernel (~115 m wide transition strip; strictly 0 before cells leave 4x4 window)
-  let blendWidth: f32 = 240.0 * BIOME_CELL_SIZE;
+  // Compact C1 smoothstep kernel (~140 m wide transition strip; strictly 0 before cells leave 4x4 window)
+  let blendWidth: f32 = 280.0 * BIOME_CELL_SIZE;
   var ids = array<u32, 4>(0u, 0u, 0u, 0u);
   var ws = array<f32, 4>(0.0, 0.0, 0.0, 0.0);
   var used: u32 = 0u;
@@ -4874,8 +4874,10 @@ fn scatterProps(@builtin(global_invocation_id) gid: vec3<u32>) {
           spawnY = targetWorldY - f32(buildParams.chunkCoord.y) * CHUNK_WORLD_SIZE;
         }
       } else {
-        // Keep airborne ambient life cleanly above both terrain and ocean surface
-        let lift = 3.5 + hashToFloat01(pcg32(h1 ^ 0x2222u)) * 18.0;
+        // Keep airborne ambient life cleanly above both terrain slopes and ocean surface (higher for wide-orbit gliders)
+        let orbitR = clamp(rule.colorB.w, 0.0, 255.0);
+        let minLift = 4.5 + min(12.0, orbitR * 0.45);
+        let lift = minLift + hashToFloat01(pcg32(h1 ^ 0x2222u)) * 16.0;
         let baseAirY = max(wyM, SEA_LEVEL + 1.5);
         spawnY = (baseAirY + lift) - f32(buildParams.chunkCoord.y) * CHUNK_WORLD_SIZE;
       }
@@ -5435,6 +5437,7 @@ class ChunkPool {
   // Update per-slot camera-relative draw uniforms, advance chunk spawn fades, & frustum-cull active chunks
   prepareDrawList(originChunkX, originChunkY, originChunkZ, frustumPlanes, dt = 0.016) {
     const visible = [];
+    const instVisible = [];
     const shadowVisible = [];
     const fadeStep = dt / CHUNK_FADE_DURATION;
 
@@ -5468,8 +5471,14 @@ class ChunkPool {
         shadowVisible.push(entry);
       }
 
-      if (sphereInFrustum(cx, cy, cz, 44.0, frustumPlanes)) {
-        visible.push({ ...entry, ox, oy, oz });
+      const inTerrainFrustum = sphereInFrustum(cx, cy, cz, 44.0, frustumPlanes);
+      if (inTerrainFrustum) {
+        const item = { ...entry, ox, oy, oz };
+        visible.push(item);
+        instVisible.push(item);
+      } else if (sphereInFrustum(cx, cy, cz, 84.0, frustumPlanes)) {
+        // Wider 84 m sphere keeps elevated & orbiting creatures visible even after their parent ground chunk passes below/behind camera
+        instVisible.push({ ...entry, ox, oy, oz });
       }
     }
 
@@ -5477,7 +5486,7 @@ class ChunkPool {
       this.device.queue.writeBuffer(this.chunkDrawUniformBuffer, 0, this._chunkDrawCpu);
     }
 
-    return { visible, shadowVisible };
+    return { visible, instVisible, shadowVisible };
   }
 }
 
@@ -7178,14 +7187,14 @@ fn cullChunkInstances(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (meshId >= cull.meshCount) {
     return;
   }
-  let maxD = cull.maxDist;
+  let maxD = cull.maxDist + orbitR;
   if (distSq > maxD * maxD) {
     return;
   }
 
-  // Frustum cull (generous shadow-caster margin within 175 m so off-screen overhead creatures still cast shadows)
+  // Frustum cull (generous shadow-caster & orbit margin so creatures never pop out near screen edges)
   let shadowPad = select(0.0, 38.0, distSq < 175.0 * 175.0);
-  let boundR = inst.posScale.w * 4.5 + orbitR + 2.0 + shadowPad;
+  let boundR = inst.posScale.w * 5.0 + orbitR + 10.0 + shadowPad;
   if (!inFrustum(relPos, boundR)) {
     return;
   }
@@ -9228,15 +9237,15 @@ class AlienWorldApp {
     this.chunkPool.update(encoder, originX, originY, originZ, forward, this.worldSeed, dt, boostBuild);
 
     // 6b. Frustum-cull active chunks & prepare draw uniforms (including smooth spawn fade)
-    const { visible: visibleChunks, shadowVisible } = this.chunkPool.prepareDrawList(
+    const { visible: visibleChunks, instVisible: instChunks, shadowVisible } = this.chunkPool.prepareDrawList(
       originX, originY, originZ, frustumPlanes, dt
     );
 
-    // 6c. GPU Instance Culling & Compaction (props, structures, GPU-ambient + CPU-stateful creatures)
+    // 6c. GPU Instance Culling & Compaction (uses wider 84 m instChunks so orbiting/elevated creatures never vanish mid-air)
     const dynCount = this._uploadDynamicInstances(originX, originY, originZ);
-    const activeCount = Math.min(512, visibleChunks.length);
+    const activeCount = Math.min(512, instChunks.length);
     for (let i = 0; i < activeCount; i++) {
-      const c = visibleChunks[i];
+      const c = instChunks[i];
       const o = i * 8;
       this._activeMetaF32[o + 0] = c.ox;
       this._activeMetaF32[o + 1] = c.oy;

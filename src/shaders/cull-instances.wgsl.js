@@ -86,14 +86,14 @@ fn cullChunkInstances(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (meshId >= cull.meshCount) {
     return;
   }
-  let maxD = cull.maxDist;
+  let maxD = cull.maxDist + orbitR;
   if (distSq > maxD * maxD) {
     return;
   }
 
-  // Frustum cull (generous shadow-caster margin within 175 m so off-screen overhead creatures still cast shadows)
+  // Frustum cull (generous shadow-caster & orbit margin so creatures never pop out near screen edges)
   let shadowPad = select(0.0, 38.0, distSq < 175.0 * 175.0);
-  let boundR = inst.posScale.w * 4.5 + orbitR + 2.0 + shadowPad;
+  let boundR = inst.posScale.w * 5.0 + orbitR + 10.0 + shadowPad;
   if (!inFrustum(relPos, boundR)) {
     return;
   }
