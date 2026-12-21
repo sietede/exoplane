@@ -104,12 +104,17 @@ export class StatefulEntityPool {
       if (height > SEA_LEVEL - 2.6) return null;
       const maxDepth = Math.min(6.5, (SEA_LEVEL - height) * 0.65);
       wy = SEA_LEVEL - (1.4 + Math.random() * Math.max(0.6, maxDepth - 1.4));
+      if (evalDensity(wx, wy, wz, seed) < 2.2) {
+        wy = SEA_LEVEL - 1.5;
+        if (evalDensity(wx, wy, wz, seed) < 2.0) return null;
+      }
     } else {
       const floorY = Math.max(height, SEA_LEVEL);
       wy = floorY + 10.0 + Math.random() * 24.0;
-      if (evalDensity(wx, wy, wz, seed) < 4.0) {
-        wy = floorY + 22.0;
+      for (let tries = 0; tries < 6 && evalDensity(wx, wy, wz, seed) < 4.5; tries++) {
+        wy += 8.0;
       }
+      if (evalDensity(wx, wy, wz, seed) < 4.5) return null;
     }
 
     const mixT = Math.random();

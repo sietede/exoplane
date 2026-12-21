@@ -250,9 +250,13 @@ fn fs_water(in: WaterVSOut) -> @location(0) vec4<f32> {
   let sunBacklit = pow(max(1e-5, dot(viewDir, sunDir)), 4.0) * smoothstep(-0.02, 0.25, sunDir.y);
   let sss = vec3<f32>(0.04, 0.56, 0.62) * (sunBacklit * in.waveCrest * 0.65 * shadow * (0.35 + 0.65 * daylight));
 
-  // Combine refracted underwater scene (reefs, kelp, glowing coral, swimmers) with absorbed ocean body
+  // Combine refracted underwater scene (reefs, kelp, glowing coral, swimmers) with absorbed ocean body.
+  // If seabed behind shallow water is still streaming or Bayer-fading (isSkyBehind), use a smooth sunlit
+  // shallow-floor fallback instead of snapping abruptly to dark deepAbyss (eliminates chunk-edge water seams).
+  let fallbackFloor = mix(u.ambientGround.rgb * 1.45 + u.sunTint.rgb * (0.55 * daylight), bodyCol, smoothstep(0.6, 8.5, vertDepth));
+  let fallbackWater = fallbackFloor * transmittance + bodyCol * (1.0 - transmittance);
   let underwaterVis = select(1.0, 0.0, isSkyBehind);
-  var waterCol = mix(bodyCol, seabedColor * transmittance + bodyCol * (1.0 - transmittance), underwaterVis) + sss;
+  var waterCol = mix(fallbackWater, seabedColor * transmittance + bodyCol * (1.0 - transmittance), underwaterVis) + sss;
 
   // Fresnel sky dome reflection + crisp GGX specular sun & moon glitter tracks
   let fresnel = clamp(0.025 + 0.975 * pow(1.0 - ndv, 4.6), 0.025, 0.96);

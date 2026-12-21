@@ -409,7 +409,7 @@ export class FlightController {
     const desiredAGL = Math.min(35.0, this._autoTargetAGL);
     const rawTargetY = Math.min(maxSafeY, Math.min(h0 + 38.0, safeFloor + desiredAGL));
 
-    const yFilterAlpha = 1.0 - Math.exp(-0.85 * dt);
+    const yFilterAlpha = 1.0 - Math.exp(-(wy > h0 + 36.0 ? 1.85 : 0.85) * dt);
     this._autoSmoothTargetY += (rawTargetY - this._autoSmoothTargetY) * yFilterAlpha;
     if (this._autoSmoothTargetY < h0 + 10.0) {
       this._autoSmoothTargetY += (h0 + 10.0 - this._autoSmoothTargetY) * Math.min(1.0, dt * 3.0);
@@ -432,7 +432,8 @@ export class FlightController {
     }
 
     const altErr = this._autoSmoothTargetY - wy;
-    const rawDesiredVy = Math.max(-7.5, Math.min(10.0, altErr * 0.38 + avoidClimb));
+    const highDropBoost = wy > h0 + 38.0 ? -Math.min(5.0, (wy - (h0 + 38.0)) * 0.45) : 0.0;
+    const rawDesiredVy = Math.max(-11.5, Math.min(10.0, altErr * 0.42 + highDropBoost + avoidClimb));
     const vyAlpha = 1.0 - Math.exp(-1.9 * dt);
     this._autoSmoothVy += (rawDesiredVy - this._autoSmoothVy) * vyAlpha;
 

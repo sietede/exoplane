@@ -861,6 +861,7 @@ class AlienWorldApp {
       this.chunkPool.reset();
       this.statefulPool.clear();
       this._cachedStructures = [];
+      this._structTimer = 0;
       this.flight.spawnAt(0, 0, this.worldSeed);
       this._warmupFrames = 32;
     };
@@ -891,6 +892,7 @@ class AlienWorldApp {
         this.viewDistanceKey = vd;
         setActiveViewDistBtn();
         this._applyQualityResources();
+        this._structTimer = 0;
       });
     });
 

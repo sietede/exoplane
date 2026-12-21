@@ -3410,12 +3410,17 @@ class StatefulEntityPool {
       if (height > SEA_LEVEL - 2.6) return null;
       const maxDepth = Math.min(6.5, (SEA_LEVEL - height) * 0.65);
       wy = SEA_LEVEL - (1.4 + Math.random() * Math.max(0.6, maxDepth - 1.4));
+      if (evalDensity(wx, wy, wz, seed) < 2.2) {
+        wy = SEA_LEVEL - 1.5;
+        if (evalDensity(wx, wy, wz, seed) < 2.0) return null;
+      }
     } else {
       const floorY = Math.max(height, SEA_LEVEL);
       wy = floorY + 10.0 + Math.random() * 24.0;
-      if (evalDensity(wx, wy, wz, seed) < 4.0) {
-        wy = floorY + 22.0;
+      for (let tries = 0; tries < 6 && evalDensity(wx, wy, wz, seed) < 4.5; tries++) {
+        wy += 8.0;
       }
+      if (evalDensity(wx, wy, wz, seed) < 4.5) return null;
     }
 
     const mixT = Math.random();
@@ -5354,8 +5359,8 @@ class ChunkPool {
     if (minY > hMax + 26.0) return true;
 
     // When flying above ground, skip deep buried underground chunks (cy < 0) far away (> ~145 m)
-    // whose surface never dips near sea level — saves ~40% of GPU slots for outer surface vistas!
-    if (cy < 0 && playerChunkY >= 0 && distSqFromPlayer > 9.0 && hMin > 6.0) return true;
+    // whose surface stays well above sea level — saves GPU slots while keeping shallow ponds & coastlines intact!
+    if (cy < 0 && playerChunkY >= 0 && distSqFromPlayer > 9.0 && hMin > 10.0) return true;
 
     return false;
   }
@@ -5474,7 +5479,7 @@ class ChunkPool {
             const k = chunkKey(cx, cy, cz);
             if (this.active.has(k) || this.emptySet.has(k)) continue;
             const dy = cy - Math.max(MIN_CHUNK_Y, Math.min(MAX_CHUNK_Y, playerChunkY));
-            const cavePenalty = (cy < 0 && playerChunkY >= 0) ? 16.0 : 0.0;
+            const cavePenalty = (cy < 0 && playerChunkY >= 0 && pd2 > 9.0) ? 16.0 : 0.0;
             const prio = (pd2 + dy * dy * 0.35 + cavePenalty) * dirWeight;
             queue.push({ cx, cy, cz, key: k, prio, d2: pd2 });
           }
@@ -6051,7 +6056,7 @@ class FlightController {
     const desiredAGL = Math.min(35.0, this._autoTargetAGL);
     const rawTargetY = Math.min(maxSafeY, Math.min(h0 + 38.0, safeFloor + desiredAGL));
 
-    const yFilterAlpha = 1.0 - Math.exp(-0.85 * dt);
+    const yFilterAlpha = 1.0 - Math.exp(-(wy > h0 + 36.0 ? 1.85 : 0.85) * dt);
     this._autoSmoothTargetY += (rawTargetY - this._autoSmoothTargetY) * yFilterAlpha;
     if (this._autoSmoothTargetY < h0 + 10.0) {
       this._autoSmoothTargetY += (h0 + 10.0 - this._autoSmoothTargetY) * Math.min(1.0, dt * 3.0);
@@ -6074,7 +6079,8 @@ class FlightController {
     }
 
     const altErr = this._autoSmoothTargetY - wy;
-    const rawDesiredVy = Math.max(-7.5, Math.min(10.0, altErr * 0.38 + avoidClimb));
+    const highDropBoost = wy > h0 + 38.0 ? -Math.min(5.0, (wy - (h0 + 38.0)) * 0.45) : 0.0;
+    const rawDesiredVy = Math.max(-11.5, Math.min(10.0, altErr * 0.42 + highDropBoost + avoidClimb));
     const vyAlpha = 1.0 - Math.exp(-1.9 * dt);
     this._autoSmoothVy += (rawDesiredVy - this._autoSmoothVy) * vyAlpha;
 
@@ -8115,9 +8121,13 @@ fn fs_water(in: WaterVSOut) -> @location(0) vec4<f32> {
   let sunBacklit = pow(max(1e-5, dot(viewDir, sunDir)), 4.0) * smoothstep(-0.02, 0.25, sunDir.y);
   let sss = vec3<f32>(0.04, 0.56, 0.62) * (sunBacklit * in.waveCrest * 0.65 * shadow * (0.35 + 0.65 * daylight));
 
-  // Combine refracted underwater scene (reefs, kelp, glowing coral, swimmers) with absorbed ocean body
+  // Combine refracted underwater scene (reefs, kelp, glowing coral, swimmers) with absorbed ocean body.
+  // If seabed behind shallow water is still streaming or Bayer-fading (isSkyBehind), use a smooth sunlit
+  // shallow-floor fallback instead of snapping abruptly to dark deepAbyss (eliminates chunk-edge water seams).
+  let fallbackFloor = mix(u.ambientGround.rgb * 1.45 + u.sunTint.rgb * (0.55 * daylight), bodyCol, smoothstep(0.6, 8.5, vertDepth));
+  let fallbackWater = fallbackFloor * transmittance + bodyCol * (1.0 - transmittance);
   let underwaterVis = select(1.0, 0.0, isSkyBehind);
-  var waterCol = mix(bodyCol, seabedColor * transmittance + bodyCol * (1.0 - transmittance), underwaterVis) + sss;
+  var waterCol = mix(fallbackWater, seabedColor * transmittance + bodyCol * (1.0 - transmittance), underwaterVis) + sss;
 
   // Fresnel sky dome reflection + crisp GGX specular sun & moon glitter tracks
   let fresnel = clamp(0.025 + 0.975 * pow(1.0 - ndv, 4.6), 0.025, 0.96);
@@ -9031,6 +9041,7 @@ class AlienWorldApp {
       this.chunkPool.reset();
       this.statefulPool.clear();
       this._cachedStructures = [];
+      this._structTimer = 0;
       this.flight.spawnAt(0, 0, this.worldSeed);
       this._warmupFrames = 32;
     };
@@ -9061,6 +9072,7 @@ class AlienWorldApp {
         this.viewDistanceKey = vd;
         setActiveViewDistBtn();
         this._applyQualityResources();
+        this._structTimer = 0;
       });
     });
 

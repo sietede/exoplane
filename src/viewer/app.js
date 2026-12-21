@@ -82,6 +82,7 @@ class ObjectCatalogApp {
   async init() {
     this._renderHeaderCounts();
     this._bindEvents();
+    this._renderList();
 
     try {
       const backend = await this.renderer.init();
@@ -91,8 +92,6 @@ class ObjectCatalogApp {
       this.elViewportError.classList.remove('hidden');
       this.elBackendBadge.textContent = 'Unavailable';
     }
-
-    this._renderList();
 
     // Support direct hash links like objects.html#seaBeacon
     const hashId = decodeURIComponent((window.location.hash || '').replace(/^#/, ''));

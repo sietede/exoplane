@@ -305,8 +305,8 @@ export class ChunkPool {
     if (minY > hMax + 26.0) return true;
 
     // When flying above ground, skip deep buried underground chunks (cy < 0) far away (> ~145 m)
-    // whose surface never dips near sea level — saves ~40% of GPU slots for outer surface vistas!
-    if (cy < 0 && playerChunkY >= 0 && distSqFromPlayer > 9.0 && hMin > 6.0) return true;
+    // whose surface stays well above sea level — saves GPU slots while keeping shallow ponds & coastlines intact!
+    if (cy < 0 && playerChunkY >= 0 && distSqFromPlayer > 9.0 && hMin > 10.0) return true;
 
     return false;
   }
@@ -425,7 +425,7 @@ export class ChunkPool {
             const k = chunkKey(cx, cy, cz);
             if (this.active.has(k) || this.emptySet.has(k)) continue;
             const dy = cy - Math.max(MIN_CHUNK_Y, Math.min(MAX_CHUNK_Y, playerChunkY));
-            const cavePenalty = (cy < 0 && playerChunkY >= 0) ? 16.0 : 0.0;
+            const cavePenalty = (cy < 0 && playerChunkY >= 0 && pd2 > 9.0) ? 16.0 : 0.0;
             const prio = (pd2 + dy * dy * 0.35 + cavePenalty) * dirWeight;
             queue.push({ cx, cy, cz, key: k, prio, d2: pd2 });
           }
