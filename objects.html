@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="Interactive 3D catalog and property viewer for every procedural prop, creature, and structure in Exoplane." />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='10' fill='%234cf2d6'/><ellipse cx='16' cy='16' rx='15' ry='5' fill='none' stroke='%23c595ff' stroke-width='2' transform='rotate(-20 16 16)'/></svg>" />
+  <title>Object Catalog — Exoplane</title>
+  <link rel="stylesheet" href="./src/viewer/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <a class="back-link" href="./index.html" id="back-to-planet">← Exoplane</a>
+      <div class="topbar-title-group">
+        <h1 class="topbar-title">Object Catalog</h1>
+        <span class="topbar-subtitle">Live registry inspector for props, creatures &amp; structures</span>
+      </div>
+    </div>
+    <div class="topbar-counts" id="topbar-counts">Loading catalog…</div>
+  </header>
+
+  <div class="workspace">
+    <aside class="sidebar" aria-label="Registered world objects">
+      <div class="sidebar-controls">
+        <input
+          id="object-search"
+          class="search-input"
+          type="search"
+          placeholder="Filter by name, ID, biome…"
+          autocomplete="off"
+          spellcheck="false"
+        />
+        <div class="filter-tabs" role="tablist" aria-label="Object categories">
+          <button type="button" class="filter-tab active" data-category="all" role="tab" aria-selected="true">
+            <span>All</span>
+            <span class="filter-tab-count">0</span>
+          </button>
+          <button type="button" class="filter-tab" data-category="prop" role="tab" aria-selected="false">
+            <span>Props</span>
+            <span class="filter-tab-count">0</span>
+          </button>
+          <button type="button" class="filter-tab" data-category="entity" role="tab" aria-selected="false">
+            <span>Life</span>
+            <span class="filter-tab-count">0</span>
+          </button>
+          <button type="button" class="filter-tab" data-category="structure" role="tab" aria-selected="false">
+            <span>Landmarks</span>
+            <span class="filter-tab-count">0</span>
+          </button>
+        </div>
+      </div>
+
+      <nav class="object-list" id="object-list" aria-label="Object list"></nav>
+    </aside>
+
+    <main class="inspector">
+      <section class="inspector-header">
+        <div class="inspector-heading-wrap">
+          <div class="inspector-title-row">
+            <h2 class="inspector-title" id="detail-title">Select an object</h2>
+            <code class="code-tag" id="detail-id">—</code>
+          </div>
+          <div class="inspector-sub" id="detail-sub"></div>
+        </div>
+        <span class="rarity-badge" id="detail-rarity-badge" data-tier="unplaced">—</span>
+      </section>
+
+      <div class="inspector-grid">
+        <div class="viewport-column">
+          <div class="viewport-frame">
+            <canvas id="object-canvas" aria-label="Interactive 3D object preview"></canvas>
+            <div class="viewport-overlay viewport-tl">
+              <span class="backend-pill" id="viewport-backend">Init…</span>
+              <span id="viewport-dims">—</span>
+            </div>
+            <button type="button" class="viewport-reset-btn" id="btn-reset-view" title="Reset camera framing (or double-click canvas)">Reset</button>
+            <div class="viewport-overlay viewport-bl">Drag to orbit · Scroll to zoom</div>
+            <div class="viewport-error hidden" id="viewport-error"></div>
+          </div>
+
+          <div class="control-bar">
+            <button type="button" class="ctrl-btn" id="btn-lighting">Daylight</button>
+            <button type="button" class="ctrl-btn active" id="btn-animate">Animate: On</button>
+            <button type="button" class="ctrl-btn active" id="btn-spin">Auto-Spin</button>
+            <button type="button" class="ctrl-btn active" id="btn-ground">Ground Ref</button>
+            <button type="button" class="ctrl-btn hidden" id="btn-full-bounds">View: Surface</button>
+          </div>
+
+          <div class="tint-panel">
+            <div class="tint-header">
+              <span>Biome Palette Preview</span>
+              <span class="tint-hex-readout">
+                <span class="tint-preview-dot" id="tint-dot"></span>
+                <span id="tint-hex">—</span>
+              </span>
+            </div>
+            <div class="biome-pills" id="biome-pills"></div>
+            <div class="mix-row" id="mix-row">
+              <span>Color A</span>
+              <input id="color-mix-slider" class="mix-slider" type="range" min="0" max="1" step="0.01" value="0.55" aria-label="Color A to Color B mix" />
+              <span>Color B</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="props-column">
+          <section class="spec-section">
+            <div class="section-title">
+              <span>Rarity &amp; World Presence</span>
+            </div>
+            <div class="kv-grid" id="rarity-grid"></div>
+          </section>
+
+          <section class="spec-section">
+            <div class="section-title">
+              <span>Geometry &amp; Behavior</span>
+            </div>
+            <div class="kv-grid" id="geometry-grid"></div>
+          </section>
+
+          <section class="spec-section">
+            <div class="section-title">
+              <span id="rules-section-title">Biome Spawn Rules</span>
+              <span>Click a biome to preview tint</span>
+            </div>
+            <div class="rules-list" id="rules-list"></div>
+          </section>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <script type="module" src="./src/viewer/app.js"></script>
+</body>
+</html>

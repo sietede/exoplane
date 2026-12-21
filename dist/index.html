@@ -123,6 +123,19 @@
     }
     #explore-btn:hover { filter: brightness(1.08); transform: translateY(-1px); }
 
+    .menu-secondary-link {
+      display: block; width: 100%; margin-top: 8px; padding: 9px 0; border-radius: 10px;
+      text-align: center; text-decoration: none; font-size: 12px; font-weight: 600;
+      letter-spacing: 0.05em; text-transform: uppercase;
+      color: var(--text-dim); background: rgba(255, 255, 255, 0.05);
+      border: 1px solid var(--border-glass);
+      transition: background 0.15s, color 0.15s, border-color 0.15s;
+    }
+    .menu-secondary-link:hover {
+      background: rgba(255, 255, 255, 0.11); color: var(--text-main);
+      border-color: rgba(255, 255, 255, 0.24);
+    }
+
     .controls-hint {
       margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(255, 255, 255, 0.09);
       font-size: 11px; color: var(--text-dim); text-align: center; line-height: 1.65;
@@ -275,6 +288,7 @@
       </label>
 
       <button id="explore-btn">Explore Planet</button>
+      <a class="menu-secondary-link" href="./objects.html">Object Catalog Viewer</a>
 
       <div class="controls-hint">
         <kbd>W</kbd>/<kbd>S</kbd>/<kbd>Arrows</kbd> Fly · <kbd>Click-Drag</kbd> Joystick Steer · <kbd>Space</kbd>/<kbd>Shift</kbd> Up/Down ·
