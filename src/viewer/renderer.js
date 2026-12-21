@@ -536,35 +536,46 @@ export class ObjectViewerRenderer {
       if (!adapter) return false;
 
       const device = await adapter.requestDevice();
-      const context = this.canvas.getContext('webgpu');
-      if (!context) return false;
+      device.addEventListener('uncapturederror', (e) => {
+        console.error('Object Viewer WebGPU error:', e.error?.message || e.error);
+      });
 
-      this.device = device;
-      this.context = context;
-      this.swapFormat = navigator.gpu.getPreferredCanvasFormat();
+      const swapFormat = navigator.gpu.getPreferredCanvasFormat();
 
-      this.meshRegistry.uploadAll(device);
+      device.pushErrorScope('validation');
 
-      this.uniformBuffer = device.createBuffer({
+      const mod = device.createShaderModule({ label: 'viewer-wgsl', code: VIEWER_WGSL });
+      const postMod = device.createShaderModule({ label: 'viewer-post-wgsl', code: VIEWER_POST_WGSL });
+
+      const [modInfo, postInfo] = await Promise.all([
+        mod.getCompilationInfo(),
+        postMod.getCompilationInfo(),
+      ]);
+      const shaderErrs = [...modInfo.messages, ...postInfo.messages].filter((m) => m.type === 'error');
+      if (shaderErrs.length > 0) {
+        await device.popErrorScope();
+        console.error('Viewer WGSL compilation errors:', shaderErrs);
+        return false;
+      }
+
+      const uniformBuffer = device.createBuffer({
         label: 'viewer-uniforms',
         size: 192, // 48 floats (mat4 + 8 vec4)
         usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
       });
-      this.uniformF32 = new Float32Array(48);
 
-      const mod = device.createShaderModule({ label: 'viewer-wgsl', code: VIEWER_WGSL });
       const bgl = device.createBindGroupLayout({
         entries: [
           { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
         ],
       });
-      this.viewerBG = device.createBindGroup({
+      const viewerBG = device.createBindGroup({
         layout: bgl,
-        entries: [{ binding: 0, resource: { buffer: this.uniformBuffer } }],
+        entries: [{ binding: 0, resource: { buffer: uniformBuffer } }],
       });
       const pl = device.createPipelineLayout({ bindGroupLayouts: [bgl] });
 
-      this.bgPipeline = device.createRenderPipeline({
+      const bgPipeline = device.createRenderPipeline({
         label: 'viewer-bg',
         layout: pl,
         vertex: { module: mod, entryPoint: 'vs_bg' },
@@ -573,7 +584,7 @@ export class ObjectViewerRenderer {
         depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'always' },
       });
 
-      this.groundPipeline = device.createRenderPipeline({
+      const groundPipeline = device.createRenderPipeline({
         label: 'viewer-ground',
         layout: pl,
         vertex: { module: mod, entryPoint: 'vs_ground' },
@@ -592,7 +603,7 @@ export class ObjectViewerRenderer {
         depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less-equal' },
       });
 
-      this.meshPipeline = device.createRenderPipeline({
+      const meshPipeline = device.createRenderPipeline({
         label: 'viewer-mesh',
         layout: pl,
         vertex: {
@@ -613,8 +624,7 @@ export class ObjectViewerRenderer {
       });
 
       // Post-processing (Bloom + ACES Composite)
-      const postMod = device.createShaderModule({ label: 'viewer-post-wgsl', code: VIEWER_POST_WGSL });
-      this.postBGL = device.createBindGroupLayout({
+      const postBGL = device.createBindGroupLayout({
         entries: [
           { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
           { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
@@ -622,36 +632,76 @@ export class ObjectViewerRenderer {
           { binding: 3, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
         ],
       });
-      const postPL = device.createPipelineLayout({ bindGroupLayouts: [this.postBGL] });
-      this.linSampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
+      const postPL = device.createPipelineLayout({ bindGroupLayouts: [postBGL] });
+      const linSampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
 
-      this.brightParamsBuf = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-      this.blurHParamsBuf  = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-      this.blurVParamsBuf  = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-      this.compParamsBuf   = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      // 1x1 read-only dummy texture so unused bloomTex slots never alias an active render attachment
+      const dummyTex = device.createTexture({
+        label: 'viewer-dummy-tex',
+        size: [1, 1],
+        format: 'rgba16float',
+        usage: GPUTextureUsage.TEXTURE_BINDING,
+      });
+      const dummyView = dummyTex.createView();
 
-      this.brightPipeline = device.createRenderPipeline({
+      const brightParamsBuf = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      const blurHParamsBuf  = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      const blurVParamsBuf  = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      const compParamsBuf   = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+
+      const brightPipeline = device.createRenderPipeline({
         label: 'viewer-bright',
         layout: postPL,
         vertex: { module: postMod, entryPoint: 'vs_post' },
         fragment: { module: postMod, entryPoint: 'fs_bright', targets: [{ format: 'rgba16float' }] },
         primitive: { topology: 'triangle-list' },
       });
-      this.blurPipeline = device.createRenderPipeline({
+      const blurPipeline = device.createRenderPipeline({
         label: 'viewer-blur',
         layout: postPL,
         vertex: { module: postMod, entryPoint: 'vs_post' },
         fragment: { module: postMod, entryPoint: 'fs_blur', targets: [{ format: 'rgba16float' }] },
         primitive: { topology: 'triangle-list' },
       });
-      this.compositePipeline = device.createRenderPipeline({
+      const compositePipeline = device.createRenderPipeline({
         label: 'viewer-composite',
         layout: postPL,
         vertex: { module: postMod, entryPoint: 'vs_post' },
-        fragment: { module: postMod, entryPoint: 'fs_composite', targets: [{ format: this.swapFormat }] },
+        fragment: { module: postMod, entryPoint: 'fs_composite', targets: [{ format: swapFormat }] },
         primitive: { topology: 'triangle-list' },
       });
 
+      const validationErr = await device.popErrorScope();
+      if (validationErr) {
+        console.error('Viewer WebGPU pipeline validation error:', validationErr.message);
+        return false;
+      }
+
+      const context = this.canvas.getContext('webgpu');
+      if (!context) return false;
+
+      this.device = device;
+      this.context = context;
+      this.swapFormat = swapFormat;
+      this.uniformBuffer = uniformBuffer;
+      this.uniformF32 = new Float32Array(48);
+      this.viewerBG = viewerBG;
+      this.bgPipeline = bgPipeline;
+      this.groundPipeline = groundPipeline;
+      this.meshPipeline = meshPipeline;
+      this.postBGL = postBGL;
+      this.linSampler = linSampler;
+      this.dummyTex = dummyTex;
+      this.dummyView = dummyView;
+      this.brightParamsBuf = brightParamsBuf;
+      this.blurHParamsBuf = blurHParamsBuf;
+      this.blurVParamsBuf = blurVParamsBuf;
+      this.compParamsBuf = compParamsBuf;
+      this.brightPipeline = brightPipeline;
+      this.blurPipeline = blurPipeline;
+      this.compositePipeline = compositePipeline;
+
+      this.meshRegistry.uploadAll(device);
       return true;
     } catch (err) {
       console.warn('WebGPU unavailable for viewer, falling back to WebGL2:', err);
@@ -787,10 +837,11 @@ export class ObjectViewerRenderer {
       ],
     });
 
-    this.brightBG = makePostBG(this.brightParamsBuf, this.hdrView, this.bloomViewB);
-    this.blurHBG  = makePostBG(this.blurHParamsBuf,  this.bloomViewA, this.bloomViewB);
-    this.blurVBG  = makePostBG(this.blurVParamsBuf,  this.bloomViewB, this.bloomViewA);
-    this.compBG   = makePostBG(this.compParamsBuf,   this.hdrView, this.bloomViewA);
+    // Strictly non-overlapping src/dst bindings (WebGPU forbids binding a pass's color attachment as a texture)
+    this.brightBG = makePostBG(this.brightParamsBuf, this.hdrView,    this.dummyView);
+    this.blurHBG  = makePostBG(this.blurHParamsBuf,  this.bloomViewA, this.dummyView);
+    this.blurVBG  = makePostBG(this.blurVParamsBuf,  this.bloomViewB, this.dummyView);
+    this.compBG   = makePostBG(this.compParamsBuf,   this.hdrView,    this.bloomViewA);
   }
 
   setObject(item, { resetCamera = true } = {}) {
