@@ -78,29 +78,49 @@ export default {
   updateStateful(ent, dt, env) {
     // Graceful sweeping circular flight with SDF terrain clearance
     ent.yaw += ent.turnRate * dt;
-    const desiredVx = Math.sin(ent.yaw) * ent.speed;
-    const desiredVz = Math.cos(ent.yaw) * ent.speed;
 
     let desiredVy = Math.sin(env.time * 0.7 + ent.phase) * 2.2;
+    const lookX = ent.wx + Math.sin(ent.yaw) * 12.0;
+    const lookZ = ent.wz + Math.cos(ent.yaw) * 12.0;
     const d = env.evalDensity(ent.wx, ent.wy, ent.wz);
-    if (d < 14.0) {
+    const dAhead = env.evalDensity(lookX, ent.wy, lookZ);
+    if (d < 14.0 || dAhead < 10.0) {
       const n = env.evalNormal(ent.wx, ent.wy, ent.wz);
-      ent.vx += n[0] * 28.0 * dt;
-      ent.vy += Math.max(4.0, n[1] * 28.0) * dt;
-      ent.vz += n[2] * 28.0 * dt;
+      ent.vx += n[0] * 32.0 * dt;
+      ent.vy += Math.max(4.5, n[1] * 30.0) * dt;
+      ent.vz += n[2] * 32.0 * dt;
+      desiredVy = Math.max(desiredVy, 3.5);
       ent.yaw = Math.atan2(ent.vx, ent.vz);
     } else if (ent.wy > 135.0) {
       desiredVy -= 3.5;
     }
 
+    const desiredVx = Math.sin(ent.yaw) * ent.speed;
+    const desiredVz = Math.cos(ent.yaw) * ent.speed;
     const blend = Math.min(1.0, dt * 2.4);
     ent.vx += (desiredVx - ent.vx) * blend;
     ent.vy += (desiredVy - ent.vy) * blend;
     ent.vz += (desiredVz - ent.vz) * blend;
 
     ent.wx += ent.vx * dt;
-    ent.wy += ent.vy * dt;
+    ent.wy = Math.max(2.5, ent.wy + ent.vy * dt);
     ent.wz += ent.vz * dt;
+
+    const dAfter = env.evalDensity(ent.wx, ent.wy, ent.wz);
+    if (dAfter < 3.0) {
+      const n = env.evalNormal(ent.wx, ent.wy, ent.wz);
+      const push = (3.0 - dAfter) + 0.15;
+      ent.wx += n[0] * push;
+      ent.wy = Math.max(2.5, ent.wy + n[1] * push);
+      ent.wz += n[2] * push;
+      const vn = ent.vx * n[0] + ent.vy * n[1] + ent.vz * n[2];
+      if (vn < 0) {
+        ent.vx -= vn * n[0] * 1.25;
+        ent.vy -= vn * n[1] * 1.25;
+        ent.vz -= vn * n[2] * 1.25;
+      }
+    }
+
     ent.yaw = Math.atan2(ent.vx, ent.vz);
     ent.pitch = Math.max(-0.45, Math.min(0.45, -ent.vy / Math.max(4.0, ent.speed)));
   },

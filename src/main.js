@@ -111,9 +111,12 @@ class AlienWorldApp {
     this.device.addEventListener('uncapturederror', (e) => {
       console.error('WebGPU uncaptured error:', e.error?.message || e.error);
     });
+    this._deviceLost = false;
     this.device.lost.then((info) => {
-      console.error('WebGPU device lost:', info.message);
-      this._showWebGpuError(`WebGPU device lost: ${info.message || 'unknown error'}. Reload to recover.`);
+      this._deviceLost = true;
+      const reason = String(info.message || 'unknown error').replace(/\.+$/, '');
+      console.error('WebGPU device lost:', reason);
+      this._showWebGpuError(`WebGPU device lost: ${reason}. Reload to recover.`);
     });
 
     this.context = this.canvas.getContext('webgpu');
@@ -1118,6 +1121,7 @@ class AlienWorldApp {
   }
 
   _frame(ts) {
+    if (this._deviceLost) return;
     requestAnimationFrame((t) => this._frame(t));
 
     const rawDt = (ts - this.lastFrameTs) * 0.001;

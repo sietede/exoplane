@@ -87,24 +87,28 @@ export default {
   updateStateful(ent, dt, env) {
     // Graceful wave-skimming swoops with sea-stack SDF clearance & wave floor
     ent.yaw += ent.turnRate * dt;
-    const desiredVx = Math.sin(ent.yaw) * ent.speed;
-    const desiredVz = Math.cos(ent.yaw) * ent.speed;
 
     const waveTargetY = ent.preferredAlt + Math.sin(env.time * 0.65 + ent.phase) * 3.8;
     let desiredVy = (waveTargetY - ent.wy) * 0.55;
 
+    const lookX = ent.wx + Math.sin(ent.yaw) * 14.0;
+    const lookZ = ent.wz + Math.cos(ent.yaw) * 14.0;
     const d = env.evalDensity(ent.wx, ent.wy, ent.wz);
-    if (d < 13.0) {
+    const dAhead = env.evalDensity(lookX, ent.wy, lookZ);
+    if (d < 13.0 || dAhead < 10.0) {
       const n = env.evalNormal(ent.wx, ent.wy, ent.wz);
-      ent.vx += n[0] * 30.0 * dt;
-      ent.vy += Math.max(4.5, n[1] * 30.0) * dt;
-      ent.vz += n[2] * 30.0 * dt;
+      ent.vx += n[0] * 36.0 * dt;
+      ent.vy += Math.max(5.5, n[1] * 32.0) * dt;
+      ent.vz += n[2] * 36.0 * dt;
+      desiredVy = Math.max(desiredVy, 4.0);
       ent.yaw = Math.atan2(ent.vx, ent.vz);
     }
     if (ent.wy < SEA_LEVEL + 3.2) {
       desiredVy = Math.max(desiredVy, (SEA_LEVEL + 4.5 - ent.wy) * 3.0);
     }
 
+    const desiredVx = Math.sin(ent.yaw) * ent.speed;
+    const desiredVz = Math.cos(ent.yaw) * ent.speed;
     const blend = Math.min(1.0, dt * 2.5);
     ent.vx += (desiredVx - ent.vx) * blend;
     ent.vy += (desiredVy - ent.vy) * blend;
@@ -113,6 +117,23 @@ export default {
     ent.wx += ent.vx * dt;
     ent.wy = Math.max(SEA_LEVEL + 2.4, ent.wy + ent.vy * dt);
     ent.wz += ent.vz * dt;
+
+    // Hard SDF push-out prevents wing/body clipping through basalt sea stacks
+    const dAfter = env.evalDensity(ent.wx, ent.wy, ent.wz);
+    if (dAfter < 3.0) {
+      const n = env.evalNormal(ent.wx, ent.wy, ent.wz);
+      const push = (3.0 - dAfter) + 0.15;
+      ent.wx += n[0] * push;
+      ent.wy = Math.max(SEA_LEVEL + 2.4, ent.wy + n[1] * push);
+      ent.wz += n[2] * push;
+      const vn = ent.vx * n[0] + ent.vy * n[1] + ent.vz * n[2];
+      if (vn < 0) {
+        ent.vx -= vn * n[0] * 1.25;
+        ent.vy -= vn * n[1] * 1.25;
+        ent.vz -= vn * n[2] * 1.25;
+      }
+    }
+
     ent.yaw = Math.atan2(ent.vx, ent.vz);
     ent.pitch = Math.max(-0.40, Math.min(0.40, -ent.vy / Math.max(4.0, ent.speed)));
   },

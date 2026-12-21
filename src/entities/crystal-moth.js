@@ -44,12 +44,15 @@ export default {
       ent.vy += (Math.random() - 0.5) * 5.0;
     }
 
+    const lookX = ent.wx + Math.sin(ent.yaw) * 6.0;
+    const lookZ = ent.wz + Math.cos(ent.yaw) * 6.0;
     const d = env.evalDensity(ent.wx, ent.wy, ent.wz);
-    if (d < 6.0) {
+    const dAhead = env.evalDensity(lookX, ent.wy, lookZ);
+    if (d < 6.5 || dAhead < 5.0) {
       const n = env.evalNormal(ent.wx, ent.wy, ent.wz);
-      ent.vx += n[0] * 30.0 * dt;
-      ent.vy += n[1] * 30.0 * dt;
-      ent.vz += n[2] * 30.0 * dt;
+      ent.vx += n[0] * 34.0 * dt;
+      ent.vy += Math.max(3.0, n[1] * 34.0) * dt;
+      ent.vz += n[2] * 34.0 * dt;
       ent.yaw = Math.atan2(ent.vx, ent.vz);
     }
 
@@ -61,8 +64,24 @@ export default {
     ent.vy *= Math.exp(-dt * 1.5);
 
     ent.wx += ent.vx * dt;
-    ent.wy += ent.vy * dt;
+    ent.wy = Math.max(2.0, ent.wy + ent.vy * dt);
     ent.wz += ent.vz * dt;
+
+    const dAfter = env.evalDensity(ent.wx, ent.wy, ent.wz);
+    if (dAfter < 2.0) {
+      const n = env.evalNormal(ent.wx, ent.wy, ent.wz);
+      const push = (2.0 - dAfter) + 0.1;
+      ent.wx += n[0] * push;
+      ent.wy = Math.max(2.0, ent.wy + n[1] * push);
+      ent.wz += n[2] * push;
+      const vn = ent.vx * n[0] + ent.vy * n[1] + ent.vz * n[2];
+      if (vn < 0) {
+        ent.vx -= vn * n[0] * 1.3;
+        ent.vy -= vn * n[1] * 1.3;
+        ent.vz -= vn * n[2] * 1.3;
+      }
+    }
+
     ent.yaw = Math.atan2(ent.vx, ent.vz);
     ent.pitch = Math.max(-0.5, Math.min(0.5, -ent.vy * 0.08));
   },

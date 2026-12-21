@@ -41,8 +41,8 @@ const PLACEMENT_LABELS = {
   water:     'Underwater',
 };
 
-// Known structure cell spawn chance from src/structures/index.js (hashToFloat01(hExist) <= 0.34)
-const STRUCTURE_CELL_SPAWN_CHANCE = 0.34;
+// Known structure cell spawn chance from src/structures/index.js (hashToFloat01(hExist) <= 0.17)
+const STRUCTURE_CELL_SPAWN_CHANCE = 0.17;
 const STRUCTURE_SCALE_MIN = 0.85;
 const STRUCTURE_SCALE_MAX = 1.50;
 
@@ -286,7 +286,7 @@ export function buildObjectCatalog() {
         biomeWorldShare,
         placement: p.placement || 'ground',
         density: p.density ?? 0.2,
-        effectiveChancePerVert: ((p.density ?? 0.2) * 0.24) / Math.max(1, propCount),
+        effectiveChancePerVert: ((p.density ?? 0.2) * 0.12) / Math.max(1, propCount),
         scaleMin: p.scaleMin ?? 0.8,
         scaleMax: p.scaleMax ?? 2.0,
         colorA: p.colorA ?? [0.4, 0.85, 0.8],
@@ -306,7 +306,7 @@ export function buildObjectCatalog() {
         biomeWorldShare,
         habitat,
         density: a.density ?? 0.05,
-        effectiveChancePerVert: ((a.density ?? 0.05) * 0.11) / Math.max(1, ambCount),
+        effectiveChancePerVert: ((a.density ?? 0.05) * 0.055) / Math.max(1, ambCount),
         scaleMin: a.scaleMin ?? 0.5,
         scaleMax: a.scaleMax ?? 1.5,
         speed: a.speed ?? 0.8,

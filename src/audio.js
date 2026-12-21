@@ -140,24 +140,28 @@ export class ProceduralAudio {
     const a0 = REGISTERED_BIOMES[biomeBlend.b0].audio;
     const a1 = REGISTERED_BIOMES[biomeBlend.b1].audio;
     const a2 = REGISTERED_BIOMES[biomeBlend.b2].audio;
+    const a3 = REGISTERED_BIOMES[biomeBlend.b3].audio;
     const w0 = biomeBlend.w0;
     const w1 = biomeBlend.w1;
     const w2 = biomeBlend.w2;
+    const w3 = biomeBlend.w3 ?? 0.0;
 
-    const baseFreq = a0.baseFreq * w0 + a1.baseFreq * w1 + a2.baseFreq * w2;
-    const windBaseCutoff = a0.windCutoff * w0 + a1.windCutoff * w1 + a2.windCutoff * w2;
-    const chimeRate = a0.chimeRate * w0 + a1.chimeRate * w1 + a2.chimeRate * w2;
+    const baseFreq = a0.baseFreq * w0 + a1.baseFreq * w1 + a2.baseFreq * w2 + a3.baseFreq * w3;
+    const windBaseCutoff = a0.windCutoff * w0 + a1.windCutoff * w1 + a2.windCutoff * w2 + a3.windCutoff * w3;
+    const chimeRate = a0.chimeRate * w0 + a1.chimeRate * w1 + a2.chimeRate * w2 + a3.chimeRate * w3;
     const surfStrength =
       (a0.surfStrength ?? 0) * w0 +
       (a1.surfStrength ?? 0) * w1 +
-      (a2.surfStrength ?? 0) * w2;
+      (a2.surfStrength ?? 0) * w2 +
+      (a3.surfStrength ?? 0) * w3;
 
     // Smoothly tune pad chord voices to current blended biome
     for (let i = 0; i < this.padOscs.length; i++) {
       const r0 = a0.chordRatios[i] ?? 1.0;
       const r1 = a1.chordRatios[i] ?? 1.0;
       const r2 = a2.chordRatios[i] ?? 1.0;
-      const freq = baseFreq * (r0 * w0 + r1 * w1 + r2 * w2);
+      const r3 = a3.chordRatios[i] ?? 1.0;
+      const freq = baseFreq * (r0 * w0 + r1 * w1 + r2 * w2 + r3 * w3);
       this.padOscs[i].frequency.setTargetAtTime(freq, now, 0.6);
     }
 

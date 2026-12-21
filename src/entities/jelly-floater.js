@@ -69,8 +69,18 @@ export default {
     ent.vz += (desiredVz - ent.vz) * blend;
 
     ent.wx += ent.vx * dt;
-    ent.wy += ent.vy * dt;
+    ent.wy = Math.max(2.0, ent.wy + ent.vy * dt);
     ent.wz += ent.vz * dt;
+
+    const dAfter = env.evalDensity(ent.wx, ent.wy, ent.wz);
+    if (dAfter < 2.2) {
+      const n = env.evalNormal(ent.wx, ent.wy, ent.wz);
+      const push = (2.2 - dAfter) + 0.1;
+      ent.wx += n[0] * push;
+      ent.wy = Math.max(2.0, ent.wy + n[1] * push);
+      ent.wz += n[2] * push;
+    }
+
     ent.yaw = Math.atan2(ent.vx, ent.vz);
     ent.pitch = Math.max(-0.25, Math.min(0.25, ent.vy * 0.08));
   },

@@ -98,9 +98,12 @@ fn cullChunkInstances(@builtin(global_invocation_id) gid: vec3<u32>) {
     return;
   }
 
+  if (atomicLoad(&meshIndirect[meshId].instanceCount) >= MAX_VISIBLE_PER_MESH) {
+    return;
+  }
   let outIdx = atomicAdd(&meshIndirect[meshId].instanceCount, 1u);
   if (outIdx >= MAX_VISIBLE_PER_MESH) {
-    atomicStore(&meshIndirect[meshId].instanceCount, MAX_VISIBLE_PER_MESH);
+    atomicSub(&meshIndirect[meshId].instanceCount, 1u);
     return;
   }
 
@@ -127,9 +130,12 @@ fn appendDynamic(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (!inFrustum(relPos, inst.posScale.w * 12.0 + 6.0 + shadowPad)) {
     return;
   }
+  if (atomicLoad(&meshIndirect[meshId].instanceCount) >= MAX_VISIBLE_PER_MESH) {
+    return;
+  }
   let outIdx = atomicAdd(&meshIndirect[meshId].instanceCount, 1u);
   if (outIdx >= MAX_VISIBLE_PER_MESH) {
-    atomicStore(&meshIndirect[meshId].instanceCount, MAX_VISIBLE_PER_MESH);
+    atomicSub(&meshIndirect[meshId].instanceCount, 1u);
     return;
   }
   visibleInstances[meshId * MAX_VISIBLE_PER_MESH + outIdx] = inst;

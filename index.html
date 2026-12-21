@@ -53,12 +53,18 @@
     #menu-overlay {
       position: fixed; inset: 0; z-index: 20;
       display: flex; align-items: center; justify-content: center;
+      padding: 12px;
       background: radial-gradient(circle at center, rgba(6, 10, 20, 0.25), rgba(4, 7, 15, 0.72));
       backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px);
     }
     .menu-card {
       width: min(440px, 92vw);
-      padding: 26px 28px; border-radius: 18px;
+      max-height: calc(100vh - 24px);
+      max-height: calc(100dvh - 24px);
+      overflow-y: auto;
+      scrollbar-width: thin;
+      scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
+      padding: 24px 26px; border-radius: 18px;
       background: var(--bg-glass);
       border: 1px solid var(--border-glass);
       box-shadow: 0 24px 70px rgba(0, 0, 0, 0.55);

@@ -168,9 +168,12 @@ fn emitQuad(slot: u32, a: u32, b: u32, c: u32, d: u32, flip: bool) {
   if (a == 0xFFFFFFFFu || b == 0xFFFFFFFFu || c == 0xFFFFFFFFu || d == 0xFFFFFFFFu) {
     return;
   }
+  if (atomicLoad(&terrainIndirect[slot].indexCount) + 6u > MAX_INDICES_PER_SLOT) {
+    return;
+  }
   let base = atomicAdd(&terrainIndirect[slot].indexCount, 6u);
   if (base + 6u > MAX_INDICES_PER_SLOT) {
-    atomicStore(&terrainIndirect[slot].indexCount, MAX_INDICES_PER_SLOT);
+    atomicSub(&terrainIndirect[slot].indexCount, 6u);
     return;
   }
   let g = slot * MAX_INDICES_PER_SLOT + base;

@@ -149,17 +149,41 @@ fn scatterProps(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (waterDepth < 3.5 || waterDepth > 22.0) {
           validSpawn = false;
         } else {
-          let depthFrac = 0.20 + hashToFloat01(pcg32(h1 ^ 0x2222u)) * 0.55;
-          let targetWorldY = min(SEA_LEVEL - 1.6, wyM + waterDepth * depthFrac);
-          spawnY = targetWorldY - f32(buildParams.chunkCoord.y) * CHUNK_WORLD_SIZE;
+          // Verify perimeter around orbit stays submerged so shoals never swim straight into sea stacks or beaches
+          let swimR = max(5.0, clamp(rule.colorB.w, 0.0, 255.0)) * 0.72;
+          let blP = evalBiomeBlend(wxM + swimR, wzM, seed, biomeCount);
+          let hP1 = evalMacroHeightWithParams(wxM + swimR, wzM, blendTerrain(blP), seed);
+          let blM = evalBiomeBlend(wxM - swimR, wzM, seed, biomeCount);
+          let hP2 = evalMacroHeightWithParams(wxM - swimR, wzM, blendTerrain(blM), seed);
+          let blZ1 = evalBiomeBlend(wxM, wzM + swimR, seed, biomeCount);
+          let hP3 = evalMacroHeightWithParams(wxM, wzM + swimR, blendTerrain(blZ1), seed);
+          let blZ2 = evalBiomeBlend(wxM, wzM - swimR, seed, biomeCount);
+          let hP4 = evalMacroHeightWithParams(wxM, wzM - swimR, blendTerrain(blZ2), seed);
+          let maxFloor = max(wyM, max(max(hP1, hP2), max(hP3, hP4)));
+          if (maxFloor > SEA_LEVEL - 2.6) {
+            validSpawn = false;
+          } else {
+            let safeWaterDepth = SEA_LEVEL - maxFloor;
+            let depthFrac = 0.22 + hashToFloat01(pcg32(h1 ^ 0x2222u)) * 0.45;
+            let targetWorldY = min(SEA_LEVEL - 1.6, maxFloor + safeWaterDepth * depthFrac);
+            spawnY = targetWorldY - f32(buildParams.chunkCoord.y) * CHUNK_WORLD_SIZE;
+          }
         }
       } else {
-        // Keep airborne ambient life cleanly above both terrain slopes and ocean surface (higher for wide-orbit gliders)
+        // Keep airborne ambient life cleanly above both terrain slopes across its entire orbit ring and ocean surface
         let orbitR = clamp(rule.colorB.w, 0.0, 255.0);
-        let minLift = 4.5 + min(12.0, orbitR * 0.45);
+        var clearFloor = max(wyM, SEA_LEVEL + 1.5);
+        if (orbitR >= 8.0) {
+          let rChk = orbitR;
+          let h1 = evalMacroHeightWithParams(wxM + rChk, wzM, blendTerrain(evalBiomeBlend(wxM + rChk, wzM, seed, biomeCount)), seed);
+          let h2 = evalMacroHeightWithParams(wxM - rChk, wzM, blendTerrain(evalBiomeBlend(wxM - rChk, wzM, seed, biomeCount)), seed);
+          let h3 = evalMacroHeightWithParams(wxM, wzM + rChk, blendTerrain(evalBiomeBlend(wxM, wzM + rChk, seed, biomeCount)), seed);
+          let h4 = evalMacroHeightWithParams(wxM, wzM - rChk, blendTerrain(evalBiomeBlend(wxM, wzM - rChk, seed, biomeCount)), seed);
+          clearFloor = max(clearFloor, max(max(h1, h2), max(h3, h4)) + 4.0);
+        }
+        let minLift = 5.5 + min(12.0, orbitR * 0.45);
         let lift = minLift + hashToFloat01(pcg32(h1 ^ 0x2222u)) * 16.0;
-        let baseAirY = max(wyM, SEA_LEVEL + 1.5);
-        spawnY = (baseAirY + lift) - f32(buildParams.chunkCoord.y) * CHUNK_WORLD_SIZE;
+        spawnY = (clearFloor + lift) - f32(buildParams.chunkCoord.y) * CHUNK_WORLD_SIZE;
       }
 
       if (validSpawn) {
