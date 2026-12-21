@@ -308,11 +308,12 @@ fn fs_water(in: WaterVSOut) -> @location(0) vec4<f32> {
   waterCol = waterCol + specAccum;
 
   // Animated lapping shoreline foam where ocean meets coastlines, islets, sea stacks & sea-beacons
+  let foamDistFade = 1.0 - smoothstep(85.0, u.fogParams.y * 0.85, dist);
   let foamNoise = fbm2D(in.waveXZ.x * 0.38 + t * 0.14, in.waveXZ.y * 0.38 - t * 0.12, 6719u, 3);
   let shoreBand = (1.0 - smoothstep(0.0, 1.75, vertDepth)) * select(1.0, 0.0, isSkyBehind);
   let lapWave = sin(vertDepth * 6.8 - t * 2.6 + foamNoise * 4.2) * 0.5 + 0.5;
   let edgeContact = (1.0 - smoothstep(0.0, 0.55, vertDepth)) * smoothstep(-0.35, 0.35, foamNoise + 0.28);
-  let foamMask = clamp(edgeContact * 0.78 + shoreBand * smoothstep(0.36, 0.80, lapWave + foamNoise * 0.42) * 0.76, 0.0, 1.0);
+  let foamMask = clamp(edgeContact * 0.78 + shoreBand * smoothstep(0.36, 0.80, lapWave + foamNoise * 0.42) * 0.76, 0.0, 1.0) * foamDistFade;
   let foamLit = (vec3<f32>(0.76, 0.90, 0.96) * (u.ambientSky.rgb * 1.05 + u.sunTint.rgb * (0.90 * shadow * daylight + 0.14)));
   waterCol = mix(waterCol, foamLit, foamMask * 0.80);
 
@@ -327,6 +328,12 @@ fn fs_water(in: WaterVSOut) -> @location(0) vec4<f32> {
 
   // Seamless sky-matched aerial perspective & horizon dissolve
   waterCol = applyAerialFog(waterCol, dist, viewDir, in.worldY, u, cel);
+
+  // Soft feather where water meets unloaded/dither-fading distant coastlines (prevents hard triangle-edge cutoff)
+  if (isSkyBehind) {
+    let shoreEdgeFade = 1.0 - smoothstep(-1.0, 0.8, in.seabedH);
+    waterCol = mix(seabedColor, waterCol, shoreEdgeFade);
+  }
 
   return vec4<f32>(waterCol, 1.0);
 }

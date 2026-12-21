@@ -211,6 +211,10 @@ export class ProceduralAudio {
 
     osc.connect(env);
     env.connect(this.caveFilter);
+    osc.onended = () => {
+      osc.disconnect();
+      env.disconnect();
+    };
     osc.start(now);
     osc.stop(now + 2.9);
   }

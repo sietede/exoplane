@@ -164,7 +164,8 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
       }
 
       // Fast frustum rejection for rays pointing away from this moon or moons deep below horizon
-      if (planetDir.y < -0.25 || mDot < 0.25) {
+      // (-0.38 clears max outer ring tip 2.34 * 0.122 rad = 0.285 rad without horizon pop)
+      if (planetDir.y < -0.38 || mDot < 0.25) {
         continue;
       }
 
