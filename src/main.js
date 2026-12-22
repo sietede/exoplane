@@ -51,6 +51,7 @@ import { WATER_WGSL } from './shaders/water.wgsl.js';
 
 const UNIFORM_ALIGN = 256;
 const MAX_DYNAMIC_INSTANCES = 512;
+const MAX_TELEPORT_COORD = 10_000_000;
 
 class AlienWorldApp {
   constructor() {
@@ -169,6 +170,7 @@ class AlienWorldApp {
 
     // 7. Spawn player safely above world origin
     this.flight.spawnAt(0, 0, this.worldSeed);
+    this._syncCoordsUi();
 
     this.lastFrameTs = performance.now();
     requestAnimationFrame((ts) => this._frame(ts));
@@ -832,6 +834,9 @@ class AlienWorldApp {
   _bindMenuUi() {
     const seedInput = document.getElementById('seed-input');
     const seedRandBtn = document.getElementById('seed-rand');
+    const coordXInput = document.getElementById('coord-x-input');
+    const coordZInput = document.getElementById('coord-z-input');
+    const coordsMoveBtn = document.getElementById('coords-move-btn');
     const qualityBtns = document.querySelectorAll('[data-quality]');
     const viewDistBtns = document.querySelectorAll('[data-view-distance]');
     const viewDistDesc = document.getElementById('view-dist-desc');
@@ -840,6 +845,11 @@ class AlienWorldApp {
     const autopilotToggle = document.getElementById('autopilot-toggle');
     const muteToggle = document.getElementById('mute-toggle');
     const exploreBtn = document.getElementById('explore-btn');
+
+    this._coordXInput = coordXInput;
+    this._coordZInput = coordZInput;
+    this._syncedCoordX = '0';
+    this._syncedCoordZ = '0';
 
     seedInput.value = String(this.worldSeed);
 
@@ -888,11 +898,38 @@ class AlienWorldApp {
       this.celestialTime = 0.0;
       updateCelestialSummary();
       this.chunkPool.reset();
-      this.statefulPool.clear();
-      this._cachedStructures = [];
-      this._structTimer = 0;
-      this.flight.spawnAt(0, 0, this.worldSeed);
-      this._warmupFrames = 32;
+      this._teleportTo(0, 0);
+    };
+
+    const parseCoordValue = (input) => {
+      const raw = input.value.trim();
+      if (!raw) return null;
+      const num = Number(raw);
+      if (!Number.isFinite(num)) return null;
+      return Math.max(-MAX_TELEPORT_COORD, Math.min(MAX_TELEPORT_COORD, num));
+    };
+
+    const applyCoords = () => {
+      if (!coordXInput || !coordZInput) return;
+      const nextX = parseCoordValue(coordXInput);
+      const nextZ = parseCoordValue(coordZInput);
+      const xField = coordXInput.closest('.coord-field');
+      const zField = coordZInput.closest('.coord-field');
+      xField?.classList.toggle('invalid', nextX === null);
+      zField?.classList.toggle('invalid', nextZ === null);
+      if (nextX === null) {
+        coordXInput.focus();
+        return;
+      }
+      if (nextZ === null) {
+        coordZInput.focus();
+        return;
+      }
+      if (nextX === Number(this._syncedCoordX) && nextZ === Number(this._syncedCoordZ)) {
+        this._syncCoordsUi();
+        return;
+      }
+      this._teleportTo(nextX, nextZ);
     };
 
     seedRandBtn.addEventListener('click', () => {
@@ -901,6 +938,21 @@ class AlienWorldApp {
     seedInput.addEventListener('change', () => {
       applySeed(seedInput.value);
     });
+
+    if (coordXInput && coordZInput && coordsMoveBtn) {
+      const clearInvalid = (el) => el.closest('.coord-field')?.classList.remove('invalid');
+      const onCoordKeydown = (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          applyCoords();
+        }
+      };
+      coordXInput.addEventListener('input', () => clearInvalid(coordXInput));
+      coordZInput.addEventListener('input', () => clearInvalid(coordZInput));
+      coordXInput.addEventListener('keydown', onCoordKeydown);
+      coordZInput.addEventListener('keydown', onCoordKeydown);
+      coordsMoveBtn.addEventListener('click', applyCoords);
+    }
 
     qualityBtns.forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -976,10 +1028,7 @@ class AlienWorldApp {
         wakeLockActive: !!(this._wakeLock && !this._wakeLock.released),
       }),
       teleport: (wx, wz) => {
-        this.flight.spawnAt(wx, wz, this.worldSeed);
-        this.statefulPool.clear();
-        this._structTimer = 0;
-        this._warmupFrames = 32;
+        this._teleportTo(wx, wz);
       },
       findBiome: (targetId, step = 180, maxRings = 40) => {
         const targetIdx = REGISTERED_BIOMES.findIndex((b) => b.id === targetId);
@@ -1139,7 +1188,30 @@ class AlienWorldApp {
     });
   }
 
+  _syncCoordsUi() {
+    if (!this._coordXInput || !this._coordZInput) return;
+    const xStr = String(Math.round(this.flight.worldX));
+    const zStr = String(Math.round(this.flight.worldZ));
+    this._syncedCoordX = xStr;
+    this._syncedCoordZ = zStr;
+    this._coordXInput.value = xStr;
+    this._coordZInput.value = zStr;
+    this._coordXInput.closest('.coord-field')?.classList.remove('invalid');
+    this._coordZInput.closest('.coord-field')?.classList.remove('invalid');
+  }
+
+  _teleportTo(wx, wz) {
+    this.flight.spawnAt(wx, wz, this.worldSeed);
+    this.statefulPool.clear();
+    this._cachedStructures = [];
+    this._structTimer = 0;
+    this._warmupFrames = 32;
+    this._hudTimer = 0;
+    this._syncCoordsUi();
+  }
+
   _showMenu(show) {
+    if (show) this._syncCoordsUi();
     this.overlay.classList.toggle('hidden', !show);
     this._setWakeLockWanted(!show && !this._deviceLost);
   }

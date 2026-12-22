@@ -99,6 +99,32 @@
     }
     .icon-btn:hover { background: rgba(255, 255, 255, 0.16); }
 
+    .coords-row { display: flex; gap: 8px; }
+    .coord-field {
+      flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px;
+      padding: 0 10px; border-radius: 9px;
+      background: rgba(0, 0, 0, 0.35); border: 1px solid var(--border-glass);
+      transition: border-color 0.15s;
+    }
+    .coord-field:focus-within { border-color: var(--accent); }
+    .coord-field.invalid { border-color: #ff6b81; }
+    .coord-axis {
+      font-family: ui-monospace, monospace; font-size: 11px; font-weight: 700;
+      color: var(--text-dim); flex-shrink: 0;
+    }
+    .coord-input {
+      width: 100%; min-width: 0; padding: 9px 0; border: none; background: transparent;
+      color: var(--text-main); font-family: ui-monospace, monospace; font-size: 14px;
+      outline: none;
+    }
+    .move-btn {
+      padding: 0 14px; border-radius: 9px; cursor: pointer; flex-shrink: 0;
+      background: rgba(76, 242, 214, 0.16); border: 1px solid rgba(76, 242, 214, 0.55);
+      color: #fff; font-size: 12px; font-weight: 600; letter-spacing: 0.05em;
+      text-transform: uppercase; transition: background 0.15s, border-color 0.15s;
+    }
+    .move-btn:hover { background: rgba(76, 242, 214, 0.28); border-color: var(--accent); }
+
     .seg-group { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
     .seg-btn {
       padding: 8px 0; border-radius: 9px; cursor: pointer;
@@ -241,6 +267,24 @@
         <div class="seed-row">
           <input id="seed-input" type="text" spellcheck="false" autocomplete="off" />
           <button id="seed-rand" class="icon-btn" title="Generate random seed">↻</button>
+        </div>
+      </div>
+
+      <div class="field">
+        <div class="field-label">
+          <span>Coordinates</span>
+          <span>Meters (X, Z)</span>
+        </div>
+        <div class="coords-row">
+          <label class="coord-field" for="coord-x-input">
+            <span class="coord-axis">X</span>
+            <input id="coord-x-input" class="coord-input" type="text" spellcheck="false" autocomplete="off" aria-label="X coordinate in meters" />
+          </label>
+          <label class="coord-field" for="coord-z-input">
+            <span class="coord-axis">Z</span>
+            <input id="coord-z-input" class="coord-input" type="text" spellcheck="false" autocomplete="off" aria-label="Z coordinate in meters" />
+          </label>
+          <button id="coords-move-btn" class="move-btn" type="button" title="Move to coordinates">Move</button>
         </div>
       </div>
 
