@@ -18,6 +18,10 @@ import { evalDensity, evalDensityNormal, evalMacroHeight, findSafeSpawnY } from 
 const JOYSTICK_DEADZONE_PX = 6.0;
 const JOYSTICK_MAX_RADIUS_PX = 115.0;
 const RETICLE_MAX_RADIUS_PX = 46.0;
+const DOUBLE_TAP_MAX_GAP_MS = 360.0;
+const DOUBLE_TAP_MAX_DIST_PX = 64.0;
+const TAP_MAX_DURATION_MS = 280.0;
+const TAP_MAX_MOVE_PX = 24.0;
 
 export class FlightController {
   constructor(canvas, onPauseRequest, onToggleHud, onAutoFlightChange = null, onSteerUi = null) {
@@ -68,8 +72,16 @@ export class FlightController {
     this._autoUserDragTimer = 0.0;
 
     this.keys = new Set();
-    this.touchMove = { x: 0, y: 0, up: 0 };
     this._lookTouchId = null;
+    this._touchForward = false;
+    this._touchDownTime = 0;
+    this._touchDownX = 0;
+    this._touchDownY = 0;
+    this._touchMovedMax = 0;
+    this._lastTapTime = 0;
+    this._lastTapX = 0;
+    this._lastTapY = 0;
+    this._lastTouchTime = -Infinity;
 
     this._bindEvents();
   }
@@ -121,6 +133,7 @@ export class FlightController {
 
   releaseControl() {
     this.active = false;
+    this._lastTapTime = 0;
     this._endSteer();
     this.boosting = false;
     this.keys.clear();
@@ -163,6 +176,7 @@ export class FlightController {
     this._steerActive = false;
     this._steerStickX = 0;
     this._steerStickY = 0;
+    this._touchForward = false;
     this._lookTouchId = null;
     if (wasActive) this._emitSteerUi();
   }
@@ -170,7 +184,7 @@ export class FlightController {
   _emitSteerUi() {
     if (!this.onSteerUi) return;
     if (!this._steerActive) {
-      this.onSteerUi({ active: false, anchorX: 0, anchorY: 0, knobX: 0, knobY: 0 });
+      this.onSteerUi({ active: false, forward: false, anchorX: 0, anchorY: 0, knobX: 0, knobY: 0 });
       return;
     }
     const dx = this._steerCurX - this._steerAnchorX;
@@ -179,6 +193,7 @@ export class FlightController {
     const scale = dist > RETICLE_MAX_RADIUS_PX ? (RETICLE_MAX_RADIUS_PX / dist) : 1.0;
     this.onSteerUi({
       active: true,
+      forward: this._touchForward,
       anchorX: this._steerAnchorX,
       anchorY: this._steerAnchorY,
       knobX: this._steerAnchorX + dx * scale,
@@ -216,13 +231,17 @@ export class FlightController {
     });
 
     window.addEventListener('blur', () => {
+      this._lastTapTime = 0;
       this._endSteer();
       this.boosting = false;
       this.keys.clear();
     });
 
+    const isSyntheticMouse = () =>
+      this._lookTouchId !== null || (performance.now() - this._lastTouchTime < 800);
+
     this.canvas.addEventListener('mousedown', (e) => {
-      if (!this.active) return;
+      if (!this.active || isSyntheticMouse()) return;
       if (e.button === 2) {
         this.boosting = true;
       } else if (e.button === 0) {
@@ -230,13 +249,14 @@ export class FlightController {
       }
     });
     window.addEventListener('mouseup', (e) => {
+      if (isSyntheticMouse()) return;
       if (e.button === 2) this.boosting = false;
       if (e.button === 0) this._endSteer();
     });
     this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
     window.addEventListener('mousemove', (e) => {
-      if (!this.active || !this._steerActive) return;
+      if (!this.active || !this._steerActive || isSyntheticMouse()) return;
       if (typeof e.buttons === 'number' && (e.buttons & 1) === 0) {
         this._endSteer();
         return;
@@ -250,29 +270,63 @@ export class FlightController {
       this.cruiseSpeed = Math.max(MIN_FLIGHT_SPEED, Math.min(MAX_FLIGHT_SPEED, this.cruiseSpeed * factor));
     }, { passive: true });
 
-    // Mobile virtual-joystick steering on right portion of canvas
+    // Full-screen touch virtual-joystick steering; double-tap & hold flies forward while steering
     this.canvas.addEventListener('touchstart', (e) => {
       if (!this.active) return;
-      for (const t of e.changedTouches) {
-        if (this._lookTouchId === null && t.clientX > window.innerWidth * 0.35) {
-          this._lookTouchId = t.identifier;
-          this._beginSteer(t.clientX, t.clientY);
-        }
-      }
-    }, { passive: true });
+      e.preventDefault();
+      const now = performance.now();
+      this._lastTouchTime = now;
+      if (this._lookTouchId !== null) return;
+
+      const t = e.changedTouches[0];
+      if (!t) return;
+      const dtTap = now - this._lastTapTime;
+      const distTap = Math.hypot(t.clientX - this._lastTapX, t.clientY - this._lastTapY);
+      const isDoubleTap = dtTap <= DOUBLE_TAP_MAX_GAP_MS && distTap <= DOUBLE_TAP_MAX_DIST_PX;
+
+      this._lookTouchId = t.identifier;
+      this._touchDownTime = now;
+      this._touchDownX = t.clientX;
+      this._touchDownY = t.clientY;
+      this._touchMovedMax = 0;
+      this._touchForward = isDoubleTap;
+      if (isDoubleTap) this._lastTapTime = 0;
+
+      this._beginSteer(t.clientX, t.clientY);
+    }, { passive: false });
 
     this.canvas.addEventListener('touchmove', (e) => {
-      if (!this.active || this._lookTouchId === null) return;
+      if (!this.active) return;
+      e.preventDefault();
+      this._lastTouchTime = performance.now();
+      if (this._lookTouchId === null) return;
+
       for (const t of e.changedTouches) {
         if (t.identifier === this._lookTouchId) {
+          const moved = Math.hypot(t.clientX - this._touchDownX, t.clientY - this._touchDownY);
+          if (moved > this._touchMovedMax) this._touchMovedMax = moved;
           this._moveSteer(t.clientX, t.clientY);
         }
       }
-    }, { passive: true });
+    }, { passive: false });
 
     const endLook = (e) => {
+      const now = performance.now();
+      this._lastTouchTime = now;
       for (const t of e.changedTouches) {
-        if (t.identifier === this._lookTouchId) this._endSteer();
+        if (t.identifier === this._lookTouchId) {
+          if (e.type === 'touchend' && !this._touchForward) {
+            const tapDur = now - this._touchDownTime;
+            if (tapDur <= TAP_MAX_DURATION_MS && this._touchMovedMax <= TAP_MAX_MOVE_PX) {
+              this._lastTapTime = now;
+              this._lastTapX = t.clientX;
+              this._lastTapY = t.clientY;
+            } else {
+              this._lastTapTime = 0;
+            }
+          }
+          this._endSteer();
+        }
       }
     };
     this.canvas.addEventListener('touchend', endLook, { passive: true });
@@ -307,19 +361,17 @@ export class FlightController {
     const wy = this.worldY;
     const wz = this.worldZ;
 
-    // 1. Live user course adjustments (virtual joystick steers yaw/pitch; keys curve, climb/descend, or adjust speed)
-    const slowDown = this.keys.has('KeyS') || this.keys.has('ArrowDown') || this.touchMove.y < -0.25;
-    const speedUp  = this.keys.has('KeyW') || this.keys.has('ArrowUp')   || this.touchMove.y > 0.25;
+    // 1. Live user course adjustments (virtual joystick steers yaw/pitch; keys or double-tap-hold adjust speed)
+    const slowDown = this.keys.has('KeyS') || this.keys.has('ArrowDown');
+    const speedUp  = this.keys.has('KeyW') || this.keys.has('ArrowUp') || this._touchForward;
 
     let userSteerYaw = 0;
     if (this.keys.has('ArrowLeft') || this.keys.has('KeyQ'))  userSteerYaw += 1;
     if (this.keys.has('ArrowRight') || this.keys.has('KeyD')) userSteerYaw -= 1;
-    userSteerYaw -= this.touchMove.x;
 
     let userAltNudge = 0;
     if (this.keys.has('Space') || this.keys.has('KeyE')) userAltNudge += 1;
     if (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.keys.has('KeyC')) userAltNudge -= 1;
-    userAltNudge += this.touchMove.up;
 
     const userDragging = this._steerActive && (Math.abs(this._steerStickX) > 0.01 || Math.abs(this._steerStickY) > 0.01);
     if (userDragging || Math.abs(userSteerYaw) > 0.05) {
@@ -478,9 +530,7 @@ export class FlightController {
       if (this.keys.has('Space') || this.keys.has('KeyE'))      moveU += 1;
       if (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.keys.has('KeyQ') || this.keys.has('KeyC')) moveU -= 1;
 
-      moveF += this.touchMove.y;
-      moveR += this.touchMove.x;
-      moveU += this.touchMove.up;
+      if (this._touchForward) moveF += 1;
 
       const boostActive = this.boosting || this.keys.has('ControlLeft') || this.keys.has('ControlRight');
       const targetSpeed = Math.min(MAX_FLIGHT_SPEED, this.cruiseSpeed * (boostActive ? 1.65 : 1.0));

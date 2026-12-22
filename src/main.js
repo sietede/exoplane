@@ -180,6 +180,7 @@ class AlienWorldApp {
     this._setWakeLockWanted?.(false);
     this.overlay.classList.add('hidden');
     this.hud.classList.add('hidden');
+    document.getElementById('mobile-actions')?.classList.add('hidden');
     this.errorBox.textContent = msg;
     this.errorBox.classList.remove('hidden');
   }
@@ -1132,60 +1133,42 @@ class AlienWorldApp {
   }
 
   _bindTouchControls() {
-    const touchUi = document.getElementById('touch-controls');
-    if (!this.flight.isTouchDevice) return;
-    touchUi.classList.remove('hidden');
+    document.body.classList.toggle('is-touch', this.flight.isTouchDevice);
 
-    const pad = document.getElementById('touch-pad');
-    const knob = document.getElementById('touch-knob');
-    let padTouchId = null;
-    let padCenterX = 0, padCenterY = 0;
+    const mobAuto = document.getElementById('mob-auto');
+    const mobHud = document.getElementById('mob-hud');
+    const mobMenu = document.getElementById('mob-menu');
+    const hudTl = document.getElementById('hud-tl');
 
-    pad.addEventListener('touchstart', (e) => {
-      e.preventDefault();
-      const t = e.changedTouches[0];
-      padTouchId = t.identifier;
-      const rect = pad.getBoundingClientRect();
-      padCenterX = rect.left + rect.width * 0.5;
-      padCenterY = rect.top + rect.height * 0.5;
-    }, { passive: false });
-
-    pad.addEventListener('touchmove', (e) => {
-      e.preventDefault();
-      for (const t of e.changedTouches) {
-        if (t.identifier === padTouchId) {
-          const maxR = 42;
-          const dx = Math.max(-maxR, Math.min(maxR, t.clientX - padCenterX));
-          const dy = Math.max(-maxR, Math.min(maxR, t.clientY - padCenterY));
-          knob.style.transform = `translate(${dx}px, ${dy}px)`;
-          this.flight.touchMove.x = dx / maxR;
-          this.flight.touchMove.y = -dy / maxR;
+    if (mobAuto) {
+      mobAuto.addEventListener('click', () => {
+        this.flight.toggleAutoFlight();
+      });
+    }
+    if (mobHud) {
+      mobHud.addEventListener('click', () => {
+        this._toggleHud();
+      });
+    }
+    if (mobMenu) {
+      mobMenu.addEventListener('click', () => {
+        this.flight.releaseControl();
+        this._showMenu(true);
+      });
+    }
+    if (hudTl) {
+      const toggleTelemetry = () => {
+        const open = this.hud.classList.toggle('telemetry-open');
+        hudTl.setAttribute('aria-expanded', String(open));
+      };
+      hudTl.addEventListener('click', toggleTelemetry);
+      hudTl.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          toggleTelemetry();
         }
-      }
-    }, { passive: false });
-
-    const resetPad = () => {
-      padTouchId = null;
-      knob.style.transform = 'translate(0px, 0px)';
-      this.flight.touchMove.x = 0;
-      this.flight.touchMove.y = 0;
-    };
-    pad.addEventListener('touchend', resetPad);
-    pad.addEventListener('touchcancel', resetPad);
-
-    const bindVertBtn = (id, dir) => {
-      const btn = document.getElementById(id);
-      btn.addEventListener('touchstart', (e) => { e.preventDefault(); this.flight.touchMove.up = dir; }, { passive: false });
-      btn.addEventListener('touchend', () => { this.flight.touchMove.up = 0; });
-      btn.addEventListener('touchcancel', () => { this.flight.touchMove.up = 0; });
-    };
-    bindVertBtn('touch-up', 1);
-    bindVertBtn('touch-down', -1);
-
-    document.getElementById('touch-menu').addEventListener('click', () => {
-      this.flight.releaseControl();
-      this._showMenu(true);
-    });
+      });
+    }
   }
 
   _syncCoordsUi() {
@@ -1219,6 +1202,13 @@ class AlienWorldApp {
   _toggleHud() {
     this.hudVisible = !this.hudVisible;
     this.hud.classList.toggle('hidden', !this.hudVisible);
+    const mobActions = document.getElementById('mobile-actions');
+    if (mobActions) mobActions.classList.toggle('hud-hidden', !this.hudVisible);
+    const mobHud = document.getElementById('mob-hud');
+    if (mobHud) {
+      mobHud.classList.toggle('active', this.hudVisible);
+      mobHud.setAttribute('aria-pressed', String(this.hudVisible));
+    }
   }
 
   _updateAutoFlyHud() {
@@ -1233,16 +1223,22 @@ class AlienWorldApp {
     if (autopilotToggle) {
       autopilotToggle.checked = this.flight.autoFlight;
     }
+    const mobAuto = document.getElementById('mob-auto');
+    if (mobAuto) {
+      mobAuto.classList.toggle('active', this.flight.autoFlight);
+      mobAuto.setAttribute('aria-pressed', String(this.flight.autoFlight));
+    }
   }
 
   _updateSteerReticle(state) {
     const svg = document.getElementById('steer-reticle');
     if (!svg) return;
     if (!state.active) {
-      svg.classList.remove('visible');
+      svg.classList.remove('visible', 'thrust');
       return;
     }
     svg.classList.add('visible');
+    svg.classList.toggle('thrust', Boolean(state.forward));
     const ax = state.anchorX.toFixed(1);
     const ay = state.anchorY.toFixed(1);
     const kx = state.knobX.toFixed(1);

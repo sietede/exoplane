@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='10' fill='%234cf2d6'/><ellipse cx='16' cy='16' rx='15' ry='5' fill='none' stroke='%23c595ff' stroke-width='2' transform='rotate(-20 16 16)'/></svg>" />
   <title>Exoplane — Infinite Procedural Alien World</title>
   <style>
@@ -12,6 +12,10 @@
       --text-main: #edf3ff;
       --text-dim: rgba(220, 232, 255, 0.68);
       --accent: #4cf2d6;
+      --safe-top: env(safe-area-inset-top, 0px);
+      --safe-right: env(safe-area-inset-right, 0px);
+      --safe-bottom: env(safe-area-inset-bottom, 0px);
+      --safe-left: env(safe-area-inset-left, 0px);
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body {
@@ -21,7 +25,7 @@
       user-select: none; -webkit-user-select: none;
     }
     #gpu-canvas {
-      display: block; width: 100vw; height: 100vh; touch-action: none;
+      display: block; width: 100vw; height: 100vh; height: 100dvh; touch-action: none;
     }
     .hidden { display: none !important; }
 
@@ -31,29 +35,52 @@
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       font-size: 12px; letter-spacing: 0.03em;
     }
+    .hud-top {
+      position: absolute;
+      top: calc(14px + var(--safe-top));
+      left: calc(14px + var(--safe-left));
+      right: calc(14px + var(--safe-right));
+      display: flex; justify-content: space-between; align-items: flex-start; gap: 12px;
+      pointer-events: none;
+    }
     .hud-box {
-      position: absolute; padding: 8px 12px; border-radius: 10px;
+      padding: 8px 12px; border-radius: 10px;
       background: rgba(8, 12, 22, 0.42);
       border: 1px solid rgba(255, 255, 255, 0.10);
       backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
       line-height: 1.5;
     }
-    #hud-tl { top: 14px; left: 14px; }
-    #hud-tr { top: 14px; right: 14px; text-align: right; }
-    #hud-bl { bottom: 14px; left: 14px; }
-    #hud-br { bottom: 14px; right: 14px; color: var(--text-dim); font-size: 11px; }
+    #hud-tl { min-width: 0; }
+    #hud-tr { text-align: right; flex-shrink: 0; }
+    #hud-bl {
+      position: absolute;
+      bottom: calc(14px + var(--safe-bottom));
+      left: calc(14px + var(--safe-left));
+    }
+    #hud-br {
+      position: absolute;
+      bottom: calc(14px + var(--safe-bottom));
+      right: calc(14px + var(--safe-right));
+      color: var(--text-dim); font-size: 11px;
+    }
     .biome-row { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 13px; }
     #hud-biome-dot {
       width: 9px; height: 9px; border-radius: 50%; background: var(--accent);
-      box-shadow: 0 0 10px currentColor;
+      box-shadow: 0 0 10px currentColor; flex-shrink: 0;
     }
+    #hud-biome-name { min-width: 0; }
+    .hud-chevron {
+      display: none; flex-shrink: 0; font-size: 10px; color: var(--text-dim);
+      margin-left: 2px; transition: transform 0.15s ease;
+    }
+    #hud.telemetry-open .hud-chevron { transform: rotate(180deg); }
     .hud-sub { color: var(--text-dim); font-size: 11px; }
 
     /* Start / Pause Overlay */
     #menu-overlay {
       position: fixed; inset: 0; z-index: 20;
       display: flex; align-items: center; justify-content: center;
-      padding: 12px;
+      padding: max(12px, var(--safe-top)) max(12px, var(--safe-right)) max(12px, var(--safe-bottom)) max(12px, var(--safe-left));
       background: radial-gradient(circle at center, rgba(6, 10, 20, 0.25), rgba(4, 7, 15, 0.72));
       backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px);
     }
@@ -178,45 +205,153 @@
       font-family: ui-monospace, monospace; font-size: 10px;
     }
 
-    /* Mobile Touch Controls */
-    #touch-controls { position: fixed; inset: 0; pointer-events: none; z-index: 15; }
-    #touch-pad {
-      position: absolute; bottom: 56px; left: 22px; width: 112px; height: 112px;
-      border-radius: 50%; pointer-events: auto;
-      background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.22);
-      display: flex; align-items: center; justify-content: center;
+    .controls-hint-touch { display: none; }
+
+    /* Mobile / Compact Action Bar */
+    #mobile-actions {
+      position: fixed;
+      top: calc(10px + var(--safe-top));
+      right: calc(10px + var(--safe-right));
+      z-index: 15;
+      display: none;
+      align-items: center;
+      gap: 6px;
+      pointer-events: auto;
+      transition: opacity 0.18s ease;
     }
-    #touch-knob {
-      width: 44px; height: 44px; border-radius: 50%;
-      background: rgba(76, 242, 214, 0.55); border: 1px solid rgba(255, 255, 255, 0.4);
+    #mobile-actions.hud-hidden { opacity: 0.48; }
+    .mob-btn {
+      height: 36px; padding: 0 10px; border-radius: 999px; cursor: pointer;
+      background: rgba(8, 12, 22, 0.52);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+      color: var(--text-dim);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11px; font-weight: 600; letter-spacing: 0.04em;
+      white-space: nowrap;
+      transition: background 0.15s, border-color 0.15s, color 0.15s;
     }
-    .touch-vert {
-      position: absolute; right: 22px; bottom: 64px;
-      display: flex; flex-direction: column; gap: 10px; pointer-events: auto;
+    .mob-btn.active {
+      background: rgba(76, 242, 214, 0.18);
+      border-color: rgba(76, 242, 214, 0.58);
+      color: #7af7e4;
     }
-    .touch-btn {
-      width: 52px; height: 46px; border-radius: 12px;
-      background: rgba(10, 14, 24, 0.55); border: 1px solid rgba(255, 255, 255, 0.22);
-      color: #fff; font-size: 16px; font-weight: 700;
-    }
-    #touch-menu {
-      position: absolute; top: 14px; left: 50%; transform: translateX(-50%);
-      pointer-events: auto; padding: 6px 14px; border-radius: 999px;
-      background: rgba(10, 14, 24, 0.55); border: 1px solid rgba(255, 255, 255, 0.2);
-      color: #fff; font-size: 12px;
-    }
+    .mob-btn:active { background: rgba(255, 255, 255, 0.16); }
 
     #steer-reticle {
       position: fixed; inset: 0; pointer-events: none; z-index: 12;
       opacity: 0; transition: opacity 0.12s ease;
     }
     #steer-reticle.visible { opacity: 1; }
+    #steer-reticle.thrust #steer-ring {
+      stroke-dasharray: none;
+      stroke: rgba(76, 242, 214, 0.82);
+      fill: rgba(76, 242, 214, 0.12);
+    }
+    #steer-reticle.thrust #steer-knob {
+      fill: rgba(76, 242, 214, 0.72);
+    }
 
     #webgpu-error {
       position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);
-      max-width: 500px; padding: 22px 26px; border-radius: 14px; z-index: 30;
+      max-width: min(500px, 92vw); padding: 22px 26px; border-radius: 14px; z-index: 30;
       background: rgba(30, 10, 16, 0.92); border: 1px solid rgba(255, 90, 110, 0.5);
       color: #ffdce0; line-height: 1.55; text-align: center;
+    }
+
+    /* Responsive Mobile & Touch HUD */
+    @media (max-width: 768px), (pointer: coarse), (max-height: 480px) and (max-width: 960px) {
+      #mobile-actions { display: flex; }
+      #hud-br { display: none; }
+
+      .hud-top {
+        top: calc(10px + var(--safe-top));
+        left: calc(10px + var(--safe-left));
+        right: calc(10px + var(--safe-right));
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 6px;
+      }
+
+      #hud-tl {
+        pointer-events: auto;
+        cursor: pointer;
+        min-height: 36px;
+        padding: 6px 10px;
+        border-radius: 18px;
+        max-width: calc(100% - 178px);
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+      }
+      #hud.telemetry-open #hud-tl {
+        border-radius: 12px;
+      }
+      .biome-row { font-size: 12px; gap: 6px; line-height: 1.25; }
+      #hud-biome-name {
+        overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      }
+      .hud-chevron { display: inline-block; }
+
+      #hud:not(.telemetry-open) #hud-seed { display: none; }
+      #hud:not(.telemetry-open) #hud-tr { display: none; }
+      #hud.telemetry-open #hud-seed {
+        margin-top: 4px; font-size: 10px; line-height: 1.35;
+      }
+      #hud-tr {
+        text-align: left;
+        padding: 6px 10px;
+        font-size: 11px;
+        line-height: 1.4;
+        max-width: 100%;
+      }
+
+      #hud-bl {
+        left: 50%;
+        bottom: calc(10px + var(--safe-bottom));
+        transform: translateX(-50%);
+        max-width: calc(100vw - 20px - var(--safe-left) - var(--safe-right));
+        padding: 5px 11px;
+        border-radius: 12px;
+        text-align: center;
+        font-size: 11px;
+        line-height: 1.35;
+        white-space: nowrap;
+      }
+      #hud-bl .hud-sub { font-size: 10px; }
+    }
+
+    @media (pointer: coarse) {
+      .controls-hint-desktop { display: none; }
+      .controls-hint-touch { display: block; }
+    }
+    body.is-touch .controls-hint-desktop { display: none; }
+    body.is-touch .controls-hint-touch { display: block; }
+
+    @media (max-width: 420px) {
+      .menu-card { padding: 18px 16px; }
+      #hud-bl { font-size: 10px; padding: 5px 9px; }
+      .mob-btn { padding: 0 8px; font-size: 10.5px; }
+      #hud-tl { max-width: calc(100% - 160px); }
+    }
+
+    @media (max-height: 480px) and (max-width: 960px) {
+      #mobile-actions {
+        top: calc(6px + var(--safe-top));
+        right: calc(8px + var(--safe-right));
+      }
+      .mob-btn { height: 32px; padding: 0 9px; }
+      .hud-top {
+        top: calc(6px + var(--safe-top));
+        left: calc(8px + var(--safe-left));
+        right: calc(8px + var(--safe-right));
+      }
+      #hud-tl { min-height: 32px; padding: 4px 10px; }
+      #hud-bl {
+        bottom: calc(6px + var(--safe-bottom));
+        display: flex; align-items: center; gap: 10px;
+        padding: 4px 10px;
+      }
     }
   </style>
 </head>
@@ -233,16 +368,19 @@
 
   <!-- Minimal Toggleable HUD -->
   <div id="hud">
-    <div id="hud-tl" class="hud-box">
-      <div class="biome-row">
-        <span id="hud-biome-dot"></span>
-        <span id="hud-biome-name">Scanning planet...</span>
+    <div class="hud-top">
+      <div id="hud-tl" class="hud-box" role="button" tabindex="0" aria-expanded="false" aria-label="Toggle telemetry details">
+        <div class="biome-row">
+          <span id="hud-biome-dot"></span>
+          <span id="hud-biome-name">Scanning planet...</span>
+          <span class="hud-chevron" aria-hidden="true">▾</span>
+        </div>
+        <div id="hud-seed" class="hud-sub">SEED —</div>
       </div>
-      <div id="hud-seed" class="hud-sub">SEED —</div>
-    </div>
-    <div id="hud-tr" class="hud-box">
-      <div id="hud-fps">— FPS</div>
-      <div id="hud-pool" class="hud-sub">Slots 0/0 · Recycled 0</div>
+      <div id="hud-tr" class="hud-box">
+        <div id="hud-fps">— FPS</div>
+        <div id="hud-pool" class="hud-sub">Slots 0/0 · Recycled 0</div>
+      </div>
     </div>
     <div id="hud-bl" class="hud-box">
       <div id="hud-coords">X 0 m · Z 0 m · ALT 0 m</div>
@@ -340,21 +478,21 @@
       <button id="explore-btn">Explore Planet</button>
       <a class="menu-secondary-link" href="./objects.html">Object Catalog Viewer</a>
 
-      <div class="controls-hint">
+      <div class="controls-hint controls-hint-desktop">
         <kbd>W</kbd>/<kbd>S</kbd>/<kbd>Arrows</kbd> Fly · <kbd>Click-Drag</kbd> Joystick Steer · <kbd>Space</kbd>/<kbd>Shift</kbd> Up/Down ·
         <kbd>A</kbd> Autopilot · <kbd>Scroll</kbd> Speed · <kbd>H</kbd> HUD · <kbd>Esc</kbd> Menu
+      </div>
+      <div class="controls-hint controls-hint-touch">
+        <kbd>Drag</kbd> Joystick Steer · <kbd>Double-Tap &amp; Hold</kbd> Fly Forward + Steer · <kbd>Tap Biome</kbd> Telemetry
       </div>
     </div>
   </div>
 
-  <!-- Mobile Touch Fallback (shown only on touch devices) -->
-  <div id="touch-controls" class="hidden">
-    <button id="touch-menu">Menu</button>
-    <div id="touch-pad"><div id="touch-knob"></div></div>
-    <div class="touch-vert">
-      <button id="touch-up" class="touch-btn">▲</button>
-      <button id="touch-down" class="touch-btn">▼</button>
-    </div>
+  <!-- Compact / Touch Quick Actions (remains accessible even when HUD is hidden) -->
+  <div id="mobile-actions">
+    <button id="mob-auto" class="mob-btn active" type="button" aria-pressed="true" title="Toggle Autopilot">Auto</button>
+    <button id="mob-hud" class="mob-btn active" type="button" aria-pressed="true" title="Toggle HUD">HUD</button>
+    <button id="mob-menu" class="mob-btn" type="button" title="Open Menu">Menu</button>
   </div>
 
   <div id="webgpu-error" class="hidden"></div>
