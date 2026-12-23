@@ -461,12 +461,17 @@ export function evaluateCelestial(system, timeSec, baseAtm) {
   for (let j = 0; j < system.moons.length; j++) {
     const moon = system.moons[j];
     const hasDrift = moon.driftRateRadPerSec !== 0.0;
+    const driftAngle = hasDrift ? moon.driftDir * moon.driftRateRadPerSec * timeSec : 0.0;
     const celDir = hasDrift
-      ? celRaDecToVec(moon.celRa + moon.driftDir * moon.driftRateRadPerSec * timeSec, moon.celDec, system.celE0, system.celE1, system.spinAxis)
+      ? celRaDecToVec(moon.celRa + driftAngle, moon.celDec, system.celE0, system.celE1, system.spinAxis)
       : moon.celDir;
+    const bodyToWorld = hasDrift
+      ? axisAngleMat3(system.spinAxis, rotAngle + driftAngle)
+      : celToWorld;
     const dir = normalize3(...mulMat3Vec3(celToWorld, celDir));
-    // Rotate celestial ring normal rigidly with the planet so ring viewing angle NEVER shifts as the sky rotates!
-    const ringNormal = normalize3(...mulMat3Vec3(celToWorld, moon.celRingNormal));
+    // Rotate celestial ring normal rigidly with both planetary spin and orbital drift
+    // so the ring viewing opening angle NEVER shifts or collapses edge-on over time.
+    const ringNormal = normalize3(...mulMat3Vec3(bodyToWorld, moon.celRingNormal));
 
     // Phase illumination from all suns (invariant when locked to stars, slowly evolving for drifting moons)
     let phaseSum = 0.0;
