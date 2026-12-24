@@ -75,6 +75,11 @@ function smax(a, b, k) {
   return Math.max(a, b) + h * h * k * 0.25;
 }
 
+function smin(a, b, k) {
+  const h = Math.max(k - Math.abs(a - b), 0.0) / k;
+  return Math.min(a, b) - h * h * k * 0.25;
+}
+
 // Grounded 3D volumetric terrain SDF: < 0 is solid rock, > 0 is open air.
 // Exact mathematical mirror of evalDensityFull() in shaders/common.wgsl.js.
 export function evalDensity(x, y, z, seed) {
@@ -100,30 +105,28 @@ export function evalDensity(x, y, z, seed) {
   const detailEnv = 1.0 - smoothstep(macroH + 2.0, macroH + 14.0, y);
   d += fbm3D(x * 0.048, y * 0.065, z * 0.048, (seed ^ 0x33445566) >>> 0, 2) * 3.8 * detailEnv;
 
-  // 3D Natural Rock Arches (smoothly carved through ridges with solid roofs)
-  if (tp.archStrength > 0.01 && y > -16.0 && y < macroH - 3.0) {
-    const archBand = smoothstep(macroH - 36.0, macroH - 16.0, y) * (1.0 - smoothstep(macroH - 10.0, macroH - 3.0, y));
-    if (archBand > 0.001) {
-      const a1 = Math.abs(noise3D(x * 0.019, y * 0.026, z * 0.019, (seed ^ 0x778899AA) >>> 0));
-      const a2 = Math.abs(noise3D(x * 0.019 + 13.4, y * 0.026, z * 0.019 - 7.9, (seed ^ 0xBBCCDDEE) >>> 0));
-      const tube = Math.max(a1, a2);
-      const archCarve = smoothstep(0.22 * tp.archStrength + 0.06, 0.04, tube) * 24.0 * archBand * tp.archStrength;
-      d = smax(d, archCarve - 2.5, 3.2);
+  // 3D Natural Rock Arches (smooth circular-section SDF; no cliff-parallel macroH cutoff so openings never seal into thin honeycomb membranes)
+  if (tp.archStrength > 0.01 && y > -26.0 && y < macroH + 16.0) {
+    const a1 = noise3D(x * 0.019, y * 0.026, z * 0.019, (seed ^ 0x778899AA) >>> 0);
+    const a2 = noise3D(x * 0.019 + 13.4, y * 0.026, z * 0.019 - 7.9, (seed ^ 0xBBCCDDEE) >>> 0);
+    const tube = Math.hypot(a1, a2);
+    const radius = 0.25 * tp.archStrength;
+    const archSdf = smin((radius - tube) * 32.0, y + 12.0, 6.0);
+    if (archSdf > d - 7.0) {
+      d = smax(d, archSdf, 7.0);
     }
   }
 
-  // 3D Subterranean Cave & Tunnel Networks
-  if (tp.caveDensity > 0.01 && y < macroH - 5.0 && y > -38.0) {
-    const caveDepth = smoothstep(macroH - 5.0, macroH - 20.0, y) * smoothstep(-38.0, -26.0, y);
-    if (caveDepth > 0.001) {
-      const c1 = Math.abs(fbm3D(x * 0.018, y * 0.025, z * 0.018, (seed ^ 0x11223344) >>> 0, 2));
-      const c2 = Math.abs(fbm3D(x * 0.018 - 23.5, y * 0.025 + 9.2, z * 0.018 + 17.8, (seed ^ 0x55667788) >>> 0, 2));
-      const worm = Math.max(c1, c2);
-      const thresh = 0.14 + 0.13 * tp.caveDensity;
-      const carve = smoothstep(thresh, 0.02, worm) * 22.0 * caveDepth;
-      if (carve > 0.01) {
-        d = smax(d, carve - 2.0, 3.2);
-      }
+  // 3D Subterranean Cave & Tunnel Networks (smooth circular-section SDF with horizontal ceiling cap so cliff entrances open cleanly)
+  if (tp.caveDensity > 0.01 && y > -38.0 && y < tp.baseHeight + 8.0 && y < macroH + 16.0) {
+    const c1 = fbm3D(x * 0.018, y * 0.025, z * 0.018, (seed ^ 0x11223344) >>> 0, 2);
+    const c2 = fbm3D(x * 0.018 - 23.5, y * 0.025 + 9.2, z * 0.018 + 17.8, (seed ^ 0x55667788) >>> 0, 2);
+    const worm = Math.hypot(c1, c2);
+    const radius = 0.22 * tp.caveDensity;
+    const caveHi = tp.baseHeight - 2.0;
+    const caveSdf = smin((radius - worm) * 32.0, Math.min(y + 32.0, caveHi - y), 6.0);
+    if (caveSdf > d - 7.0) {
+      d = smax(d, caveSdf, 7.0);
     }
   }
 

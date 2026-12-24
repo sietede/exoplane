@@ -590,6 +590,11 @@ fn smax(a: f32, b: f32, k: f32) -> f32 {
   return max(a, b) + h * h * k * 0.25;
 }
 
+fn smin(a: f32, b: f32, k: f32) -> f32 {
+  let h = max(k - abs(a - b), 0.0) / k;
+  return min(a, b) - h * h * k * 0.25;
+}
+
 fn evalDensityFull(x: f32, y: f32, z: f32, seed: u32, biomeCount: u32) -> DensitySample {
   let bl = evalBiomeBlend(x, z, seed, biomeCount);
   let tp = blendTerrain(bl);
@@ -616,36 +621,36 @@ fn evalDensityFull(x: f32, y: f32, z: f32, seed: u32, biomeCount: u32) -> Densit
 
   var caveFactor: f32 = 0.0;
 
-  // 3D Natural Rock Arches (smoothly carved through ridges with thick solid roofs)
-  if (tp.archStrength > 0.01 && y > -16.0 && y < macroH - 3.0) {
-    let archBand = smoothstep(macroH - 36.0, macroH - 16.0, y) * (1.0 - smoothstep(macroH - 10.0, macroH - 3.0, y));
-    if (archBand > 0.001) {
-      let a1 = abs(noise3D(x * 0.019, y * 0.026, z * 0.019, seed ^ 0x778899AAu));
-      let a2 = abs(noise3D(x * 0.019 + 13.4, y * 0.026, z * 0.019 - 7.9, seed ^ 0xBBCCDDEEu));
-      let tube = max(a1, a2);
-      let archCarve = smoothstep(0.22 * tp.archStrength + 0.06, 0.04, tube) * 24.0 * archBand * tp.archStrength;
-      if (archCarve - 2.5 > d) {
-        caveFactor = max(caveFactor, 0.45);
+  // 3D Natural Rock Arches (smooth circular-section SDF; no cliff-parallel macroH cutoff so openings never seal into thin honeycomb membranes)
+  if (tp.archStrength > 0.01 && y > -26.0 && y < macroH + 16.0) {
+    let a1 = noise3D(x * 0.019, y * 0.026, z * 0.019, seed ^ 0x778899AAu);
+    let a2 = noise3D(x * 0.019 + 13.4, y * 0.026, z * 0.019 - 7.9, seed ^ 0xBBCCDDEEu);
+    let tube = length(vec2<f32>(a1, a2));
+    let radius = 0.25 * tp.archStrength;
+    let archSdf = smin((radius - tube) * 32.0, y + 12.0, 6.0);
+    if (archSdf > d - 7.0) {
+      if (archSdf > d - 1.5) {
+        let roofShade = 1.0 - smoothstep(macroH - 12.0, macroH - 2.0, y);
+        caveFactor = max(caveFactor, 0.45 * roofShade);
       }
-      d = smax(d, archCarve - 2.5, 3.2);
+      d = smax(d, archSdf, 7.0);
     }
   }
 
-  // 3D Subterranean Cave Networks (solid roof thickness avoids thin hilltop pinhole crusts)
-  if (tp.caveDensity > 0.01 && y < macroH - 5.0 && y > -38.0) {
-    let caveDepth = smoothstep(macroH - 5.0, macroH - 20.0, y) * smoothstep(-38.0, -26.0, y);
-    if (caveDepth > 0.001) {
-      let c1 = abs(fbm3D(x * 0.018, y * 0.025, z * 0.018, seed ^ 0x11223344u, 2));
-      let c2 = abs(fbm3D(x * 0.018 - 23.5, y * 0.025 + 9.2, z * 0.018 + 17.8, seed ^ 0x55667788u, 2));
-      let worm = max(c1, c2);
-      let thresh = 0.14 + 0.13 * tp.caveDensity;
-      let carve = smoothstep(thresh, 0.02, worm) * 22.0 * caveDepth;
-      if (carve > 0.01) {
-        if (carve - 2.0 > d) {
-          caveFactor = max(caveFactor, clamp(caveDepth * 1.15, 0.0, 1.0));
-        }
-        d = smax(d, carve - 2.0, 3.2);
+  // 3D Subterranean Cave Networks (smooth circular-section SDF with horizontal ceiling cap so cliff entrances open cleanly)
+  if (tp.caveDensity > 0.01 && y > -38.0 && y < tp.baseHeight + 8.0 && y < macroH + 16.0) {
+    let c1 = fbm3D(x * 0.018, y * 0.025, z * 0.018, seed ^ 0x11223344u, 2);
+    let c2 = fbm3D(x * 0.018 - 23.5, y * 0.025 + 9.2, z * 0.018 + 17.8, seed ^ 0x55667788u, 2);
+    let worm = length(vec2<f32>(c1, c2));
+    let radius = 0.22 * tp.caveDensity;
+    let caveHi = tp.baseHeight - 2.0;
+    let caveSdf = smin((radius - worm) * 32.0, min(y + 32.0, caveHi - y), 6.0);
+    if (caveSdf > d - 7.0) {
+      if (caveSdf > d - 1.5) {
+        let depthShade = 1.0 - smoothstep(macroH - 18.0, macroH - 2.0, y);
+        caveFactor = max(caveFactor, clamp(depthShade * 1.1, 0.0, 1.0));
       }
+      d = smax(d, caveSdf, 7.0);
     }
   }
 
@@ -693,34 +698,34 @@ fn evalDensityFromColumn(x: f32, y: f32, z: f32, col: ColumnCacheEntry, seed: u3
 
   var caveFactor: f32 = 0.0;
 
-  if (tp.archStrength > 0.01 && y > -16.0 && y < macroH - 3.0) {
-    let archBand = smoothstep(macroH - 36.0, macroH - 16.0, y) * (1.0 - smoothstep(macroH - 10.0, macroH - 3.0, y));
-    if (archBand > 0.001) {
-      let a1 = abs(noise3D(x * 0.019, y * 0.026, z * 0.019, seed ^ 0x778899AAu));
-      let a2 = abs(noise3D(x * 0.019 + 13.4, y * 0.026, z * 0.019 - 7.9, seed ^ 0xBBCCDDEEu));
-      let tube = max(a1, a2);
-      let archCarve = smoothstep(0.22 * tp.archStrength + 0.06, 0.04, tube) * 24.0 * archBand * tp.archStrength;
-      if (archCarve - 2.5 > d) {
-        caveFactor = max(caveFactor, 0.45);
+  if (tp.archStrength > 0.01 && y > -26.0 && y < macroH + 16.0) {
+    let a1 = noise3D(x * 0.019, y * 0.026, z * 0.019, seed ^ 0x778899AAu);
+    let a2 = noise3D(x * 0.019 + 13.4, y * 0.026, z * 0.019 - 7.9, seed ^ 0xBBCCDDEEu);
+    let tube = length(vec2<f32>(a1, a2));
+    let radius = 0.25 * tp.archStrength;
+    let archSdf = smin((radius - tube) * 32.0, y + 12.0, 6.0);
+    if (archSdf > d - 7.0) {
+      if (archSdf > d - 1.5) {
+        let roofShade = 1.0 - smoothstep(macroH - 12.0, macroH - 2.0, y);
+        caveFactor = max(caveFactor, 0.45 * roofShade);
       }
-      d = smax(d, archCarve - 2.5, 3.2);
+      d = smax(d, archSdf, 7.0);
     }
   }
 
-  if (tp.caveDensity > 0.01 && y < macroH - 5.0 && y > -38.0) {
-    let caveDepth = smoothstep(macroH - 5.0, macroH - 20.0, y) * smoothstep(-38.0, -26.0, y);
-    if (caveDepth > 0.001) {
-      let c1 = abs(fbm3D(x * 0.018, y * 0.025, z * 0.018, seed ^ 0x11223344u, 2));
-      let c2 = abs(fbm3D(x * 0.018 - 23.5, y * 0.025 + 9.2, z * 0.018 + 17.8, seed ^ 0x55667788u, 2));
-      let worm = max(c1, c2);
-      let thresh = 0.14 + 0.13 * tp.caveDensity;
-      let carve = smoothstep(thresh, 0.02, worm) * 22.0 * caveDepth;
-      if (carve > 0.01) {
-        if (carve - 2.0 > d) {
-          caveFactor = max(caveFactor, clamp(caveDepth * 1.15, 0.0, 1.0));
-        }
-        d = smax(d, carve - 2.0, 3.2);
+  if (tp.caveDensity > 0.01 && y > -38.0 && y < tp.baseHeight + 8.0 && y < macroH + 16.0) {
+    let c1 = fbm3D(x * 0.018, y * 0.025, z * 0.018, seed ^ 0x11223344u, 2);
+    let c2 = fbm3D(x * 0.018 - 23.5, y * 0.025 + 9.2, z * 0.018 + 17.8, seed ^ 0x55667788u, 2);
+    let worm = length(vec2<f32>(c1, c2));
+    let radius = 0.22 * tp.caveDensity;
+    let caveHi = tp.baseHeight - 2.0;
+    let caveSdf = smin((radius - worm) * 32.0, min(y + 32.0, caveHi - y), 6.0);
+    if (caveSdf > d - 7.0) {
+      if (caveSdf > d - 1.5) {
+        let depthShade = 1.0 - smoothstep(macroH - 18.0, macroH - 2.0, y);
+        caveFactor = max(caveFactor, clamp(depthShade * 1.1, 0.0, 1.0));
       }
+      d = smax(d, caveSdf, 7.0);
     }
   }
 
