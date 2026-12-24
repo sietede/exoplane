@@ -883,10 +883,12 @@ class AlienWorldApp {
     const updateCelestialSummary = () => {
       if (!celestialSummary) return;
       const sc = this.celestialSystem.sunCount;
-      const mc = this.celestialSystem.moonCount;
+      const bodies = this.celestialSystem.moons;
       const sunTxt = sc === 1 ? '1 Sun' : `${sc} Suns`;
-      const moonTxt = mc === 0 ? 'Moonless' : (mc === 1 ? '1 Moon' : `${mc} Moons`);
-      celestialSummary.textContent = `${sunTxt} · ${moonTxt}`;
+      const bodyTxt = bodies.length === 0
+        ? 'Deep Starfield'
+        : bodies.map((m) => m.typeLabel).join(' + ');
+      celestialSummary.textContent = `${sunTxt} · ${bodyTxt}`;
     };
     updateCelestialSummary();
 
@@ -1053,6 +1055,7 @@ class AlienWorldApp {
         timeScale: this.timeScale,
         sunCount: this.celestialSystem.sunCount,
         moonCount: this.celestialSystem.moonCount,
+        celestialTypes: this.celestialSystem.moons.map((m) => m.typeKey),
         phaseLabel: this._lastCelestial?.phaseLabel ?? 'Day',
         daylight: this._lastCelestial?.daylight ?? 1.0,
         waterRendered: !!this._lastWaterRendered,
@@ -1774,7 +1777,6 @@ class AlienWorldApp {
     document.getElementById('hud-biome-name').textContent = transition
       ? `${b0.name} → ${b1.name}`
       : b0.name;
-
     const effRow = document.getElementById('hud-effect-row');
     if (effRow) {
       if (effectBlend && effectBlend.e0 >= 0 && effectBlend.w0 >= 0.12) {
@@ -1788,10 +1790,12 @@ class AlienWorldApp {
       }
     }
 
-    const mc = celState.moonCount;
-    const moonTag = mc === 0 ? 'Moonless' : (mc === 1 ? '1 Moon' : `${mc} Moons`);
+    const bodies = this.celestialSystem.moons;
+    const skyTag = bodies.length === 0
+      ? 'Deep Starfield'
+      : bodies.map((m) => m.typeLabel).join(' + ');
     document.getElementById('hud-seed').textContent =
-      `SEED ${this.worldSeed} · ${celState.phaseLabel} · ${moonTag}`;
+      `SEED ${this.worldSeed} · ${celState.phaseLabel} · ${skyTag}`;
 
     const deg = (((-this.flight.yaw * 180) / Math.PI) % 360 + 360) % 360;
     const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];

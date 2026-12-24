@@ -41,12 +41,13 @@ struct SunGpuData {
 };
 
 struct MoonGpuData {
-  dirAndRadius: vec4<f32>,      // xyz = unit dir TO moon, w = angular radius (rad)
-  ringNormalAndOpt: vec4<f32>,  // xyz = unit ring normal, w = ring opacity scale (0 = no rings)
-  colorAAndBand: vec4<f32>,     // rgb = primary surface albedo, w = band frequency
-  colorBAndStyle: vec4<f32>,    // rgb = secondary surface albedo, w = surfaceStyle (0=rocky, 1=gas giant)
-  ringColorAndSeed: vec4<f32>,  // rgb = ring albedo, w = procedural seed offset
-  lightAndPhase: vec4<f32>,     // rgb = effective moonlight RGB, w = altVis * phase
+  dirAndRadius: vec4<f32>,      // xyz = unit dir TO object, w = angular radius (rad)
+  ringNormalAndOpt: vec4<f32>,  // xyz = unit axis/plane normal, w = ring opacity (type 0) or secondary intensity
+  colorAAndBand: vec4<f32>,     // rgb = primary albedo/core color, w = featureFreq (bands/arms/cracks/tailLen)
+  colorBAndStyle: vec4<f32>,    // rgb = secondary albedo/land/arm color, w = bodyType (0..7)
+  ringColorAndSeed: vec4<f32>,  // rgb = accent color (ring/lava/atm/rift/vortex/ion/knots), w = procedural seed offset
+  lightAndPhase: vec4<f32>,     // rgb = effective moonlight RGB, w = altVis * phase (0 for deep-sky objects)
+  auxParams: vec4<f32>,         // x = styleA, y = styleB, z = styleC, w = visibility/glow aux param
 };
 
 struct CelestialUniforms {

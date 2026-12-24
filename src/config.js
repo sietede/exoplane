@@ -112,5 +112,5 @@ export const QUALITY_PRESETS = {
 // Celestial system caps (single source of truth shared with WGSL shaders and GPU buffers).
 // Changing MAX_SUNS or MAX_MOONS scales body counts, GPU buffers, and shader loops automatically.
 export const MAX_SUNS = 1;
-export const MAX_MOONS = 1;
+export const MAX_MOONS = 2;
 export const DAY_CYCLE_DEFAULT_SECONDS = 2400.0; // baseline ~40-min alien day at 1x (10x = ~4-min cycle)

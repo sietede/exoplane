@@ -43,13 +43,55 @@ fn evalRingDensity(rr: f32) -> f32 {
   return clamp(ringlets * cassini * encke * innerBand * outerFade * 0.82, 0.0, 0.85);
 }
 
-// Transform a world-space direction into the stationary celestial sphere frame
-fn worldToCel(v: vec3<f32>) -> vec3<f32> {
-  return normalize(vec3<f32>(
+// Transform a world-space vector into the stationary celestial sphere frame (preserves length)
+fn worldToCelRaw(v: vec3<f32>) -> vec3<f32> {
+  return vec3<f32>(
     dot(cel.celInvRow0.xyz, v),
     dot(cel.celInvRow1.xyz, v),
     dot(cel.celInvRow2.xyz, v)
-  ));
+  );
+}
+
+// Transform a world-space direction into the stationary celestial sphere frame
+fn worldToCel(v: vec3<f32>) -> vec3<f32> {
+  return normalize(worldToCelRaw(v));
+}
+
+// Fast 2x2x2 cellular 3D Voronoi crater evaluator (8 cell lookups — same cost as one noise3D).
+// Returns vec2(bowlDepthMask, directionalRimShade) for crisp lunar impact craters.
+fn evalCraterField(p: vec3<f32>, sunCel: vec3<f32>, seed: u32) -> vec2<f32> {
+  let base = floor(p - vec3<f32>(0.5));
+  var minDist: f32 = 10.0;
+  var bestVec = vec3<f32>(0.0, 1.0, 0.0);
+  var bestRad: f32 = 0.26;
+  for (var dz: i32 = 0; dz <= 1; dz = dz + 1) {
+    for (var dy: i32 = 0; dy <= 1; dy = dy + 1) {
+      for (var dx: i32 = 0; dx <= 1; dx = dx + 1) {
+        let cell = vec3<i32>(base) + vec3<i32>(dx, dy, dz);
+        let h = hash3i(cell.x, cell.y, cell.z, seed);
+        if (hashToFloat01(h) < 0.26) { continue; }
+        let jx = 0.20 + 0.60 * hashToFloat01(pcg32(h ^ 0x13u));
+        let jy = 0.20 + 0.60 * hashToFloat01(pcg32(h ^ 0x27u));
+        let jz = 0.20 + 0.60 * hashToFloat01(pcg32(h ^ 0x41u));
+        let center = vec3<f32>(cell) + vec3<f32>(jx, jy, jz);
+        let diff = p - center;
+        let d = length(diff);
+        if (d < minDist) {
+          minDist = d;
+          bestVec = diff;
+          bestRad = 0.16 + 0.20 * hashToFloat01(pcg32(h ^ 0x65u));
+        }
+      }
+    }
+  }
+  let normD = minDist / max(bestRad, 0.05);
+  let bowl = smoothstep(0.86, 0.22, normD);
+  let dr = (normD - 0.88) / 0.13;
+  let rimRing = exp(-(dr * dr));
+  let slopeDir = bestVec / max(minDist, 1e-4);
+  let sunSlope = dot(slopeDir, sunCel);
+  let rimShade = rimRing * (0.42 + 0.58 * sunSlope) - bowl * 0.24 * sunSlope;
+  return vec2<f32>(bowl, rimShade);
 }
 
 // Smooth sub-cell jittered circular pinpoint stars (zero blocky pixel artifacts)
@@ -91,10 +133,12 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
   // Dynamic Alien Sun disc(s) + cloud silver-lining key tracking
   var maxSunDot: f32 = 0.0;
   var cloudKeyColor = u.sunTint.rgb;
+  var primarySunDir = vec3<f32>(0.0, 1.0, 0.0);
   if (MAX_SUNS > 0u) {
     let sunCount = min(cel.counts.x, MAX_SUNS);
     for (var si: u32 = 0u; si < sunCount; si = si + 1u) {
       let sDir = normalize(cel.suns[si].dirAndRadius.xyz);
+      if (si == 0u) { primarySunDir = sDir; }
       let sRad = cel.suns[si].dirAndRadius.w;
       let sRawCol = cel.suns[si].colorAndPower.rgb;
       let sPower = cel.suns[si].colorAndPower.w;
@@ -115,6 +159,7 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
       baseSky = baseSky + sCol * sunDisc;
     }
   }
+  let primarySunCel = worldToCel(primarySunDir);
 
   // Upper-atmosphere alien nebula band & crisp circular pinpoint stars
   // Evaluated in celestial space (celDir) so stars & nebula rotate rigidly with the sky!
@@ -145,7 +190,9 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
     }
   }
 
-  // Physically Ray-Traced Moon(s) & Ringed Gas Giants (sorted back-to-front on CPU)
+  // Physically Ray-Traced Non-Sun Celestial Objects (8 archetypes, sorted back-to-front on CPU)
+  // 0: Ringed Giant  1: Cratered Moon  2: Ocean World   3: Volcanic Moon
+  // 4: Ice Moon      5: Storm Giant    6: Great Comet   7: Spiral Galaxy
   var spaceCol = starGlow;
   if (MAX_MOONS > 0u) {
     let moonCount = min(cel.counts.y, MAX_MOONS);
@@ -154,18 +201,18 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
       let planetDir = normalize(mn.dirAndRadius.xyz);
       let planetAngR = max(mn.dirAndRadius.w, 0.005);
 
-      // Subtle atmospheric moonlight halo around visible lit moons (never turns night into day)
-      let mDot = max(1e-5, dot(dir, planetDir));
+      // Subtle atmospheric moonlight halo around visible lit solid bodies (0 for deep-sky objects)
+      let mDot = dot(dir, planetDir);
+      let mDotPos = max(1e-5, mDot);
       let mVis = mn.lightAndPhase.w;
       if (mVis > 0.01 && dir.y > -0.05) {
-        let moonHalo = pow(mDot, 16.0) * 0.20 + pow(mDot, 64.0) * 0.16;
+        let moonHalo = pow(mDotPos, 16.0) * 0.20 + pow(mDotPos, 64.0) * 0.16;
         let haloTint = mn.lightAndPhase.rgb + vec3<f32>(0.10, 0.14, 0.22) * mVis;
         baseSky = baseSky + haloTint * (moonHalo * (0.12 + 0.88 * nightVis));
       }
 
-      // Fast frustum rejection for rays pointing away from this moon or moons deep below horizon
-      // (-0.38 clears max outer ring tip 2.34 * 0.122 rad = 0.285 rad without horizon pop)
-      if (planetDir.y < -0.38 || mDot < 0.25) {
+      // Fast frustum & horizon rejection (-0.52 clears long comet tails & wide spiral arms without pop)
+      if (planetDir.y < -0.52 || mDot < 0.25) {
         continue;
       }
 
@@ -174,10 +221,134 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
       let colA = mn.colorAAndBand.rgb;
       let bandFreq = mn.colorAAndBand.w;
       let colB = mn.colorBAndStyle.rgb;
-      let surfaceStyle = mn.colorBAndStyle.w;
+      let bodyType = u32(mn.colorBAndStyle.w + 0.5);
       let ringAlbedoBase = mn.ringColorAndSeed.rgb;
       let mSeed = u32(mn.ringColorAndSeed.w) ^ u.worldParams.x;
+      let aux = mn.auxParams;
 
+      // ---------- TYPE 6: GREAT COMET (non-spherical glowing coma + anti-solar ion & curved dust tails) ----------
+      if (bodyType == 6u) {
+        if (mDot < 0.72) { continue; }
+        var tailAxis = ringNormal;
+        if (MAX_SUNS > 0u && cel.counts.x > 0u) {
+          let rawTail = planetDir * dot(planetDir, primarySunDir) - primarySunDir;
+          let rawLen = length(rawTail);
+          if (rawLen > 0.05) {
+            tailAxis = rawTail / rawLen;
+          } else {
+            tailAxis = normalize(ringNormal - planetDir * dot(ringNormal, planetDir));
+          }
+        } else {
+          tailAxis = normalize(ringNormal - planetDir * dot(ringNormal, planetDir));
+        }
+        let tailPerp = normalize(cross(planetDir, tailAxis));
+
+        let ang = acos(clamp(mDot, -1.0, 1.0));
+        let tangRaw = dir - planetDir * mDot;
+        let tangLen = length(tangRaw);
+        var uTail: f32 = 0.0;
+        var vTail: f32 = 0.0;
+        if (tangLen > 1e-6) {
+          let tang = tangRaw / tangLen;
+          uTail = ang * dot(tang, tailAxis);
+          vTail = ang * dot(tang, tailPerp);
+        }
+
+        let comaR = planetAngR;
+        let rn = ang / max(comaR * 0.22, 1e-4);
+        let nucleus = exp(-(rn * rn)) * 3.1;
+        let rc = ang / max(comaR * 0.72, 1e-4);
+        let innerComa = exp(-pow(max(rc, 1e-5), 1.45)) * 1.05;
+        let outerComa = exp(-ang / max(comaR * 1.75, 1e-4)) * 0.34;
+
+        let tailLen = max(bandFreq, 0.16);
+        var ionCol = vec3<f32>(0.0);
+        var dustCol = vec3<f32>(0.0);
+        if (uTail > -comaR * 0.8 && uTail < tailLen * 1.25) {
+          // Straight electric-cyan ion tail with subtle plasma streamer filaments
+          let tIon = clamp(uTail / tailLen, 0.0, 1.0);
+          let ionWidth = comaR * (0.20 + 0.50 * tIon);
+          let vIonN = vTail / max(ionWidth, 1e-4);
+          let ionTrans = exp(-(vIonN * vIonN));
+          let ionLong = smoothstep(-comaR * 0.30, comaR * 0.55, uTail) * pow(max(1e-5, 1.0 - tIon), 1.55);
+          let ionRays = 0.68 + 0.32 * fbm2D(uTail * 16.0 - u.cameraLocal.w * 0.14, vTail * 86.0, mSeed ^ 0x51A1u, 2);
+          ionCol = ringAlbedoBase * (ionTrans * ionLong * ionRays * aux.y * 1.18);
+
+          // Broader, gracefully curved warm golden-white dust tail
+          let dustLen = tailLen * 0.90;
+          let tDust = clamp(uTail / dustLen, 0.0, 1.0);
+          let curveOff = aux.z * tDust * tDust;
+          let vDust = vTail - curveOff;
+          let dustWidth = comaR * (0.46 + aux.x * pow(max(tDust, 1e-5), 1.15));
+          let vDustN = vDust / max(dustWidth, 1e-4);
+          let dustTrans = exp(-(vDustN * vDustN));
+          let dustLong = smoothstep(-comaR * 0.45, comaR * 0.55, uTail) * pow(max(1e-5, 1.0 - tDust), 1.45);
+          let dustWisps = 0.76 + 0.24 * fbm2D(uTail * 9.5, vDust * 36.0, mSeed ^ 0x73D2u, 2);
+          dustCol = colB * (dustTrans * dustLong * dustWisps * aux.w * 0.78);
+        }
+
+        let comaCol = colA * (innerComa + outerComa) + mix(colA, vec3<f32>(1.0), 0.72) * nucleus;
+        let cometVis = mix(0.14, 1.35, pow(max(1e-5, 1.0 - daylight * 0.88), 1.45)) * sunGlareSuppression;
+        spaceCol = spaceCol + (comaCol + ionCol + dustCol) * cometVis;
+        continue;
+      }
+
+      // ---------- TYPE 7: TILTED SPIRAL GALAXY (non-spherical Andromeda-style disk & arms) ----------
+      if (bodyType == 7u) {
+        if (mDot < 0.70) { continue; }
+        let galVis = clamp(pow(max(1e-5, nightVis), 0.82) * 1.28 + twilight * 0.36, 0.0, 1.38) * sunGlareSuppression;
+        if (galVis <= 0.01) { continue; }
+
+        let denom = dot(dir, ringNormal);
+        if (abs(denom) > 0.001) {
+          let planetPos = planetDir / planetAngR;
+          let tDisk = dot(planetPos, ringNormal) / denom;
+          if (tDisk > 0.0) {
+            let hitG = dir * tDisk - planetPos;
+            let r = length(hitG);
+            if (r < 2.25) {
+              let hitCel = worldToCelRaw(hitG);
+              let nCel = worldToCel(ringNormal);
+              let gRef = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(nCel.y) > 0.92);
+              let gU = normalize(cross(gRef, nCel));
+              let gV = cross(nCel, gU);
+              let gx = dot(hitCel, gU);
+              let gy = dot(hitCel, gV);
+              let theta = atan2(gy, select(gx, 1e-6, abs(gx) < 1e-6 && abs(gy) < 1e-6));
+
+              // Smooth outer feather reaching strict 0 well before r=2.25 (zero hard oval rim)
+              let rawFade = 1.0 - smoothstep(0.75, 2.08, r);
+              let edgeFade = rawFade * rawFade;
+              let bulge = (exp(-r * aux.x) * 1.65 + exp(-r * 1.55) * 0.36) * (1.0 - smoothstep(1.35, 2.10, r));
+              let armCount = bandFreq;
+              let twist = aux.z * (armCount * 0.5);
+              let turb = fbm2D(gx * 2.3, gy * 2.3, mSeed ^ 0x3A11u, 3);
+              let fine = fbm2D(gx * 6.5, gy * 6.5, mSeed ^ 0x8F2Cu, 2);
+              let spiralPhase = theta * armCount + log(max(r, 0.055)) * twist;
+              let armWave = 0.5 + 0.5 * cos(spiralPhase + turb * 1.85);
+              let armRidge = pow(max(1e-5, armWave), 2.55);
+              let armEnv = smoothstep(0.08, 0.34, r) * exp(-r * 1.12) * edgeFade;
+              let arms = armRidge * armEnv * (0.72 + 0.52 * clamp(fine + 0.30, 0.0, 1.0));
+
+              let dustWave = pow(max(1e-5, 0.5 + 0.5 * cos(spiralPhase + 0.90 + turb * 2.05)), 3.0);
+              let dustMask = dustWave * smoothstep(0.14, 0.42, r) * (1.0 - smoothstep(1.15, 1.85, r)) * aux.y;
+              let knots = smoothstep(0.16, 0.55, fine) * arms * aux.w;
+              let outerHalo = exp(-r * 1.95) * 0.14 * edgeFade;
+
+              var galCol = colA * (bulge + outerHalo * 0.45)
+                         + colB * (arms * 1.45 + outerHalo * 0.55)
+                         + ringAlbedoBase * (knots * 1.15);
+              galCol = galCol * (1.0 - dustMask * 0.60);
+
+              let coreOcc = clamp(bulge * 0.36 * galVis, 0.0, 0.72);
+              spaceCol = spaceCol * (1.0 - coreOcc) + galCol * galVis;
+            }
+          }
+        }
+        continue;
+      }
+
+      // ---------- SOLID RAY-TRACED SPHERICAL WORLDS (TYPES 0..5) ----------
       let ringCenterDist = 1.0 / planetAngR;
       let planetPos = planetDir * ringCenterDist;
 
@@ -190,6 +361,41 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
       var planetCov: f32 = 0.0;
       var planetLit = vec3<f32>(0.0);
 
+      // Outer sunlit atmospheric / cryo-plume halo skimming just outside the sphere limb (r in 1.0..1.10)
+      if (disc <= 0.0 && bDot > 0.0 && (bodyType == 2u || bodyType == 4u || bodyType == 5u)) {
+        let closestDist = sqrt(max(1.0, 1.0 - disc));
+        if (closestDist < 1.11) {
+          let limbN = normalize(dir * bDot - planetPos);
+          let limbFalloff = exp(-((closestDist - 1.0) / 0.032));
+          var haloCol = vec3<f32>(0.0);
+          var haloBaseTint = ringAlbedoBase;
+          var haloStr: f32 = 0.0;
+          if (bodyType == 2u) {
+            haloBaseTint = ringAlbedoBase;
+            haloStr = aux.w * 0.52;
+          } else if (bodyType == 5u) {
+            haloBaseTint = mix(colB, vec3<f32>(0.85, 0.95, 1.0), 0.35);
+            haloStr = aux.w * 0.38;
+          } else {
+            // Type 4: subtle shimmering cryovolcanic plume mist along sunlit ice limb
+            let limbCel = worldToCel(limbN);
+            let plumeWisp = 0.45 + 0.55 * smoothstep(-0.1, 0.55, fbm3D(limbCel.x * 5.0, limbCel.y * 5.0, limbCel.z * 5.0, mSeed ^ 0x61C2u, 2));
+            haloBaseTint = mix(colB, ringAlbedoBase, 0.30);
+            haloStr = aux.z * plumeWisp * 0.32;
+          }
+          if (MAX_SUNS > 0u && cel.counts.x > 0u) {
+            let sunCount = min(cel.counts.x, MAX_SUNS);
+            for (var si: u32 = 0u; si < sunCount; si = si + 1u) {
+              let sDir = normalize(cel.suns[si].dirAndRadius.xyz);
+              let sCol = cel.suns[si].colorAndPower.rgb * min(cel.suns[si].colorAndPower.w, 1.0);
+              let sunArc = smoothstep(-0.16, 0.46, dot(limbN, sDir));
+              haloCol = haloCol + sCol * haloBaseTint * (sunArc * limbFalloff * haloStr);
+            }
+          }
+          spaceCol = spaceCol + haloCol;
+        }
+      }
+
       if (disc > 0.0 && bDot > 0.0) {
         let sDisc = sqrt(disc);
         tPlanet = bDot - sDisc;
@@ -198,24 +404,181 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
 
         let hitP = dir * tPlanet - planetPos;
         let pn = normalize(hitP);
-        // Evaluate procedural clouds/craters in celestial space so features stay locked to the planet as the sky rotates
+        // Evaluate procedural features in celestial space so they stay locked to the body as the sky rotates
         let pnCel = worldToCel(pn);
         let bandY = dot(pn, ringNormal);
 
-        // Procedural surface: smoothly blends rocky cratered moons (style~0) to banded gas giants (style~1)
-        let turb = fbm3D(pnCel.x * 3.8, pnCel.y * 5.2, pnCel.z * 3.8, mSeed ^ 123u, 3);
-        let storm = sin(bandY * bandFreq + turb * 2.4) * 0.5 + 0.5;
-        let eqBand = sin(bandY * (bandFreq * 0.42) - turb * 1.1) * 0.5 + 0.5;
-        let gasCol = mix(mix(colA * 0.78, colB * 0.92, storm), mix(colA, colB, 0.85), eqBand * 0.34);
+        var pCol = colA;
+        var selfEmit = vec3<f32>(0.0);
+        var specMask: f32 = 0.0;
+        var specPower: f32 = 36.0;
+        var specStrength: f32 = 0.0;
+        var rimTint = vec3<f32>(1.0);
+        var rimStrength: f32 = 0.16;
+        var rimPower: f32 = 3.8;
 
-        let maria = smoothstep(-0.22, 0.48, fbm3D(pnCel.x * 2.4, pnCel.y * 2.4, pnCel.z * 2.4, mSeed ^ 733u, 3));
-        let craters = 1.0 - smoothstep(0.0, 0.35, abs(noise3D(pnCel.x * 7.5, pnCel.y * 7.5, pnCel.z * 7.5, mSeed ^ 991u)));
-        let rockyCol = mix(colA * (0.78 - craters * 0.16), colB * (0.94 - craters * 0.12), maria);
-        let pCol = mix(rockyCol, gasCol, surfaceStyle);
+        if (bodyType == 0u) {
+          // 0: Ringed Gas Giant — classic turbulent banded atmosphere
+          let turb = fbm3D(pnCel.x * 3.8, pnCel.y * 5.2, pnCel.z * 3.8, mSeed ^ 123u, 3);
+          let storm = sin(bandY * bandFreq + turb * 2.4) * 0.5 + 0.5;
+          let eqBand = sin(bandY * (bandFreq * 0.42) - turb * 1.1) * 0.5 + 0.5;
+          pCol = mix(mix(colA * 0.78, colB * 0.92, storm), mix(colA, colB, 0.85), eqBand * 0.34);
+        } else if (bodyType == 1u) {
+          // 1: Cratered Rocky Moon — dark basalt maria + two-scale Voronoi impact craters
+          let mariaN = fbm3D(pnCel.x * 2.3, pnCel.y * 2.3, pnCel.z * 2.3, mSeed ^ 733u, 3);
+          let maria = smoothstep(-0.24, 0.46, mariaN);
+          let cLarge = evalCraterField(pnCel * (bandFreq * 0.55), primarySunCel, mSeed ^ 0x1931u);
+          let cSmall = evalCraterField(pnCel * (bandFreq * 1.35), primarySunCel, mSeed ^ 0x2B47u);
+          let bowl = clamp((cLarge.x * 0.85 + cSmall.x * 0.55) * aux.y, 0.0, 1.0);
+          let rim = (cLarge.y * 0.85 + cSmall.y * 0.52) * aux.z;
+          let regolith = mix(colA * (0.58 + 0.14 * (1.0 - aux.x)), colB * 0.95, maria);
+          let micro = noise3D(pnCel.x * 16.0, pnCel.y * 16.0, pnCel.z * 16.0, mSeed ^ 991u) * 0.05;
+          pCol = clamp(regolith * (1.0 - bowl * 0.36 + micro) + ringAlbedoBase * max(0.0, rim) * 0.85, vec3<f32>(0.02), vec3<f32>(1.0));
+          rimStrength = 0.08;
+        } else if (bodyType == 2u) {
+          // 2: Ocean & Cloud Exoplanet — continents, specular ocean glint, polar caps, clouds, Rayleigh limb
+          let poleCel = worldToCel(ringNormal);
+          let absLat = abs(dot(pnCel, poleCel));
+          let contWarp = fbm3D(pnCel.x * 2.1, pnCel.y * 2.1, pnCel.z * 2.1, mSeed ^ 0x1021u, 2) * 0.44;
+          let contH = fbm3D(
+            pnCel.x * bandFreq + contWarp,
+            pnCel.y * bandFreq - contWarp * 0.6,
+            pnCel.z * bandFreq + contWarp * 0.8,
+            mSeed ^ 0x2032u,
+            4
+          );
+          let landMask = smoothstep(aux.y - 0.022, aux.y + 0.022, contH);
+          let coastMask = smoothstep(aux.y - 0.12, aux.y, contH) * (1.0 - landMask);
+          let highland = smoothstep(aux.y + 0.18, aux.y + 0.50, contH);
+          let oceanCol = mix(colA * 0.86, mix(colA, ringAlbedoBase, 0.52), coastMask * 0.68);
+          let landCol = mix(colB * 1.08, mix(colB * 0.72, vec3<f32>(0.68, 0.56, 0.42), 0.56), highland);
+          var surfCol = mix(oceanCol, landCol, landMask);
 
-        // Sum phase-accurate 3D spherical illumination & ring shadows from all active suns
+          let polarNoise = fbm3D(pnCel.x * 4.5, pnCel.y * 4.5, pnCel.z * 4.5, mSeed ^ 0x3043u, 2) * 0.09;
+          let iceCap = smoothstep(aux.z - 0.05, aux.z + 0.04, absLat + polarNoise);
+          surfCol = mix(surfCol, vec3<f32>(0.93, 0.96, 0.99), iceCap);
+
+          let cWarp = fbm3D(pnCel.x * 3.0, pnCel.y * 5.0, pnCel.z * 3.0, mSeed ^ 0x4054u, 2);
+          let cRaw = fbm3D(pnCel.x * 4.2 + cWarp * 0.85, pnCel.y * 6.4, pnCel.z * 4.2 - cWarp * 0.75, mSeed ^ 0x5065u, 3);
+          let cloudThresh = 0.58 - aux.x * 0.62;
+          let cloudMask = smoothstep(cloudThresh, cloudThresh + 0.34, cRaw);
+          let cloudShadow = smoothstep(cloudThresh - 0.06, cloudThresh + 0.24, cRaw) * (1.0 - cloudMask * 0.72) * 0.24;
+          surfCol = surfCol * (1.0 - cloudShadow);
+          pCol = mix(surfCol, vec3<f32>(0.96, 0.98, 1.00), cloudMask * 0.84);
+
+          specMask = (1.0 - landMask) * (1.0 - iceCap) * (1.0 - cloudMask);
+          specPower = 44.0;
+          specStrength = 0.62;
+          rimTint = ringAlbedoBase;
+          rimStrength = 0.44 * aux.w;
+          rimPower = 2.7;
+        } else if (bodyType == 3u) {
+          // 3: Volcanic / Magma Moon — dark basalt crust split by self-luminous lava veins & calderas
+          let vWarp = vec3<f32>(
+            fbm3D(pnCel.x * 2.5, pnCel.y * 2.5, pnCel.z * 2.5, mSeed ^ 0x1A2Bu, 2),
+            fbm3D(pnCel.x * 2.5 + 11.3, pnCel.y * 2.5 - 7.1, pnCel.z * 2.5 + 5.9, mSeed ^ 0x3C4Du, 2),
+            fbm3D(pnCel.x * 2.5 - 8.7, pnCel.y * 2.5 + 13.4, pnCel.z * 2.5 - 4.2, mSeed ^ 0x5E6Fu, 2)
+          );
+          let vp = pnCel * bandFreq + vWarp * 1.12;
+          let crackA = 1.0 - abs(fbm3D(vp.x, vp.y, vp.z, mSeed ^ 0x7111u, 3));
+          let crackB = 1.0 - abs(noise3D(vp.x * 1.85 + 7.2, vp.y * 1.85 - 3.9, vp.z * 1.85 + 5.1, mSeed ^ 0x9223u));
+          let fissure = smoothstep(aux.y, 0.992, crackA) + smoothstep(aux.y + 0.04, 0.996, crackB) * 0.55;
+          let caldN = fbm3D(pnCel.x * (bandFreq * 0.85) + vWarp.x * 0.35, pnCel.y * (bandFreq * 0.85), pnCel.z * (bandFreq * 0.85), mSeed ^ 0xB335u, 2);
+          let caldera = smoothstep(aux.z, aux.z + 0.22, caldN) * smoothstep(0.62, 0.92, crackA);
+          let lavaMask = clamp(fissure + caldera * 1.25, 0.0, 1.45);
+
+          let ashMix = smoothstep(-0.28, 0.52, caldN);
+          pCol = mix(colA * 0.65, colB * 0.82, ashMix) * (1.0 - clamp(lavaMask, 0.0, 1.0) * 0.78);
+
+          let lavaPulse = 0.88 + 0.12 * sin(u.cameraLocal.w * 0.85 + caldN * 14.0);
+          let hotCore = smoothstep(0.55, 1.30, lavaMask);
+          let lavaCol = mix(ringAlbedoBase * 1.25, vec3<f32>(1.0, 0.86, 0.36), hotCore);
+          selfEmit = lavaCol * (lavaMask * aux.x * lavaPulse * mix(0.50, 1.20, nightVis) * 0.82);
+
+          rimTint = mix(ringAlbedoBase, colB, 0.35);
+          rimStrength = 0.22 * aux.w;
+          rimPower = 3.2;
+        } else if (bodyType == 4u) {
+          // 4: Glacial Cracked Ice Moon — bright icy shell crisscrossed by tectonic lineae rifts
+          let iw = fbm3D(pnCel.x * 2.2, pnCel.y * 2.2, pnCel.z * 2.2, mSeed ^ 0x2244u, 2) * 0.65;
+          let q1 = pnCel * bandFreq + vec3<f32>(iw, -iw * 0.7, iw * 0.5);
+          let q2 = vec3<f32>(
+            pnCel.z * 0.80 + pnCel.x * 0.60,
+            pnCel.y * 0.85 - pnCel.x * 0.52,
+            pnCel.x * 0.72 - pnCel.z * 0.68
+          ) * (bandFreq * 1.32) + vec3<f32>(-iw * 0.5, iw * 0.8, -iw * 0.4);
+          let c1 = 1.0 - abs(fbm3D(q1.x, q1.y, q1.z, mSeed ^ 0x4466u, 3));
+          let c2 = 1.0 - abs(fbm3D(q2.x, q2.y, q2.z, mSeed ^ 0x6688u, 2));
+          let line1 = smoothstep(0.83, 0.985, c1);
+          let line2 = smoothstep(0.85, 0.990, c2);
+          let rift = clamp(max(line1, line2 * 0.85) * aux.x, 0.0, 1.0);
+          let shoulder = smoothstep(0.73, 0.86, max(c1, c2 * 0.95)) * (1.0 - rift);
+          let frostPatch = smoothstep(-0.30, 0.50, fbm3D(pnCel.x * 3.1, pnCel.y * 3.1, pnCel.z * 3.1, mSeed ^ 0x88AAu, 3));
+          let iceBase = mix(colA, colB, frostPatch);
+          pCol = mix(clamp(iceBase + vec3<f32>(0.08) * shoulder, vec3<f32>(0.0), vec3<f32>(1.0)), ringAlbedoBase * 0.62, rift * 0.90);
+
+          specMask = 1.0 - rift * 0.85;
+          specPower = 18.0;
+          specStrength = 0.24 * aux.y;
+          rimTint = mix(colB, ringAlbedoBase, 0.28);
+          rimStrength = 0.28;
+          rimPower = 3.0;
+        } else {
+          // 5: Unringed Storm Giant — turbulent zonal belts + swirling Great Storm Vortex eye
+          // Bias vortex longitude slightly toward the sunlit portion of the visible hemisphere so it's always clear
+          let poleCel = worldToCel(ringNormal);
+          let subViewer = normalize(worldToCel(-planetDir) + primarySunCel * 0.45);
+          let frontRaw = subViewer - poleCel * dot(subViewer, poleCel);
+          let frontEq = normalize(select(vec3<f32>(1.0, 0.0, 0.0), frontRaw, length(frontRaw) > 1e-4));
+          let sideEq = cross(poleCel, frontEq);
+          let lat = asin(clamp(dot(pnCel, poleCel), -1.0, 1.0));
+          let eqX = dot(pnCel, frontEq);
+          let eqZ = dot(pnCel, sideEq);
+          let lon = atan2(eqZ, select(eqX, 1e-6, abs(eqX) < 1e-6 && abs(eqZ) < 1e-6));
+
+          let vLat = aux.x;
+          let vLon = aux.y * 0.65;
+          let vRad = max(aux.z, 0.14);
+          let dLat = (lat - vLat) / (vRad * 0.66);
+          let dLon = (lon - vLon) / (vRad * 1.18);
+          let rEll = sqrt(dLat * dLat + dLon * dLon);
+          let swirlAmt = smoothstep(1.42, 0.0, rEll);
+          let swirlAng = swirlAmt * swirlAmt * 4.4;
+          let cs = cos(swirlAng);
+          let sn = sin(swirlAng);
+          let sLon = dLon * cs - dLat * sn;
+          let sLat = dLon * sn + dLat * cs;
+
+          let turb = fbm3D(
+            pnCel.x * 4.2 + sLon * swirlAmt * 0.85,
+            pnCel.y * 5.6,
+            pnCel.z * 4.2 + sLat * swirlAmt * 0.85,
+            mSeed ^ 0x4123u,
+            3
+          );
+          let bandA = sin(lat * bandFreq + turb * 2.8) * 0.5 + 0.5;
+          let bandB = sin(lat * (bandFreq * 0.44) - turb * 1.4) * 0.5 + 0.5;
+          var stormCol = mix(colA * 0.78, colB * 0.96, bandA);
+          stormCol = mix(stormCol, mix(colA, colB, 0.72), bandB * 0.36);
+
+          let eyeCore = smoothstep(1.05, 0.16, rEll);
+          let dc = (rEll - 1.04) / 0.16;
+          let eyeCollar = exp(-(dc * dc));
+          let eyeAng = atan2(sLat, select(sLon, 1e-6, abs(sLon) < 1e-6 && abs(sLat) < 1e-6));
+          let eyeSpiral = 0.5 + 0.5 * sin(eyeAng * 3.0 + rEll * 9.0 + turb * 2.2);
+          let vortexTone = mix(ringAlbedoBase * 0.78, mix(ringAlbedoBase, colB, 0.36), eyeSpiral);
+          stormCol = mix(stormCol, mix(colB, vec3<f32>(0.98), 0.40), eyeCollar * 0.42);
+          pCol = mix(stormCol, vortexTone, eyeCore * 0.92);
+
+          rimTint = mix(colB, vec3<f32>(0.88, 0.96, 1.0), 0.35);
+          rimStrength = 0.34 * aux.w;
+          rimPower = 2.9;
+        }
+
+        // Sum phase-accurate 3D spherical illumination, ring shadows, specular glint & atmospheric rim
         var totalLit = vec3<f32>(0.0);
         var totalRim = vec3<f32>(0.0);
+        var totalSpec = vec3<f32>(0.0);
         if (MAX_SUNS > 0u && cel.counts.x > 0u) {
           let sunCount = min(cel.counts.x, MAX_SUNS);
           for (var si: u32 = 0u; si < sunCount; si = si + 1u) {
@@ -238,21 +601,31 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
             let sunFacing = dot(pn, sDir);
             let sphereShade = 0.28 + 0.72 * pow(max(0.0, sunFacing), 0.72);
             let lit = smoothstep(-0.06, 0.24, sunFacing) * sphereShade * planetRingShadow;
-            let rim = pow(max(1e-5, 1.0 - max(0.0, dot(pn, -dir))), 3.8) * smoothstep(0.0, 0.42, sunFacing) * 0.16;
+            let fres = pow(max(1e-5, 1.0 - max(0.0, dot(pn, -dir))), rimPower);
+            let rim = fres * smoothstep(-0.08, 0.42, sunFacing) * rimStrength;
             totalLit = totalLit + sCol * lit;
-            totalRim = totalRim + sCol * rim;
+            totalRim = totalRim + sCol * rimTint * rim;
+
+            if (specStrength > 0.001 && specMask > 0.001 && sunFacing > 0.0) {
+              let hvRaw = sDir - dir;
+              let halfV = hvRaw / max(length(hvRaw), 1e-4);
+              let ndh = max(1e-5, dot(pn, halfV));
+              let spec = pow(ndh, specPower) * smoothstep(0.0, 0.24, sunFacing) * specMask * specStrength;
+              totalSpec = totalSpec + sCol * spec;
+            }
           }
         } else {
           // Sunless fallback: faint cosmic starlight
           totalLit = vec3<f32>(0.22, 0.28, 0.42);
         }
 
-        // Pure zero radiance on the unlit hemisphere so it occludes stars/back-rings cleanly
-        // without creating a pale grey circular cutout against the night or day sky.
-        planetLit = pCol * (totalLit * 0.88) + totalRim;
+        // Pure zero radiance on passive unlit hemispheres so worlds occlude stars/back-rings cleanly;
+        // volcanic moons add self-luminous molten lava veins (boosted softly on their dark hemisphere).
+        let darkSideBoost = mix(1.30, 0.70, clamp(length(totalLit), 0.0, 1.0));
+        planetLit = pCol * (totalLit * 0.88) + totalRim + totalSpec + selfEmit * darkSideBoost;
       }
 
-      // Ray-plane intersection for planetary rings (only when this moon has rings)
+      // Ray-plane intersection for planetary rings (only Ringed Gas Giants have ringOpt > 0.01)
       var ringOpacity: f32 = 0.0;
       var ringLit = vec3<f32>(0.0);
       var tRing: f32 = 1e9;
@@ -306,7 +679,7 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
       }
 
       // Composite strictly back-to-front onto spaceCol:
-      // 1) Back Ring -> 2) Opaque Moon (100% occludes back ring & stars) -> 3) Front Ring
+      // 1) Back Ring -> 2) Opaque World (100% occludes back ring, stars & deeper galaxies/comets) -> 3) Front Ring
       if (ringOpacity > 0.001 && (!hitPlanet || tRing > tPlanet)) {
         spaceCol = spaceCol * (1.0 - ringOpacity) + ringLit * ringOpacity;
       }
@@ -320,7 +693,7 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
   }
 
   // Physical atmospheric transmission: daytime sky in-scattering sits in front of spaceCol,
-  // while nighttime atmosphere turns crystal clear so stars & moons shine sharply.
+  // while nighttime atmosphere turns crystal clear so stars, planets, comets & galaxies shine sharply.
   let atmTrans = smoothstep(-0.02, 0.24, dir.y) * mix(0.86, 0.98, nightVis);
   var sky = baseSky + spaceCol * atmTrans;
 
