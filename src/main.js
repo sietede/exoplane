@@ -1312,7 +1312,7 @@ class AlienWorldApp {
     const oy = originChunkY * CHUNK_WORLD_SIZE;
     const oz = originChunkZ * CHUNK_WORLD_SIZE;
 
-    const pushInst = (e) => {
+    const pushInst = (e, fogDissolve = false) => {
       if (count >= MAX_DYNAMIC_INSTANCES) return;
       const o = count * 12;
       this._dynInstF32[o + 0] = e.wx - ox;
@@ -1323,7 +1323,8 @@ class AlienWorldApp {
       this._dynInstF32[o + 4] = e.yaw;
       this._dynInstF32[o + 5] = e.pitch;
       this._dynInstF32[o + 6] = e.phase;
-      const packedMeta = ((e.meshId & 0xFF) | ((e.animMode & 0xFF) << 8) | ((e.orbitRadius & 0xFF) << 16)) >>> 0;
+      const flags = fogDissolve ? 1 : 0;
+      const packedMeta = ((e.meshId & 0xFF) | ((e.animMode & 0xFF) << 8) | ((e.orbitRadius & 0xFF) << 16) | (flags << 24)) >>> 0;
       this._dynInstU32[o + 7] = packedMeta;
 
       this._dynInstF32[o + 8]  = e.color[0];
@@ -1333,8 +1334,8 @@ class AlienWorldApp {
       count++;
     };
 
-    for (const s of this._cachedStructures) pushInst(s);
-    for (const e of this.statefulPool.entities) pushInst(e);
+    for (const s of this._cachedStructures) pushInst(s, true);
+    for (const e of this.statefulPool.entities) pushInst(e, true);
 
     if (count > 0) {
       this.device.queue.writeBuffer(this.dynamicInstancesBuffer, 0, this._dynInstCpu, 0, count * 48);
@@ -1410,7 +1411,9 @@ class AlienWorldApp {
     }
     this._structTimer -= dt;
     if (this._structTimer <= 0) {
-      const structRad = Math.max(96.0, viewPreset.fogEnd - 30.0);
+      // Keep landmark gather radius well past fogEnd (+ flight travel & multi-tick cell resolution cushion)
+      // so landmarks always enter the scene completely veiled in horizon fog instead of popping in.
+      const structRad = Math.max(128.0, Math.max(fogEnd, viewPreset.fogEnd) * 1.14 + 28.0);
       const maxNewCells = this._warmupFrames > 0 ? Infinity : 1;
       const progress = { pending: false };
       this._cachedStructures = gatherNearbyStructures(

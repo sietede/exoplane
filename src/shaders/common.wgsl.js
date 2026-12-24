@@ -126,7 +126,7 @@ struct ColumnCacheEntry {
 
 struct InstanceGpuData {
   posScale: vec4<f32>,      // xyz = local or camera-relative pos, w = scale
-  rotAndMeta: vec4<f32>,    // x = yaw, y = pitch, z = phase/speed, w = bitcast<f32>(packedMeta)
+  rotAndMeta: vec4<f32>,    // x = yaw, y = pitch, z = phase/speed, w = bitcast<f32>(meshId | anim<<8 | orbitR<<16 | flags<<24)
   colorGlow: vec4<f32>,     // rgb = linear tint, w = glow
 };
 

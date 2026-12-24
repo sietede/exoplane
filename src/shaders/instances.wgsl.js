@@ -74,12 +74,13 @@ fn evalInstanceTransform(v: VSIn, instIdx: u32, forShadow: bool) -> InstTransfor
   let packedMeta = bitcast<u32>(inst.rotAndMeta.w);
   let animMode = (packedMeta >> 8u) & 0xFFu;
   let orbitR = f32((packedMeta >> 16u) & 0xFFu);
+  let instFlags = (packedMeta >> 24u) & 0xFFu;
 
-  // Stateful creatures dissolve cleanly via aerial horizon fog instead of inflating/shrinking in clear air;
-  // chunk-scattered flora & ambient critters keep smooth outer distance scale-in.
-  let isStateful = (animMode == 6u || animMode == 7u || animMode == 9u || animMode == 14u);
-  let fadeStart = select(u.fogParams.y * 0.66, u.fogParams.y * 0.98, isStateful);
-  let fadeEnd = select(u.fogParams.y * 0.90, u.fogParams.y * 1.08, isStateful);
+  // Dynamic landmarks & stateful creatures dissolve cleanly via aerial horizon fog instead of inflating/shrinking
+  // in clear air; chunk-scattered flora & ambient critters keep smooth outer distance scale-in.
+  let fogDissolve = ((instFlags & 1u) != 0u) || (animMode == 6u || animMode == 7u || animMode == 9u || animMode == 14u);
+  let fadeStart = select(u.fogParams.y * 0.66, u.fogParams.y * 1.01, fogDissolve);
+  let fadeEnd = select(u.fogParams.y * 0.90, u.fogParams.y * 1.10, fogDissolve);
   let outerFade = 1.0 - smoothstep(fadeStart, fadeEnd, camDist);
   var scale = inst.posScale.w * outerFade;
 

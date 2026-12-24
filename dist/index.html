@@ -6545,7 +6545,7 @@ struct ColumnCacheEntry {
 
 struct InstanceGpuData {
   posScale: vec4<f32>,      // xyz = local or camera-relative pos, w = scale
-  rotAndMeta: vec4<f32>,    // x = yaw, y = pitch, z = phase/speed, w = bitcast<f32>(packedMeta)
+  rotAndMeta: vec4<f32>,    // x = yaw, y = pitch, z = phase/speed, w = bitcast<f32>(meshId | anim<<8 | orbitR<<16 | flags<<24)
   colorGlow: vec4<f32>,     // rgb = linear tint, w = glow
 };
 
@@ -10483,12 +10483,13 @@ fn evalInstanceTransform(v: VSIn, instIdx: u32, forShadow: bool) -> InstTransfor
   let packedMeta = bitcast<u32>(inst.rotAndMeta.w);
   let animMode = (packedMeta >> 8u) & 0xFFu;
   let orbitR = f32((packedMeta >> 16u) & 0xFFu);
+  let instFlags = (packedMeta >> 24u) & 0xFFu;
 
-  // Stateful creatures dissolve cleanly via aerial horizon fog instead of inflating/shrinking in clear air;
-  // chunk-scattered flora & ambient critters keep smooth outer distance scale-in.
-  let isStateful = (animMode == 6u || animMode == 7u || animMode == 9u || animMode == 14u);
-  let fadeStart = select(u.fogParams.y * 0.66, u.fogParams.y * 0.98, isStateful);
-  let fadeEnd = select(u.fogParams.y * 0.90, u.fogParams.y * 1.08, isStateful);
+  // Dynamic landmarks & stateful creatures dissolve cleanly via aerial horizon fog instead of inflating/shrinking
+  // in clear air; chunk-scattered flora & ambient critters keep smooth outer distance scale-in.
+  let fogDissolve = ((instFlags & 1u) != 0u) || (animMode == 6u || animMode == 7u || animMode == 9u || animMode == 14u);
+  let fadeStart = select(u.fogParams.y * 0.66, u.fogParams.y * 1.01, fogDissolve);
+  let fadeEnd = select(u.fogParams.y * 0.90, u.fogParams.y * 1.10, fogDissolve);
   let outerFade = 1.0 - smoothstep(fadeStart, fadeEnd, camDist);
   var scale = inst.posScale.w * outerFade;
 
@@ -10943,7 +10944,7 @@ fn appendDynamic(@builtin(global_invocation_id) gid: vec3<u32>) {
   let distSq = dot(toCam, toCam);
   let shadowRange = u.fogParams.w + 24.0;
   let shadowPad = select(0.0, 42.0, u.fogColor.w > 0.5 && distSq < shadowRange * shadowRange);
-  if (!inFrustum(relPos, inst.posScale.w * 12.0 + 6.0 + shadowPad)) {
+  if (!inFrustum(relPos, inst.posScale.w * 18.0 + 10.0 + shadowPad)) {
     return;
   }
   if (atomicLoad(&meshIndirect[meshId].instanceCount) >= MAX_VISIBLE_PER_MESH) {
@@ -13507,7 +13508,7 @@ class AlienWorldApp {
     const oy = originChunkY * CHUNK_WORLD_SIZE;
     const oz = originChunkZ * CHUNK_WORLD_SIZE;
 
-    const pushInst = (e) => {
+    const pushInst = (e, fogDissolve = false) => {
       if (count >= MAX_DYNAMIC_INSTANCES) return;
       const o = count * 12;
       this._dynInstF32[o + 0] = e.wx - ox;
@@ -13518,7 +13519,8 @@ class AlienWorldApp {
       this._dynInstF32[o + 4] = e.yaw;
       this._dynInstF32[o + 5] = e.pitch;
       this._dynInstF32[o + 6] = e.phase;
-      const packedMeta = ((e.meshId & 0xFF) | ((e.animMode & 0xFF) << 8) | ((e.orbitRadius & 0xFF) << 16)) >>> 0;
+      const flags = fogDissolve ? 1 : 0;
+      const packedMeta = ((e.meshId & 0xFF) | ((e.animMode & 0xFF) << 8) | ((e.orbitRadius & 0xFF) << 16) | (flags << 24)) >>> 0;
       this._dynInstU32[o + 7] = packedMeta;
 
       this._dynInstF32[o + 8]  = e.color[0];
@@ -13528,8 +13530,8 @@ class AlienWorldApp {
       count++;
     };
 
-    for (const s of this._cachedStructures) pushInst(s);
-    for (const e of this.statefulPool.entities) pushInst(e);
+    for (const s of this._cachedStructures) pushInst(s, true);
+    for (const e of this.statefulPool.entities) pushInst(e, true);
 
     if (count > 0) {
       this.device.queue.writeBuffer(this.dynamicInstancesBuffer, 0, this._dynInstCpu, 0, count * 48);
@@ -13605,7 +13607,9 @@ class AlienWorldApp {
     }
     this._structTimer -= dt;
     if (this._structTimer <= 0) {
-      const structRad = Math.max(96.0, viewPreset.fogEnd - 30.0);
+      // Keep landmark gather radius well past fogEnd (+ flight travel & multi-tick cell resolution cushion)
+      // so landmarks always enter the scene completely veiled in horizon fog instead of popping in.
+      const structRad = Math.max(128.0, Math.max(fogEnd, viewPreset.fogEnd) * 1.14 + 28.0);
       const maxNewCells = this._warmupFrames > 0 ? Infinity : 1;
       const progress = { pending: false };
       this._cachedStructures = gatherNearbyStructures(

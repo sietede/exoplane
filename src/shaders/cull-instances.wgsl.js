@@ -129,7 +129,7 @@ fn appendDynamic(@builtin(global_invocation_id) gid: vec3<u32>) {
   let distSq = dot(toCam, toCam);
   let shadowRange = u.fogParams.w + 24.0;
   let shadowPad = select(0.0, 42.0, u.fogColor.w > 0.5 && distSq < shadowRange * shadowRange);
-  if (!inFrustum(relPos, inst.posScale.w * 12.0 + 6.0 + shadowPad)) {
+  if (!inFrustum(relPos, inst.posScale.w * 18.0 + 10.0 + shadowPad)) {
     return;
   }
   if (atomicLoad(&meshIndirect[meshId].instanceCount) >= MAX_VISIBLE_PER_MESH) {
