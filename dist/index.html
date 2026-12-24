@@ -7159,7 +7159,7 @@ fn evalSkyBackdrop(dir: vec3<f32>, u: GlobalUniforms, cel: CelestialUniforms) ->
     }
   }
   if (dustEnv > 0.01) {
-    let dustBand = smoothstep(0.62, -0.04, dir.y) * dustEnv * 0.78;
+    let dustBand = (1.0 - smoothstep(-0.04, 0.62, dir.y)) * dustEnv * 0.78;
     let dustBackdrop = mix(u.fogColor.rgb, u.skyHorizon.rgb, 0.34);
     baseSky = mix(baseSky, dustBackdrop, dustBand);
   }
@@ -10650,7 +10650,7 @@ fn shadeTerrain(in: VSOut, relPos: vec3<f32>, toCam: vec3<f32>, dist: f32) -> ve
     let seamLine = (seamCore * 1.18 + seamHalo * 0.38) * sSlice * (1.0 - cragCavity * 0.48);
     let snapElec = floor(u.cameraLocal.w * 14.0);
     let elecCrackle = 0.72 + 0.28 * sin(u.cameraLocal.w * 4.2 + qs.y * 1.8 + qs.x * 1.3)
-      + 0.35 * u.effectElectric.w * pow(0.5 + 0.5 * sin(snapElec * 7.1 + qs.x * 5.2 - qs.z * 4.7), 6.0);
+      + 0.35 * u.effectElectric.w * pow(max(1e-5, 0.5 + 0.5 * sin(snapElec * 7.1 + qs.x * 5.2 - qs.z * 4.7)), 6.0);
     let elecSurge = 1.0 + u.effectWindAndFlash.w * 2.35;
     let seamCol = mix(in.effEmissiveAndStr.rgb, vec3<f32>(0.85, 0.96, 1.00), clamp(u.effectWindAndFlash.w * 0.75 + seamCore * 0.30, 0.0, 0.85));
     effEmissive = effEmissive + seamCol * (seamLine * seamW * in.effEmissiveAndStr.w * elecCrackle * elecSurge);
@@ -12138,15 +12138,15 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
     // Voltaic Squall: brooding intracloud plasma veins + localized sheet lightning erupting above strike points
     if (elecRate > 0.02) {
       let veinNoise = 1.0 - abs(fbm2D(cloudUV.x * 2.2 + u.cameraLocal.w * 0.06, cloudUV.y * 2.2 - u.cameraLocal.w * 0.04, u.worldParams.x ^ 0x6A3Bu, 3));
-      let cloudVein = pow(smoothstep(0.62, 0.96, veinNoise), 3.0);
-      let idleSpark = pow(max(0.0, sin(u.cameraLocal.w * 5.2 + cn * 9.0 + w1 * 7.0)), 14.0) * elecRate * 0.55;
+      let cloudVein = pow(max(1e-5, smoothstep(0.62, 0.96, veinNoise)), 3.0);
+      let idleSpark = pow(max(1e-5, sin(u.cameraLocal.w * 5.2 + cn * 9.0 + w1 * 7.0)), 14.0) * elecRate * 0.55;
       var strikeFocus: f32 = 0.45;
       if (flash > 0.01) {
         let toStrike = u.effectElectric.xyz - u.cameraLocal.xyz;
         let strikeLen = length(toStrike);
         if (strikeLen > 1.0) {
           let sDir = normalize(vec3<f32>(toStrike.x, max(toStrike.y + 70.0, 35.0), toStrike.z));
-          strikeFocus = 0.35 + 1.35 * pow(max(0.0, dot(dir, sDir)), 5.0);
+          strikeFocus = 0.35 + 1.35 * pow(max(1e-5, dot(dir, sDir)), 5.0);
         }
       }
       let sheetGlow = (flash * strikeFocus * (0.45 + 0.55 * smoothstep(0.0, 0.4, cn) + cloudVein * 2.1) + cloudVein * idleSpark);
@@ -12162,7 +12162,7 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
   // Distant Sky-Reaching Regional Effect Indicators (visible ~400 m .. 4.2 km beyond fogEnd,
   // growing naturally in 3D perspective and dissolving smoothly into local storm effects on entry)
   let distCount = min(u32(distEff.header.x + 0.5), MAX_DISTANT_EFFECTS);
-  if (distCount > 0u && openAir > 0.02 && dir.y > -0.10 && dir.y < 0.96) {
+  if (distCount > 0u && openAir > 0.02 && dir.y > -0.22 && dir.y < 0.96) {
     let tNow = u.cameraLocal.w;
     let camWorldY = u.cameraLocal.y + f32(u.originChunk.y) * CHUNK_WORLD_SIZE;
     let litScale = 0.22 + 0.78 * daylight;
@@ -12177,11 +12177,11 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
       let tExit = hit.y;
       let chord = hit.z;
       let edgeDist = hit.w;
-      let tSample = mix(tEnter, 0.5 * (tEnter + tExit), 0.40);
+      let tSample = mix(tEnter, 0.5 * (tEnter + tExit), 0.42);
       let topH = max(item.visual.x, 120.0);
       let altY = camWorldY + dir.y * tSample;
       let hNorm = altY / topH;
-      if (hNorm < -0.18 || hNorm > 1.32) { continue; }
+      if (hNorm < -0.28 || hNorm > 1.32) { continue; }
 
       let farFade = 1.0 - smoothstep(2600.0, 4200.0, edgeDist);
       let enterFade = 1.0 - smoothstep(0.08, 0.86, item.state.z);
@@ -12198,22 +12198,24 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
       let pulse = item.state.w;
       let effIdx = u32(item.posRadType.w + 0.5);
       // Soft distant atmospheric perspective blends extreme-range storms gently into horizon sky
-      let distHaze = smoothstep(700.0, 3400.0, edgeDist) * 0.44;
-      let horizBase = smoothstep(-0.08, 0.03, dir.y);
+      let distHaze = smoothstep(700.0, 3400.0, edgeDist) * 0.46;
+      // Ground cleanly below the horizon line so distant storms never float above distant valleys
+      let horizBase = smoothstep(-0.20, -0.02, dir.y);
 
       if (effIdx == 0u) {
-        // 0: Ochre Dust Maelstrom — towering churning sandstorm wall + spiraling sky-reaching vortex funnel
-        let swirlU = azCol * 2.2 + tNow * 0.28 - hNorm * 3.6 + phase;
-        let swirlV = hNorm * 3.4 - tNow * 0.07;
+        // 0: Ochre Dust Maelstrom — towering billowing sandstorm wall + spiraling vortex funnel
+        let swirlU = azCol * 2.4 + tNow * 0.26 - hNorm * 3.8 + phase;
+        let swirlV = hNorm * 3.2 - tNow * 0.07;
         let turb = fbm2D(swirlU, swirlV, u.worldParams.x ^ 0x5197u, 3) * 0.5 + 0.5;
-        let streaks = noise2D(swirlU * 2.8 + tNow * 0.42, swirlV * 2.6, u.worldParams.x ^ 0x8317u) * 0.5 + 0.5;
+        let streaks = noise2D(swirlU * 2.8 + tNow * 0.40, swirlV * 2.6, u.worldParams.x ^ 0x8317u) * 0.5 + 0.5;
 
-        // Broad wall below, pinching into a towering central maelstrom funnel that flares at the top anvil
-        let lowerWall = smoothstep(0.04, 0.58, chord) * (1.0 - smoothstep(0.42, 0.86, hNorm));
-        let funnelCore = smoothstep(0.30, 0.88, chord) * smoothstep(0.18, 0.62, hNorm) * (1.0 - smoothstep(0.76 + turb * 0.26, 1.12 + turb * 0.20, hNorm));
-        let anvilFlare = smoothstep(0.12, 0.68, chord) * smoothstep(0.64, 0.88, hNorm) * (1.0 - smoothstep(0.88 + turb * 0.20, 1.16 + turb * 0.16, hNorm));
-        let shape = clamp((lowerWall * 1.05 + funnelCore * 1.15 + anvilFlare * 0.72) * (0.68 + 0.48 * turb), 0.0, 1.0);
-        let alpha = shape * horizBase * baseVis * 0.92;
+        // Billowing turbulent edge erosion breaks up any straight cylinder silhouette
+        let ragged = chord - (1.0 - turb) * 0.38;
+        let lowerWall = smoothstep(0.06, 0.72, ragged) * (1.0 - smoothstep(0.32 + turb * 0.22, 0.72 + turb * 0.22, hNorm));
+        let funnelCore = smoothstep(0.24, 0.86, ragged) * smoothstep(0.12, 0.52, hNorm) * (1.0 - smoothstep(0.66 + turb * 0.28, 1.05 + turb * 0.22, hNorm));
+        let anvilFlare = smoothstep(0.10, 0.74, ragged) * smoothstep(0.58, 0.82, hNorm) * (1.0 - smoothstep(0.84 + turb * 0.20, 1.12 + turb * 0.16, hNorm));
+        let shape = clamp((lowerWall * 1.02 + funnelCore * 1.12 + anvilFlare * 0.65) * (0.62 + 0.52 * turb), 0.0, 1.0);
+        let alpha = shape * horizBase * baseVis * 0.90;
 
         if (alpha > 0.005) {
           let shadowCol = vec3<f32>(0.46, 0.24, 0.11) * litScale;
@@ -12226,14 +12228,15 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
         }
       } else if (effIdx == 4u) {
         // 4: Voltaic Squall — brooding dark supercell thunderhead anvil + flickering silhouette lightning
-        let cU = azCol * 2.0 + tNow * 0.05 + phase;
+        let cU = azCol * 2.2 + tNow * 0.05 + phase;
         let cV = hNorm * 3.1;
         let cn = fbm2D(cU, cV, u.worldParams.x ^ 0x4A29u, 3) * 0.5 + 0.5;
+        let ragged = chord - (1.0 - cn) * 0.34;
 
-        let rainShaft = smoothstep(0.32, 0.82, chord) * (1.0 - smoothstep(0.24, 0.46, hNorm)) * 0.76;
-        let towerCore = smoothstep(0.24, 0.78, chord) * smoothstep(0.16, 0.34, hNorm) * (1.0 - smoothstep(0.74, 1.02, hNorm));
-        let anvilTop  = smoothstep(0.05, 0.55, chord) * smoothstep(0.62, 0.82, hNorm) * (1.0 - smoothstep(0.86 + cn * 0.16, 1.12 + cn * 0.14, hNorm));
-        let shape = clamp((rainShaft + towerCore * 1.1 + anvilTop * 1.05) * (0.72 + 0.42 * cn), 0.0, 1.0);
+        let rainShaft = smoothstep(0.32, 0.82, ragged) * (1.0 - smoothstep(0.24, 0.48, hNorm)) * 0.76;
+        let towerCore = smoothstep(0.22, 0.78, ragged) * smoothstep(0.14, 0.34, hNorm) * (1.0 - smoothstep(0.72, 1.02, hNorm));
+        let anvilTop  = smoothstep(0.06, 0.62, ragged) * smoothstep(0.60, 0.80, hNorm) * (1.0 - smoothstep(0.84 + cn * 0.16, 1.10 + cn * 0.14, hNorm));
+        let shape = clamp((rainShaft + towerCore * 1.08 + anvilTop * 1.02) * (0.68 + 0.44 * cn), 0.0, 1.0);
         let alpha = shape * horizBase * baseVis * 0.90;
 
         if (alpha > 0.005) {
@@ -12242,16 +12245,15 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
           var stormCol = mix(darkBelly, anvilRim, clamp(sunFacing * 0.65 * smoothstep(0.32, 0.95, hNorm) + cn * 0.22, 0.0, 1.0));
 
           // Flickering intracloud lightning + vertical silhouette bolt beneath the distant thunderhead
-          let idleFlicker = pow(max(0.0, sin(tNow * 4.8 + phase * 3.0 + cn * 8.0)), 14.0) * 0.32;
+          let idleFlicker = pow(max(1e-5, sin(tNow * 4.8 + phase * 3.0 + cn * 8.0)), 14.0) * 0.32;
           let flashPow = max(pulse, idleFlicker);
           if (flashPow > 0.02) {
             let coreFlash = smoothstep(0.25, 0.85, chord) * smoothstep(0.18, 0.82, hNorm) * (0.45 + 0.55 * cn);
-            // Jagged silhouette bolt striking down the rain shaft
             let snapT = floor(tNow * 22.0 + phase * 7.0);
             let boltAz = sin(snapT * 13.7 + phase) * 0.45;
             let zig = sin(hNorm * 28.0 + snapT * 5.3) * 0.07;
             let boltDist = abs(sin((azCol - boltAz) * 0.5) + zig);
-            let boltLine = (1.0 - smoothstep(0.004, 0.022, boltDist)) * smoothstep(0.55, 0.08, hNorm) * smoothstep(0.35, 0.72, chord) * pulse;
+            let boltLine = (1.0 - smoothstep(0.004, 0.022, boltDist)) * (1.0 - smoothstep(0.08, 0.55, hNorm)) * smoothstep(0.35, 0.72, chord) * pulse;
             stormCol = stormCol + vec3<f32>(0.68, 0.78, 1.55) * (coreFlash * flashPow * 1.45)
                                 + vec3<f32>(0.92, 0.96, 1.80) * (boltLine * 3.2);
           }
@@ -12260,49 +12262,51 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
         }
       } else if (effIdx == 5u) {
         // 5: Cinderfall Drift — towering dark volcanic ash plume with smoldering ember-orange underbelly
-        let driftU = azCol * 2.1 - tNow * 0.06 + hNorm * 1.2 + phase;
+        let driftU = azCol * 2.2 - tNow * 0.06 + hNorm * 1.2 + phase;
         let driftV = hNorm * 3.2 - tNow * 0.04;
         let an = fbm2D(driftU, driftV, u.worldParams.x ^ 0x7135u, 3) * 0.5 + 0.5;
-        let stem = smoothstep(0.42, 0.88, chord) * (1.0 - smoothstep(0.58, 0.92, hNorm));
-        let canopy = smoothstep(0.08, 0.62, chord) * smoothstep(0.52, 0.78, hNorm) * (1.0 - smoothstep(0.84 + an * 0.18, 1.12 + an * 0.15, hNorm));
-        let shape = clamp((stem * 1.05 + canopy * 0.98) * (0.70 + 0.45 * an), 0.0, 1.0);
+        let ragged = chord - (1.0 - an) * 0.34;
+        let stem = smoothstep(0.36, 0.86, ragged) * (1.0 - smoothstep(0.56, 0.92, hNorm));
+        let canopy = smoothstep(0.08, 0.66, ragged) * smoothstep(0.50, 0.78, hNorm) * (1.0 - smoothstep(0.82 + an * 0.18, 1.10 + an * 0.15, hNorm));
+        let shape = clamp((stem * 1.05 + canopy * 0.98) * (0.68 + 0.45 * an), 0.0, 1.0);
         let alpha = shape * horizBase * baseVis * 0.86;
         if (alpha > 0.005) {
           let ashDark = vec3<f32>(0.11, 0.10, 0.12) * (0.30 + 0.70 * daylight);
           let ashLit  = vec3<f32>(0.34, 0.30, 0.28) * litScale;
-          let emberGlow = vec3<f32>(1.05, 0.38, 0.08) * (smoothstep(0.54, 0.02, hNorm) * smoothstep(0.32, 0.85, chord) * (0.42 + 0.38 * an) * (0.70 + 0.55 * nightVis));
+          let emberGlow = vec3<f32>(1.05, 0.38, 0.08) * ((1.0 - smoothstep(0.02, 0.54, hNorm)) * smoothstep(0.32, 0.85, chord) * (0.42 + 0.38 * an) * (0.70 + 0.55 * nightVis));
           var ashCol = mix(ashDark, ashLit, sunFacing * 0.72 * smoothstep(0.25, 0.92, hNorm)) + emberGlow;
           ashCol = mix(ashCol, baseSky, distHaze * 0.85);
           sky = mix(sky, ashCol, alpha);
         }
       } else if (effIdx == 3u) {
-        // 3: Grav-Shear Anomaly — tall shimmering vertical cyan-violet aurora pillars
-        let curtains = smoothstep(0.18, 0.88, 0.5 + 0.5 * sin(azCol * 6.0 + tNow * 0.42 + phase + sin(azCol * 2.0 - tNow * 0.22) * 1.2));
-        let rays = 0.52 + 0.48 * sin(azCol * 26.0 + tNow * 1.2 + hNorm * 5.0);
-        let altBand = smoothstep(0.06, 0.26, hNorm) * (1.0 - smoothstep(0.72, 1.18, hNorm));
-        let aurMask = smoothstep(0.15, 0.75, chord) * curtains * rays * altBand * horizBase * baseVis;
+        // 3: Grav-Shear Anomaly — softly billowing vertical cyan-violet aurora curtains
+        let bend = sin(hNorm * 3.8 - tNow * 0.45 + phase) * 0.45;
+        let curtains = smoothstep(0.22, 0.90, 0.5 + 0.5 * sin(azCol * 4.5 + bend + tNow * 0.35 + phase + sin(azCol * 2.0 - tNow * 0.20) * 1.2));
+        let rays = 0.62 + 0.38 * sin(azCol * 14.0 + bend * 2.2 + tNow * 0.9 + hNorm * 3.5);
+        let altBand = smoothstep(0.10, 0.34, hNorm) * (1.0 - smoothstep(0.68, 1.15, hNorm));
+        let aurMask = smoothstep(0.22, 0.86, chord) * curtains * rays * altBand * horizBase * baseVis;
         if (aurMask > 0.004) {
           let aurCol = mix(vec3<f32>(0.20, 0.96, 1.00), vec3<f32>(0.68, 0.42, 1.05), clamp(hNorm * 1.1, 0.0, 1.0));
-          sky = sky + aurCol * (aurMask * (0.34 + 0.58 * nightVis));
+          sky = sky + aurCol * (aurMask * (0.24 + 0.54 * nightVis));
         }
       } else if (effIdx == 2u) {
         // 2: Astral Spindle Migration — luminous high-altitude rose-magenta / violet cosmic procession veil
-        let wave = 0.5 + 0.5 * sin(azCol * 4.0 - tNow * 0.25 + phase + hNorm * 4.0);
-        let shimmer = 0.55 + 0.45 * sin(azCol * 18.0 + tNow * 0.85 - hNorm * 7.0);
+        let wave = 0.5 + 0.5 * sin(azCol * 3.5 - tNow * 0.25 + phase + hNorm * 4.0);
+        let shimmer = 0.60 + 0.40 * sin(azCol * 12.0 + tNow * 0.75 - hNorm * 5.0);
         let band = smoothstep(0.18, 0.42, hNorm) * (1.0 - smoothstep(0.68, 1.08, hNorm));
-        let veilMask = smoothstep(0.14, 0.78, chord) * band * (0.45 + 0.55 * wave) * shimmer * horizBase * baseVis;
+        let veilMask = smoothstep(0.18, 0.84, chord) * band * (0.45 + 0.55 * wave) * shimmer * horizBase * baseVis;
         if (veilMask > 0.004) {
           let astralCol = mix(vec3<f32>(0.94, 0.42, 0.86), vec3<f32>(0.54, 0.46, 1.05), clamp(wave, 0.0, 1.0));
-          sky = sky + astralCol * (veilMask * (0.28 + 0.52 * nightVis));
+          sky = sky + astralCol * (veilMask * (0.24 + 0.50 * nightVis));
         }
       } else if (effIdx == 1u) {
         // 1: Xenomycelial Ichor Bloom — eerie low bioluminescent emerald-chartreuse horizon mist dome
         let mistN = fbm2D(azCol * 2.6 + phase, hNorm * 3.0 - tNow * 0.06, u.worldParams.x ^ 0x2C91u, 2) * 0.5 + 0.5;
-        let dome = smoothstep(0.12, 0.78, chord) * (1.0 - smoothstep(0.32, 0.96, hNorm)) * (0.60 + 0.40 * mistN);
+        let dome = smoothstep(0.16, 0.84, chord - (1.0 - mistN) * 0.25) * (1.0 - smoothstep(0.32, 0.96, hNorm)) * (0.60 + 0.40 * mistN);
         let glowMask = dome * horizBase * baseVis;
         if (glowMask > 0.004) {
           let ichorCol = mix(vec3<f32>(0.18, 0.68, 0.22), vec3<f32>(0.52, 0.98, 0.28), mistN);
-          sky = sky + ichorCol * (glowMask * (0.22 + 0.46 * nightVis) * (0.82 + 0.18 * pulse));
+          sky = sky + ichorCol * (glowMask * (0.20 + 0.46 * nightVis) * (0.82 + 0.18 * pulse));
         }
       }
     }
@@ -12318,7 +12322,7 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
     let billowA = fbm2D(dUV.x, dUV.y, u.worldParams.x ^ 0x5B21u, 3);
     let billowB = fbm2D(dUV.x * 2.1 - t * 0.28, dUV.y * 1.8 + billowA * 0.65, u.worldParams.x ^ 0x9E43u, 2);
     let billow = clamp(0.5 + billowA * 0.42 + billowB * 0.30, 0.0, 1.0);
-    let elevVeil = mix(0.42, 0.96, smoothstep(0.85, -0.05, dir.y));
+    let elevVeil = mix(0.42, 0.96, 1.0 - smoothstep(-0.05, 0.85, dir.y));
     let dustWallCol = mix(u.fogColor.rgb * 0.86, u.skyHorizon.rgb * 1.06, billow);
     sky = mix(sky, dustWallCol, dustEnv * elevVeil * (0.58 + 0.32 * billow));
   }
@@ -12565,7 +12569,7 @@ fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
       let sheetUV2 = vec2<f32>(az * 5.8 - t * 2.65, viewDir.y * 13.5 - t * 0.45);
       let s1 = fbm2D(sheetUV1.x, sheetUV1.y, u.worldParams.x ^ 0x31A9u, 2) * 0.5 + 0.5;
       let s2 = noise2D(sheetUV2.x, sheetUV2.y, u.worldParams.x ^ 0x74C3u) * 0.5 + 0.5;
-      let gritStreak = pow(smoothstep(0.48, 0.94, s2), 2.2) * (0.55 + 0.45 * s1);
+      let gritStreak = pow(max(1e-5, smoothstep(0.48, 0.94, s2)), 2.2) * (0.55 + 0.45 * s1);
       let dustCol = mix(u.fogColor.rgb * 0.92, u.skyHorizon.rgb * 1.12, s1);
       let curtainAmt = dustEnv * (depthMask * (0.26 + 0.24 * s1) + nearMask * gritStreak * 0.26);
       hdr = mix(hdr, dustCol, clamp(curtainAmt, 0.0, 0.62));
@@ -12588,7 +12592,7 @@ fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
       var strikeGlare: f32 = 0.0;
       if (strikeDist > 1.0 && strikeDist < 240.0) {
         let sDir = toStrike / strikeDist;
-        let align = max(0.0, dot(viewDir, sDir));
+        let align = max(1e-5, dot(viewDir, sDir));
         let prox = 1.0 - smoothstep(25.0, 210.0, strikeDist);
         strikeGlare = (pow(align, 7.0) * 0.26 + pow(align, 28.0) * 0.34) * (0.35 + 0.65 * prox);
       }

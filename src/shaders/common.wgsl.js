@@ -404,7 +404,7 @@ fn evalSkyBackdrop(dir: vec3<f32>, u: GlobalUniforms, cel: CelestialUniforms) ->
     }
   }
   if (dustEnv > 0.01) {
-    let dustBand = smoothstep(0.62, -0.04, dir.y) * dustEnv * 0.78;
+    let dustBand = (1.0 - smoothstep(-0.04, 0.62, dir.y)) * dustEnv * 0.78;
     let dustBackdrop = mix(u.fogColor.rgb, u.skyHorizon.rgb, 0.34);
     baseSky = mix(baseSky, dustBackdrop, dustBand);
   }
