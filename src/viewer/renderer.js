@@ -210,6 +210,16 @@ fn vs_mesh(v: MeshVSIn) -> MeshVSOut {
     } else {
       localP.y = localP.y + bob * 0.72;
     }
+  } else if (animMode == 15u) {
+    // VOLTAIC_ARC
+    if (aw > 0.02) {
+      let snapT = floor(t * 24.0);
+      let jx = sin(snapT * 19.7 + localP.y * 3.8) * 0.14 * aw;
+      let jz = cos(snapT * 23.3 + localP.y * 4.3) * 0.14 * aw;
+      let arcW = 0.80 + 0.36 * abs(sin(snapT * 11.3));
+      localP.x = localP.x * arcW + jx;
+      localP.z = localP.z * arcW + jz;
+    }
   }
 
   let rootShade = clamp(abs(v.pos.y) * 0.55 + 0.28, 0.22, 1.0);

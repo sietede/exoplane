@@ -720,6 +720,10 @@ class ObjectCatalogApp {
         metrics.push({ label: 'Grid Chance', val: `${fmtPct(rule.cellSpawnChance, 0)} / ${rule.cellSizeMeters} m` });
         metrics.push({ label: 'Scale', val: `${fmtNum(rule.scaleMin, 2)}–${fmtNum(rule.scaleMax, 2)}×` });
         metrics.push({ label: 'Glow', val: fmtNum(rule.glow, 2) });
+      } else if (rule.kind === 'dynamic') {
+        metrics.push({ label: 'Scale', val: `${fmtNum(rule.scaleMin, 2)}–${fmtNum(rule.scaleMax, 2)}×` });
+        metrics.push({ label: 'Habitat', val: rule.habitat });
+        metrics.push({ label: 'Glow', val: fmtNum(rule.glow, 2) });
       }
 
       const hexA = rgb01ToHex(rule.colorA);

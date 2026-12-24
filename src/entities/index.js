@@ -15,6 +15,7 @@ import arcWisp from './arc-wisp.js';
 import ashDrifter from './ash-drifter.js';
 import dustWisp from './dust-wisp.js';
 import cinderEmber from './cinder-ember.js';
+import voltaicBolt from './voltaic-bolt.js';
 
 import { REGISTERED_BIOMES, evalBiomeBlend } from '../biomes/index.js';
 import { REGISTERED_EFFECTS, evalEffectBlend } from '../effects/index.js';
@@ -32,6 +33,7 @@ export const REGISTERED_ENTITIES = [
   ashDrifter,
   dustWisp,
   cinderEmber,
+  voltaicBolt,
 ];
 
 const ENTITY_MAP = new Map(REGISTERED_ENTITIES.map((e) => [e.id, e]));

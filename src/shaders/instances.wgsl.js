@@ -85,10 +85,10 @@ fn evalInstanceTransform(v: VSIn, instIdx: u32, forShadow: bool) -> InstTransfor
   var scale = inst.posScale.w * outerFade;
 
   if (forShadow) {
-    // Tiny glowing dust motes, sandstorm streaks, and falling embers never cast opaque shadows
-    if (animMode == 5u || animMode == 11u || animMode == 13u) {
+    // Tiny glowing dust motes, sandstorm streaks, falling embers, and electric bolts never cast opaque shadows
+    if (animMode == 5u || animMode == 11u || animMode == 13u || (animMode == 15u && inst.colorGlow.w > 3.8)) {
       scale = 0.0;
-    } else if (animMode >= 3u && animMode != 10u && animMode != 12u) {
+    } else if (animMode >= 3u && animMode != 10u && animMode != 12u && animMode != 15u) {
       // Flying critters cast sleek proportional shadows nearby that diffuse smoothly when viewed from high altitude
       let highFade = 1.0 - smoothstep(75.0, 135.0, camDist);
       scale = scale * 0.60 * highFade;
@@ -279,6 +279,21 @@ fn evalInstanceTransform(v: VSIn, instIdx: u32, forShadow: bool) -> InstTransfor
       localP.y = localP.y + bob * 0.72;
     }
   }
+  // Animation Mode 15: High-frequency crackling electrical arcs & lightning bolts
+  else if (animMode == 15u) {
+    if (aw > 0.02) {
+      if (forShadow) {
+        localP = vec3<f32>(0.0);
+      } else {
+        let snapT = floor(t * 28.0 + phase * 5.0);
+        let jx = sin(snapT * 19.7 + localP.y * 3.8 + phase) * 0.16 * aw;
+        let jz = cos(snapT * 23.3 + localP.y * 4.3 + phase * 1.7) * 0.16 * aw;
+        let arcWidth = 0.78 + 0.42 * abs(sin(snapT * 11.3 + phase));
+        localP.x = localP.x * arcWidth + jx;
+        localP.z = localP.z * arcWidth + jz;
+      }
+    }
+  }
 
   localP = rotY(rotX(rotZ(localP, bankRoll), pitch), yaw) * scale;
   localN = normalize(rotY(rotX(rotZ(localN, bankRoll), pitch), yaw));
@@ -386,15 +401,26 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
     }
   }
 
-  let baseLit = baseAlbedo * (directTerm + ambient + vec3<f32>(0.55, 0.65, 1.15) * (u.effectWindAndFlash.w * 0.95)) + u.sunTint.rgb * spec + rim;
+  var flashLight = vec3<f32>(0.55, 0.65, 1.15) * (u.effectWindAndFlash.w * 0.95);
+  if (u.effectWindAndFlash.w > 0.01) {
+    let toStrike = u.effectElectric.xyz - in.relPos;
+    let sDistSq = dot(toStrike, toStrike);
+    let sAtten = 1.0 / (1.0 + sDistSq * 0.00055);
+    let sDir = toStrike / max(sqrt(sDistSq), 0.5);
+    let sWrap = max(0.20, (dot(nrm, sDir) + 0.35) / 1.35);
+    flashLight = flashLight + vec3<f32>(0.90, 1.05, 1.85) * (u.effectWindAndFlash.w * sAtten * sWrap * 2.4);
+  }
+  let baseLit = baseAlbedo * (directTerm + ambient + flashLight) + u.sunTint.rgb * spec + rim;
 
-  // Saturated hue-preserving bioluminescent glow (shines vividly in shadows and at night!)
+  // Saturated hue-preserving bioluminescent & electrical plasma glow (shines vividly in shadows and at night!)
   let glowMask = pow(max(1e-5, in.glowInfo.x), 2.15);
   let pulse = 0.86 + 0.14 * sin(u.cameraLocal.w * 2.0 + in.relPos.x * 0.22);
   let nightLift = 1.0 + cel.env.z * 0.30;
-  let glowIntensity = min(in.glowInfo.y, 2.2) * 0.62 * nightLift;
-  let vividTint = pow(max(in.color, vec3<f32>(0.02)), vec3<f32>(1.18));
-  let emissive = vividTint * (glowMask * glowIntensity * pulse);
+  let flashSurge = select(1.0, 1.0 + u.effectWindAndFlash.w * 0.95, in.glowInfo.y > 2.6);
+  let glowIntensity = min(in.glowInfo.y, 6.0) * 0.62 * nightLift * flashSurge;
+  let vividTint = pow(max(in.color, vec3<f32>(0.02)), vec3<f32>(1.15));
+  let hotCore = select(vec3<f32>(0.0), vec3<f32>(0.92, 0.96, 1.00) * ((in.glowInfo.y - 3.6) * 0.65), in.glowInfo.y > 3.6);
+  let emissive = (vividTint * glowIntensity + hotCore) * (glowMask * pulse);
 
   var color = baseLit * (1.0 - glowMask * 0.36) + emissive;
   color = applyAerialFog(color, dist, viewDir, in.worldY, u, cel);

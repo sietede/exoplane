@@ -430,13 +430,17 @@ fn shadeTerrain(in: VSOut, relPos: vec3<f32>, toCam: vec3<f32>, dist: f32) -> ve
     let sSlice = smoothstep(0.20, 0.56, sgTanLen / sgLen) * smoothstep(0.26, 0.70, sgTanLen);
     let ds = abs(fs) / max(sgTanLen, 0.32);
     let aaS = dist * (1.35 / max(u.screenParams.y, 480.0)) * 0.24;
-    let seamCore = (1.0 - smoothstep(0.007, 0.022 + aaS * 1.7, ds)) * (0.022 / (0.022 + aaS * 1.7));
-    let seamHalo = (1.0 - smoothstep(0.014, 0.068 + aaS * 2.4, ds)) * (0.068 / (0.068 + aaS * 2.4));
-    let seamLine = (seamCore * 1.05 + seamHalo * 0.32) * sSlice * (1.0 - cragCavity * 0.58);
-    let seamPulse = 0.72 + 0.28 * sin(u.cameraLocal.w * 3.4 + qs.y * 1.6 + qs.x * 1.1);
-    effEmissive = effEmissive + in.effEmissiveAndStr.rgb * (seamLine * seamW * in.effEmissiveAndStr.w * seamPulse);
+    let seamCore = (1.0 - smoothstep(0.008, 0.028 + aaS * 1.7, ds)) * (0.028 / (0.028 + aaS * 1.7));
+    let seamHalo = (1.0 - smoothstep(0.016, 0.082 + aaS * 2.4, ds)) * (0.082 / (0.082 + aaS * 2.4));
+    let seamLine = (seamCore * 1.18 + seamHalo * 0.38) * sSlice * (1.0 - cragCavity * 0.48);
+    let snapElec = floor(u.cameraLocal.w * 14.0);
+    let elecCrackle = 0.72 + 0.28 * sin(u.cameraLocal.w * 4.2 + qs.y * 1.8 + qs.x * 1.3)
+      + 0.35 * u.effectElectric.w * pow(0.5 + 0.5 * sin(snapElec * 7.1 + qs.x * 5.2 - qs.z * 4.7), 6.0);
+    let elecSurge = 1.0 + u.effectWindAndFlash.w * 2.35;
+    let seamCol = mix(in.effEmissiveAndStr.rgb, vec3<f32>(0.85, 0.96, 1.00), clamp(u.effectWindAndFlash.w * 0.75 + seamCore * 0.30, 0.0, 0.85));
+    effEmissive = effEmissive + seamCol * (seamLine * seamW * in.effEmissiveAndStr.w * elecCrackle * elecSurge);
     if (in.effColorAAndRough.w >= 0.0) {
-      effRoughness = mix(effRoughness, in.effColorAAndRough.w, seamW * exposed * 0.72);
+      effRoughness = mix(effRoughness, in.effColorAAndRough.w, seamW * exposed * 0.78);
     }
   }
 
@@ -496,11 +500,21 @@ fn shadeTerrain(in: VSOut, relPos: vec3<f32>, toCam: vec3<f32>, dist: f32) -> ve
     }
   }
 
-  // Momentary Voltaic Squall sheet-lightning illumination across upward/exposed terrain
+  // Momentary Voltaic Squall sheet-lightning + localized 3D bolt strike point illumination
   let flash = u.effectWindAndFlash.w;
   if (flash > 0.01) {
     let flashNdl = max(0.15, bumpN.y * 0.7 + 0.3);
-    directLight = directLight + vec3<f32>(0.68, 0.78, 1.35) * (flash * flashNdl * caveSunMask * 1.45);
+    directLight = directLight + vec3<f32>(0.68, 0.78, 1.35) * (flash * flashNdl * caveSunMask * 1.35);
+    let toStrike = u.effectElectric.xyz - relPos;
+    let sDistSq = dot(toStrike, toStrike);
+    let sAtten = 1.0 / (1.0 + sDistSq * 0.00045);
+    let sDir = toStrike / max(sqrt(sDistSq), 0.5);
+    let sNdl = max(0.0, dot(bumpN, sDir));
+    let strikeCol = vec3<f32>(0.85, 0.98, 1.80) * (flash * sAtten * caveSunMask);
+    directLight = directLight + strikeCol * (sNdl * 3.8 + 0.55);
+    let sHalf = normalize(sDir - viewDir);
+    let sSpec = pow(max(1e-5, dot(bumpN, sHalf)), specPow) * (1.0 - effRoughness * 0.80) * 1.45;
+    specLight = specLight + strikeCol * sSpec;
   }
 
   // Hemisphere Sky + Ground Bounce Light (natural shadows outdoors, moody dark interiors in caves)

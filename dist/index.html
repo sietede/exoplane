@@ -2622,38 +2622,38 @@ __exp.default = {
   floraSuppress: 0.15,
 
   atmosphere: {
-    skyZenith: [0.44, 0.28, 0.14],
-    skyHorizon: [0.84, 0.56, 0.28],
-    fogColor: [0.74, 0.48, 0.24],
-    skyBlend: 0.72,
-    fogBlend: 0.82,
-    fogDensityMult: 2.35,
-    fogRangeScale: 0.58,
-    sunTint: [1.0, 0.78, 0.48],
-    sunBlend: 0.65,
-    ambientSky: [0.56, 0.38, 0.22],
-    ambientGround: [0.34, 0.21, 0.11],
-    ambientBlend: 0.65,
-    cloudCoverBoost: 0.55,
-    dustHaze: 0.90,
+    skyZenith: [0.48, 0.30, 0.14],
+    skyHorizon: [0.88, 0.58, 0.28],
+    fogColor: [0.80, 0.52, 0.25],
+    skyBlend: 0.94,
+    fogBlend: 0.96,
+    fogDensityMult: 6.80,
+    fogRangeScale: 0.34,
+    sunTint: [1.0, 0.76, 0.44],
+    sunBlend: 0.85,
+    ambientSky: [0.62, 0.41, 0.22],
+    ambientGround: [0.38, 0.23, 0.11],
+    ambientBlend: 0.82,
+    cloudCoverBoost: 0.88,
+    dustHaze: 1.00,
     ashHaze: 0.0,
     gravAurora: 0.0,
     lightningRate: 0.0,
-    postTint: [0.95, 0.66, 0.32],
-    vignette: 0.42,
+    postTint: [0.96, 0.64, 0.30],
+    vignette: 0.54,
   },
 
   flight: {
-    windPush: 3.4,
-    turbulence: 1.65,
+    windPush: 4.2,
+    turbulence: 2.05,
     buoyancy: 0.0,
   },
 
   audio: {
-    stormWindGain: 0.095,
-    stormWindCutoff: 780,
+    stormWindGain: 0.115,
+    stormWindCutoff: 840,
     droneDetune: -0.04,
-    subRumble: 0.04,
+    subRumble: 0.055,
     crackleRate: 0.0,
     choirResonanceRate: 0.0,
     oozePulse: 0.0,
@@ -2666,14 +2666,14 @@ __exp.default = {
     {
       id: 'dustWisp',
       habitat: 'air',
-      density: 0.46,
-      scaleMin: 0.75,
-      scaleMax: 1.85,
-      colorA: [0.86, 0.60, 0.30],
-      colorB: [1.00, 0.78, 0.46],
-      glow: 0.45,
-      speed: 2.2,
-      orbitRadius: 14.0,
+      density: 0.92,
+      scaleMin: 0.95,
+      scaleMax: 2.55,
+      colorA: [0.84, 0.56, 0.26],
+      colorB: [1.00, 0.76, 0.44],
+      glow: 0.38,
+      speed: 2.8,
+      orbitRadius: 18.0,
     },
   ],
 
@@ -3035,67 +3035,67 @@ __exp.default = {
   },
 
   surface: {
-    mode: 3, // Subtle ionized ridge/crevice sheen
-    strength: 0.42,
-    colorA: [0.10, 0.09, 0.22],
-    colorB: [0.54, 0.42, 1.00],
-    roughness: 0.26, // Rain-slick damp sheen
+    mode: 3, // Ionized crackling ridge/crevice seams + rain-slick sheen
+    strength: 0.68,
+    colorA: [0.10, 0.09, 0.24],
+    colorB: [0.56, 0.48, 1.00],
+    roughness: 0.20, // Rain-slick damp sheen catching lightning flashes
     oozeSpeed: 0.0,
-    emissiveColor: [0.64, 0.56, 1.00],
-    emissiveStrength: 0.95,
+    emissiveColor: [0.62, 0.68, 1.00],
+    emissiveStrength: 1.65,
   },
 
   floraSuppress: 0.10,
 
   atmosphere: {
-    skyZenith: [0.03, 0.04, 0.13],
-    skyHorizon: [0.14, 0.16, 0.34],
-    fogColor: [0.10, 0.12, 0.26],
-    skyBlend: 0.78,
-    fogBlend: 0.72,
-    fogDensityMult: 1.75,
-    fogRangeScale: 0.74,
-    sunTint: [0.64, 0.72, 1.00],
-    sunBlend: 0.65,
-    ambientSky: [0.14, 0.17, 0.34],
-    ambientGround: [0.05, 0.06, 0.14],
-    ambientBlend: 0.70,
-    cloudCoverBoost: 0.92,
+    skyZenith: [0.025, 0.035, 0.12],
+    skyHorizon: [0.13, 0.15, 0.34],
+    fogColor: [0.09, 0.11, 0.26],
+    skyBlend: 0.84,
+    fogBlend: 0.78,
+    fogDensityMult: 2.25,
+    fogRangeScale: 0.62,
+    sunTint: [0.64, 0.74, 1.00],
+    sunBlend: 0.72,
+    ambientSky: [0.14, 0.17, 0.35],
+    ambientGround: [0.05, 0.06, 0.15],
+    ambientBlend: 0.74,
+    cloudCoverBoost: 0.96,
     dustHaze: 0.0,
     ashHaze: 0.0,
-    gravAurora: 0.15,
+    gravAurora: 0.18,
     lightningRate: 1.0,
-    postTint: [0.62, 0.68, 1.00],
-    vignette: 0.34,
+    postTint: [0.58, 0.68, 1.00],
+    vignette: 0.36,
   },
 
   flight: {
-    windPush: 2.1,
-    turbulence: 1.25,
+    windPush: 2.4,
+    turbulence: 1.45,
     buoyancy: 0.0,
   },
 
   audio: {
-    stormWindGain: 0.065,
-    stormWindCutoff: 620,
+    stormWindGain: 0.075,
+    stormWindCutoff: 650,
     droneDetune: -0.05,
-    subRumble: 0.10,
-    crackleRate: 1.0,
+    subRumble: 0.12,
+    crackleRate: 1.35,
     choirResonanceRate: 0.0,
     oozePulse: 0.0,
-    harmonicShimmer: 0.18,
+    harmonicShimmer: 0.22,
   },
 
   props: [
     {
       id: 'voltaicSpire',
       placement: 'ground',
-      density: 0.24,
-      scaleMin: 0.85,
-      scaleMax: 2.55,
-      colorA: [0.22, 0.20, 0.44],
-      colorB: [0.62, 0.76, 1.00],
-      glow: 2.35,
+      density: 0.52,
+      scaleMin: 1.10,
+      scaleMax: 3.30,
+      colorA: [0.22, 0.20, 0.46],
+      colorB: [0.64, 0.82, 1.00],
+      glow: 3.20,
     },
   ],
 
@@ -3103,24 +3103,36 @@ __exp.default = {
     {
       id: 'arcWisp',
       habitat: 'air',
-      density: 0.12,
-      scaleMin: 0.45,
-      scaleMax: 1.05,
-      colorA: [0.58, 0.48, 1.00],
-      colorB: [0.46, 0.94, 1.00],
-      glow: 3.0,
-      speed: 1.75,
-      orbitRadius: 12.0,
+      density: 0.38,
+      scaleMin: 0.65,
+      scaleMax: 1.45,
+      colorA: [0.58, 0.52, 1.00],
+      colorB: [0.46, 0.96, 1.00],
+      glow: 3.6,
+      speed: 2.1,
+      orbitRadius: 14.0,
     },
   ],
 
   statefulEntities: [
     {
       id: 'arcWisp',
-      weight: 1.8,
-      colorA: [0.62, 0.52, 1.00],
-      colorB: [0.48, 0.96, 1.00],
-      glow: 3.0,
+      weight: 3.4,
+      colorA: [0.62, 0.54, 1.00],
+      colorB: [0.48, 0.98, 1.00],
+      glow: 3.6,
+    },
+  ],
+
+  dynamicPhenomena: [
+    {
+      id: 'voltaicBolt',
+      habitat: 'air',
+      scaleMin: 0.5,
+      scaleMax: 13.5,
+      colorA: [0.76, 0.84, 1.00],
+      colorB: [0.54, 0.96, 1.00],
+      glow: 5.5,
     },
   ],
 };
@@ -3720,11 +3732,12 @@ function evaluateActiveEffects(effectBlend, baseAtm, time, daylight = 1.0) {
 
   return {
     atmosphere: outAtm,
-    fogRangeScale: Math.max(0.50, Math.min(1.10, fogRangeScale)),
+    fogRangeScale: Math.max(0.30, Math.min(1.10, fogRangeScale)),
     windDirX: effectBlend.dirX,
     windDirZ: effectBlend.dirZ,
     stormIntensity,
     lightningFlash,
+    lightningRate,
     cloudCoverBoost,
     gravAurora,
     ashHaze,
@@ -3831,6 +3844,7 @@ const ANIM_MODE = {
   GRAV_FLOAT: 12,
   EMBER_FALL: 13,
   ASTRAL_DRIFT: 14,
+  VOLTAIC_ARC: 15,
 };
 class MeshBuilder {
   constructor() {
@@ -4255,11 +4269,16 @@ function buildAshCairn() {
 
 function buildVoltaicSpire() {
   const m = new MeshBuilder();
-  // Jagged branched fulgurite lightning-rod spires with intensely ionized tips
-  m.addPrism( 0.00, -0.22,  0.00, 0.24, 3.15, 0.22, 5,  0.18, -0.10, 1.00, 0.06, 0.0);
-  m.addPrism( 0.16,  1.25, -0.08, 0.12, 1.45, 0.12, 4,  0.62,  0.26, 1.00, 0.55, 0.0);
-  m.addPrism(-0.14,  0.95,  0.12, 0.13, 1.55, 0.13, 4, -0.58,  0.34, 1.00, 0.50, 0.0);
-  m.addPrism(-0.28, -0.16, -0.22, 0.18, 1.75, 0.17, 5, -0.44, -0.36, 0.96, 0.05, 0.0);
+  // Jagged branched fulgurite lightning-rod spires with intensely ionized tips (anim=0 stays rooted)
+  m.addPrism( 0.00, -0.22,  0.00, 0.28, 3.65, 0.25, 5,  0.22, -0.12, 1.00, 0.08, 0.0);
+  m.addPrism( 0.18,  1.45, -0.09, 0.14, 1.70, 0.14, 4,  0.70,  0.28, 1.00, 0.55, 0.0);
+  m.addPrism(-0.16,  1.05,  0.14, 0.15, 1.80, 0.15, 4, -0.66,  0.38, 1.00, 0.50, 0.0);
+  m.addPrism(-0.30, -0.16, -0.24, 0.20, 2.05, 0.19, 5, -0.48, -0.40, 0.96, 0.08, 0.0);
+
+  // Live crackling St. Elmo's fire discharge arcs dancing off the ionized spire tips (anim=0.85..1.0)
+  m.addPrism( 0.22,  3.25, -0.12, 0.06, 1.35, 0.06, 4, -0.42,  0.34, 1.00, 0.95, 0.95);
+  m.addPrism( 0.86,  2.95,  0.18, 0.05, 1.05, 0.05, 4,  0.32, -0.48, 1.00, 0.92, 0.90);
+  m.addPrism(-0.80,  2.65,  0.50, 0.05, 1.10, 0.05, 4, -0.28, -0.36, 1.00, 0.92, 0.90);
   return m.build();
 }
 function registerAllProps(meshRegistry) {
@@ -4275,7 +4294,7 @@ function registerAllProps(meshRegistry) {
   meshRegistry.register('slimeDrip',      ANIM_MODE.CEILING_SWAY,  buildSlimeDrip);
   meshRegistry.register('floatingShard',  ANIM_MODE.GRAV_FLOAT,    buildFloatingShard);
   meshRegistry.register('ashCairn',       ANIM_MODE.STATIC,        buildAshCairn);
-  meshRegistry.register('voltaicSpire',   ANIM_MODE.STATIC,        buildVoltaicSpire);
+  meshRegistry.register('voltaicSpire',   ANIM_MODE.VOLTAIC_ARC,   buildVoltaicSpire);
 }
 
 __exp.registerAllProps = registerAllProps;
@@ -5346,22 +5365,33 @@ __exp.default = {
 
   buildMesh() {
     const m = new MeshBuilder();
-    // Sleek crossed aerodynamic ribbon planes aligned along +Z (wind direction)
-    const len = 1.65;
-    const w = 0.085;
-    const h0 = m.addVertex( 0,  0,  len, 0, 1, 0, 0.35, 1.0);
-    const h1 = m.addVertex(-w,  0,  0.2, 0, 1, 0, 0.55, 0.7);
-    const h2 = m.addVertex( w,  0,  0.2, 0, 1, 0, 0.55, 0.7);
-    const h3 = m.addVertex( 0,  0, -len, 0, 1, 0, 0.20, 0.4);
-    m.addTri(h0, h1, h2);
-    m.addTri(h1, h3, h2);
+    // Clustered wind-sheared sandstorm ribbons + grit wisps aligned along +Z (wind direction)
+    const addRibbon = (ox, oy, oz, len, w, tilt) => {
+      const ct = Math.cos(tilt);
+      const st = Math.sin(tilt);
+      const wx = w * ct;
+      const wy = w * st;
+      const h0 = m.addVertex(ox,        oy,        oz + len,         0, 1, 0, 0.28, 1.0);
+      const h1 = m.addVertex(ox - wx,   oy - wy,   oz + len * 0.14,  0, 1, 0, 0.52, 0.75);
+      const h2 = m.addVertex(ox + wx,   oy + wy,   oz + len * 0.14,  0, 1, 0, 0.52, 0.75);
+      const h3 = m.addVertex(ox,        oy,        oz - len,         0, 1, 0, 0.18, 0.35);
+      m.addTri(h0, h1, h2);
+      m.addTri(h1, h3, h2);
 
-    const v0 = m.addVertex(0,  0,  len, 1, 0, 0, 0.35, 1.0);
-    const v1 = m.addVertex(0, -w,  0.2, 1, 0, 0, 0.55, 0.7);
-    const v2 = m.addVertex(0,  w,  0.2, 1, 0, 0, 0.55, 0.7);
-    const v3 = m.addVertex(0,  0, -len, 1, 0, 0, 0.20, 0.4);
-    m.addTri(v0, v1, v2);
-    m.addTri(v1, v3, v2);
+      const vx = -w * st;
+      const vy =  w * ct;
+      const v0 = m.addVertex(ox,        oy,        oz + len,         1, 0, 0, 0.28, 1.0);
+      const v1 = m.addVertex(ox - vx,   oy - vy,   oz + len * 0.14,  1, 0, 0, 0.52, 0.75);
+      const v2 = m.addVertex(ox + vx,   oy + vy,   oz + len * 0.14,  1, 0, 0, 0.52, 0.75);
+      const v3 = m.addVertex(ox,        oy,        oz - len,         1, 0, 0, 0.18, 0.35);
+      m.addTri(v0, v1, v2);
+      m.addTri(v1, v3, v2);
+    };
+
+    // Main sweeping sand-veil ribbon + two staggered companion grit streaks
+    addRibbon( 0.00,  0.00,  0.00, 2.45, 0.22, 0.00);
+    addRibbon( 0.72,  0.34, -0.65, 1.65, 0.14, 0.42);
+    addRibbon(-0.68, -0.28,  0.52, 1.50, 0.12, -0.35);
 
     return m.build();
   },
@@ -5397,8 +5427,131 @@ __exp.default = {
 
 
 },
-/* src/world/density.js */
+/* src/entities/voltaic-bolt.js */
 29: (__req, __exp) => {
+// Phenomenon Mesh Plugin: 3D Forked Voltaic Lightning Bolt & Static Arc
+// Jagged multi-branching electrical plasma discharge rendered dynamically during Voltaic Squalls
+// both as towering cloud-to-ground lightning strikes and close-range crackling air-to-air static arcs.
+const { MeshBuilder, ANIM_MODE } = __req(16);
+
+function addJaggedBranch(m, points, baseRadius, tipRadius, baseAnim = 0.0) {
+  const segs = 4;
+  for (let i = 0; i < points.length - 1; i++) {
+    const p0 = points[i];
+    const p1 = points[i + 1];
+    const t0 = i / Math.max(1, points.length - 1);
+    const t1 = (i + 1) / Math.max(1, points.length - 1);
+    const r0 = baseRadius + (tipRadius - baseRadius) * t0;
+    const r1 = baseRadius + (tipRadius - baseRadius) * t1;
+    const a0 = Math.min(1.0, baseAnim + t0 * (1.0 - baseAnim));
+    const a1 = Math.min(1.0, baseAnim + t1 * (1.0 - baseAnim));
+
+    const dx = p1[0] - p0[0];
+    const dy = p1[1] - p0[1];
+    const dz = p1[2] - p0[2];
+    const len = Math.hypot(dx, dy, dz) || 1.0;
+    const tx = dx / len, ty = dy / len, tz = dz / len;
+
+    // Construct an orthonormal cross-section frame around segment tangent
+    const refX = Math.abs(ty) < 0.9 ? 0 : 1;
+    const refY = Math.abs(ty) < 0.9 ? 1 : 0;
+    const refZ = 0;
+    let ux = ty * refZ - tz * refY;
+    let uy = tz * refX - tx * refZ;
+    let uz = tx * refY - ty * refX;
+    const uLen = Math.hypot(ux, uy, uz) || 1.0;
+    ux /= uLen; uy /= uLen; uz /= uLen;
+    const vx = ty * uz - tz * uy;
+    const vy = tz * ux - tx * uz;
+    const vz = tx * uy - ty * ux;
+
+    const ring0 = [];
+    const ring1 = [];
+    for (let s = 0; s < segs; s++) {
+      const ang = (s / segs) * Math.PI * 2 + 0.39;
+      const ca = Math.cos(ang);
+      const sa = Math.sin(ang);
+      const nx = ux * ca + vx * sa;
+      const ny = uy * ca + vy * sa;
+      const nz = uz * ca + vz * sa;
+      ring0.push(m.addVertex(p0[0] + nx * r0, p0[1] + ny * r0, p0[2] + nz * r0, nx, ny, nz, 1.0, a0));
+      ring1.push(m.addVertex(p1[0] + nx * r1, p1[1] + ny * r1, p1[2] + nz * r1, nx, ny, nz, 1.0, a1));
+    }
+    for (let s = 0; s < segs; s++) {
+      const sn = (s + 1) % segs;
+      m.addQuad(ring0[s], ring0[sn], ring1[sn], ring1[s]);
+    }
+  }
+}
+__exp.default = {
+  id: 'voltaicBolt',
+  habitat: 'air',
+  ambientAnimMode: ANIM_MODE.VOLTAIC_ARC,
+  statefulAnimMode: ANIM_MODE.VOLTAIC_ARC,
+
+  buildMesh() {
+    const m = new MeshBuilder();
+
+    // Primary jagged lightning channel rising 10.0 units from strike point (y=0) toward cloud deck (y=10)
+    const trunk = [
+      [ 0.00,  0.00,  0.00],
+      [ 0.14,  0.72, -0.09],
+      [-0.18,  1.58,  0.14],
+      [ 0.24,  2.42,  0.22],
+      [-0.08,  3.35, -0.16],
+      [-0.34,  4.28,  0.12],
+      [ 0.19,  5.25, -0.24],
+      [ 0.36,  6.22,  0.16],
+      [-0.15,  7.25,  0.28],
+      [ 0.22,  8.30, -0.14],
+      [-0.08,  9.20,  0.08],
+      [ 0.06, 10.00, -0.04],
+    ];
+    addJaggedBranch(m, trunk, 0.145, 0.065, 0.08);
+
+    // Fork 1: dramatic mid-high downward-splitting leader
+    addJaggedBranch(m, [
+      [ 0.36, 6.22,  0.16],
+      [ 0.84, 5.45,  0.52],
+      [ 1.32, 4.55,  0.24],
+      [ 1.66, 3.65,  0.62],
+    ], 0.082, 0.022, 0.45);
+
+    // Fork 2: opposing mid-altitude arc branch
+    addJaggedBranch(m, [
+      [-0.34, 4.28,  0.12],
+      [-0.92, 3.55, -0.34],
+      [-1.36, 2.75, -0.10],
+      [-1.72, 1.98, -0.46],
+    ], 0.078, 0.020, 0.40);
+
+    // Fork 3: high cloud-feeder tendril
+    addJaggedBranch(m, [
+      [-0.15, 7.25,  0.28],
+      [-0.68, 7.95,  0.68],
+      [-1.18, 8.75,  0.42],
+    ], 0.068, 0.020, 0.65);
+
+    // Fork 4: low-altitude ground-strike splash fork
+    addJaggedBranch(m, [
+      [ 0.24, 2.42,  0.22],
+      [ 0.66, 1.62, -0.28],
+      [ 0.96, 0.85, -0.08],
+    ], 0.064, 0.018, 0.25);
+
+    // Impact plasma corona prongs right at the strike base
+    addJaggedBranch(m, [[0.0, 0.05, 0.0], [ 0.52, 0.32,  0.34]], 0.070, 0.015, 0.20);
+    addJaggedBranch(m, [[0.0, 0.05, 0.0], [-0.48, 0.28,  0.38]], 0.070, 0.015, 0.20);
+    addJaggedBranch(m, [[0.0, 0.05, 0.0], [ 0.12, 0.30, -0.56]], 0.070, 0.015, 0.20);
+
+    return m.build();
+  },
+};
+
+
+},
+/* src/world/density.js */
+30: (__req, __exp) => {
 // Exact CPU mirror of WGSL grounded 3D terrain SDF density + macro heightfield.
 // Drives zero-memory 6-DOF sliding collision, safe spawning, structure placement,
 // cave acoustics, and stateful SDF-aware creatures.
@@ -5618,7 +5771,7 @@ function findSafeSpawnY(x, z, seed) {
 __exp.blendTerrainParams = blendTerrainParams; __exp.evalMacroHeightWithParams = evalMacroHeightWithParams; __exp.evalMacroHeight = evalMacroHeight; __exp.evalDensity = evalDensity; __exp.evalDensityNormal = evalDensityNormal; __exp.evalCaveEnclosure = evalCaveEnclosure; __exp.findSurfaceY = findSurfaceY; __exp.findSafeSpawnY = findSafeSpawnY;
 },
 /* src/entities/index.js */
-30: (__req, __exp) => {
+31: (__req, __exp) => {
 // Entity Registry & Hybrid Stateful Creature Simulator.
 // To add a new animal/entity: create src/entities/<name>.js and add it to REGISTERED_ENTITIES.
 // Layer 1 (GPU-ambient) scatters thousands of instances in chunk-scatter.wgsl.js.
@@ -5635,9 +5788,10 @@ const arcWisp = __req(25).default;
 const ashDrifter = __req(26).default;
 const dustWisp = __req(27).default;
 const cinderEmber = __req(28).default;
+const voltaicBolt = __req(29).default;
 const { REGISTERED_BIOMES, evalBiomeBlend } = __req(8);
 const { REGISTERED_EFFECTS, evalEffectBlend } = __req(15);
-const { evalDensity, evalDensityNormal, evalMacroHeight } = __req(29);
+const { evalDensity, evalDensityNormal, evalMacroHeight } = __req(30);
 const REGISTERED_ENTITIES = [
   jellyFloater,
   skyRay,
@@ -5650,6 +5804,7 @@ const REGISTERED_ENTITIES = [
   ashDrifter,
   dustWisp,
   cinderEmber,
+  voltaicBolt,
 ];
 
 const ENTITY_MAP = new Map(REGISTERED_ENTITIES.map((e) => [e.id, e]));
@@ -5896,7 +6051,7 @@ class StatefulEntityPool {
 __exp.REGISTERED_ENTITIES = REGISTERED_ENTITIES; __exp.registerAllEntities = registerAllEntities; __exp.StatefulEntityPool = StatefulEntityPool;
 },
 /* src/structures/index.js */
-31: (__req, __exp) => {
+32: (__req, __exp) => {
 // Isolated Procedural Structure & Landmark Registry + Sparse Deterministic POI Grid.
 // Biomes reference structure IDs in their `structures` array. Structures spawn cleanly
 // grounded on the terrain SDF and render through the shared instances GPU pipeline.
@@ -5904,7 +6059,7 @@ const { MeshBuilder, ANIM_MODE } = __req(16);
 const { STRUCTURE_CELL_SIZE, SEA_LEVEL } = __req(0);
 const { hash2i, hash3i, hashToFloat01 } = __req(1);
 const { REGISTERED_BIOMES, evalBiomeBlend } = __req(8);
-const { evalMacroHeight, evalDensity, findSurfaceY } = __req(29);
+const { evalMacroHeight, evalDensity, findSurfaceY } = __req(30);
 
 const MAX_PLACEMENT_ATTEMPTS = 8;
 const CELL_CACHE_LIMIT = 256;
@@ -6427,7 +6582,7 @@ function gatherNearbyStructures(
 __exp.registerAllStructures = registerAllStructures; __exp.gatherNearbyStructures = gatherNearbyStructures;
 },
 /* src/shaders/common.wgsl.js */
-32: (__req, __exp) => {
+33: (__req, __exp) => {
 // Shared WGSL structs, integer lattice hashes, 2D/3D noise, Rendezvous Power-Voronoi,
 // grounded 3D SDF density, and atmospheric fog helpers.
 // Exact mathematical mirror of src/seed.js, src/biomes/index.js, and src/world/density.js.
@@ -6498,6 +6653,7 @@ struct GlobalUniforms {
   effectWindAndFlash: vec4<f32>, // xy = world wind/drift dir, z = stormIntensity, w = lightningFlash
   effectSkyAndPost: vec4<f32>,   // x = cloudCoverBoost, y = gravAurora, z = ashHaze, w = dustHaze
   effectTint: vec4<f32>,         // rgb = atmospheric post tint, w = vignetteStrength
+  effectElectric: vec4<f32>,     // xyz = active strike relPos, w = lightningRate (0..1)
 };
 
 struct BiomeGpuData {
@@ -6790,6 +6946,7 @@ fn evalSkyBackdrop(dir: vec3<f32>, u: GlobalUniforms, cel: CelestialUniforms) ->
   if (dir.y < 0.0) {
     baseSky = mix(u.skyHorizon.rgb, u.fogColor.rgb * 0.78, smoothstep(0.0, -0.25, dir.y));
   }
+  let dustEnv = u.effectSkyAndPost.w * (1.0 - u.skyZenith.w * 0.85);
   let twilight = cel.env.y;
   if (MAX_SUNS > 0u) {
     let sunCount = min(cel.counts.x, MAX_SUNS);
@@ -6802,10 +6959,15 @@ fn evalSkyBackdrop(dir: vec3<f32>, u: GlobalUniforms, cel: CelestialUniforms) ->
       let skyVis = smoothstep(-0.08, 0.04, sDir.y) * sPower;
       let twilightVis = smoothstep(-0.16, 0.06, sDir.y) * sPower;
       let sDot = max(1e-5, dot(dir, sDir));
-      let mieWide = pow(sDot, 5.5) * (0.22 + twilight * 0.26) * twilightVis;
-      let mieTight = pow(sDot, 52.0) * 0.70 * skyVis;
+      let mieWide = pow(sDot, 5.5) * (0.22 + twilight * 0.26 + dustEnv * 0.16) * twilightVis;
+      let mieTight = pow(sDot, 52.0) * 0.70 * skyVis * (1.0 - dustEnv * 0.86);
       baseSky = baseSky + sCol * (mieWide + mieTight);
     }
+  }
+  if (dustEnv > 0.01) {
+    let dustBand = smoothstep(0.62, -0.04, dir.y) * dustEnv * 0.78;
+    let dustBackdrop = mix(u.fogColor.rgb, u.skyHorizon.rgb, 0.34);
+    baseSky = mix(baseSky, dustBackdrop, dustBand);
   }
   return baseSky;
 }
@@ -6821,19 +6983,38 @@ fn applyAerialFog(
   let fogStart = u.fogParams.x;
   let fogEnd = u.fogParams.y;
   let fogDensity = u.fogParams.z;
+  let openAir = 1.0 - u.skyZenith.w * 0.85;
+  let dustEnv = u.effectSkyAndPost.w * openAir;
 
   // Height-modulated exponential aerial perspective + smooth dissolve reaching 1.0 at fogEnd
   let heightFactor = exp(-max(0.0, worldY - 10.0) * 0.0042);
   let expFog = 1.0 - exp(-max(0.0, dist - fogStart * 0.20) * fogDensity * (0.60 + 0.50 * heightFactor));
   let rangeFog = smoothstep(fogStart, fogEnd, dist);
   let dissolve = rangeFog * rangeFog * (1.8 - 0.8 * rangeFog);
-  let fogAmt = clamp(max(expFog * 0.72, dissolve), 0.0, 1.0);
+
+  // Turbulent sandstorm optical extinction: genuinely limits visibility inside Dust Maelstroms
+  var dustExt: f32 = 0.0;
+  var dustBillow: f32 = 0.5;
+  if (dustEnv > 0.01) {
+    let windDir = u.effectWindAndFlash.xy;
+    let t = u.cameraLocal.w;
+    let crossView = dot(viewDir.xz, vec2<f32>(-windDir.y, windDir.x));
+    let driftA = crossView * 4.2 + t * 0.95 + dist * 0.018;
+    let driftB = viewDir.y * 5.5 - t * 0.42 + dist * 0.011;
+    dustBillow = 0.5 + 0.5 * (sin(driftA + sin(driftB) * 1.15) * 0.62 + cos(driftA * 2.15 - driftB * 1.7 - t * 0.85) * 0.38);
+    let dustRate = (0.0145 + 0.0105 * dustBillow) * dustEnv * (0.72 + 0.42 * heightFactor);
+    dustExt = 1.0 - exp(-max(0.0, dist - 6.0) * dustRate);
+  }
+
+  let expCap = mix(0.72, 0.985, dustEnv);
+  let fogAmt = clamp(max(max(expFog * expCap, dustExt), dissolve), 0.0, 1.0);
 
   // Match exact sky gradient behind tall peaks so mountains dissolve invisibly instead of popping as silhouettes
   let skyBackdrop = evalSkyBackdrop(viewDir, u, cel);
   let sunDot = max(1e-5, dot(viewDir, normalize(u.sunDir.xyz)));
-  let mie = pow(sunDot, 5.0) * 0.50 + pow(sunDot, 24.0) * 0.40;
-  let nearFogColor = u.fogColor.rgb + u.sunTint.rgb * mie * 0.36 * (1.0 - u.skyZenith.w * 0.8);
+  let mie = pow(sunDot, 5.0) * 0.50 + pow(sunDot, 24.0) * 0.40 * (1.0 - dustEnv * 0.72);
+  let baseFogCol = mix(u.fogColor.rgb, mix(u.fogColor.rgb, u.skyHorizon.rgb, 0.24 + 0.22 * dustBillow), dustEnv * 0.82);
+  let nearFogColor = baseFogCol + u.sunTint.rgb * mie * (0.36 - dustEnv * 0.14) * (1.0 - u.skyZenith.w * 0.8);
   let skyMatchT = smoothstep(fogStart * 0.42, fogEnd * 0.94, dist);
   let finalFogColor = mix(nearFogColor, skyBackdrop, skyMatchT);
 
@@ -7310,9 +7491,9 @@ fn evalEffectBlendPacked(wx: f32, wz: f32, seed: u32, effectCount: u32) -> u32 {
 __exp.COMMON_WGSL = COMMON_WGSL; __exp.BIOME_EVAL_WGSL = BIOME_EVAL_WGSL; __exp.EFFECT_EVAL_WGSL = EFFECT_EVAL_WGSL;
 },
 /* src/shaders/chunk-density.wgsl.js */
-33: (__req, __exp) => {
+34: (__req, __exp) => {
 // Compute Pass 1: Evaluate 36x36x36 volumetric density + biome field into scratch buffer.
-const { COMMON_WGSL, BIOME_EVAL_WGSL, EFFECT_EVAL_WGSL } = __req(32);
+const { COMMON_WGSL, BIOME_EVAL_WGSL, EFFECT_EVAL_WGSL } = __req(33);
 const CHUNK_DENSITY_WGSL = /* wgsl */ `
 ${COMMON_WGSL}
 
@@ -7391,10 +7572,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 __exp.CHUNK_DENSITY_WGSL = CHUNK_DENSITY_WGSL;
 },
 /* src/shaders/chunk-surfacenets.wgsl.js */
-34: (__req, __exp) => {
+35: (__req, __exp) => {
 // Compute Passes 2 & 3: Surface Nets Vertex Placement + Seam-Free Quad/Triangle Emission.
 // Uses <= 6 storage buffers (strictly within WebGPU's guaranteed 8-per-stage default limit).
-const { COMMON_WGSL } = __req(32);
+const { COMMON_WGSL } = __req(33);
 const CHUNK_SURFACENETS_WGSL = /* wgsl */ `
 ${COMMON_WGSL}
 
@@ -7643,10 +7824,10 @@ fn buildQuads(@builtin(global_invocation_id) gid: vec3<u32>) {
 __exp.CHUNK_SURFACENETS_WGSL = CHUNK_SURFACENETS_WGSL;
 },
 /* src/shaders/chunk-scatter.wgsl.js */
-35: (__req, __exp) => {
+36: (__req, __exp) => {
 // Compute Pass 4: GPU Variable-Rule Prop & Ambient Life Scattering.
 // Uses only 5 storage buffers (strictly within WebGPU's guaranteed 8-per-stage default limit).
-const { COMMON_WGSL, BIOME_EVAL_WGSL } = __req(32);
+const { COMMON_WGSL, BIOME_EVAL_WGSL } = __req(33);
 const CHUNK_SCATTER_WGSL = /* wgsl */ `
 ${COMMON_WGSL}
 
@@ -7811,12 +7992,14 @@ fn scatterProps(@builtin(global_invocation_id) gid: vec3<u32>) {
         let rulePick = eaStart + (hEa % eaCount);
         let rule = scatterRules[rulePick];
         let rEa = hashToFloat01(pcg32(hEa));
-        if (rEa < rule.params.x * 0.085 * densityScale * chosenEffW) {
+        let eaAnimMode = rule.ruleMeta.z;
+        let eaDensityMult = select(0.085, 0.19, eaAnimMode == 11u);
+        if (rEa < rule.params.x * eaDensityMult * densityScale * chosenEffW) {
           let iSlot = atomicAdd(&slotCounters[slot].instCount, 1u);
           if (iSlot < MAX_INSTANCES_PER_SLOT) {
             let h1 = pcg32(hEa ^ 0x13572468u);
             let h2 = pcg32(h1 ^ 0x86427531u);
-            let animMode = rule.ruleMeta.z;
+            let animMode = eaAnimMode;
             let isShard = (rule.ruleMeta.w & 4u) != 0u;
             let scale = mix(rule.params.y, rule.params.z, pow(max(1e-4, hashToFloat01(h1)), 1.25));
             let yaw = hashToFloat01(h2) * 6.2831853;
@@ -7824,8 +8007,8 @@ fn scatterProps(@builtin(global_invocation_id) gid: vec3<u32>) {
             let orbitR = u32(clamp(rule.colorB.w, 0.0, 255.0));
 
             let clearFloor = max(wyM, SEA_LEVEL + 1.5);
-            let minLift = select(5.0, 9.0, isShard);
-            let liftSpan = select(28.0, 34.0, isShard || animMode == 11u || animMode == 13u);
+            let minLift = select(select(5.0, 9.0, isShard), 2.0, animMode == 11u);
+            let liftSpan = select(select(28.0, 34.0, isShard || animMode == 13u), 64.0, animMode == 11u);
             let lift = minLift + hashToFloat01(pcg32(h1 ^ 0x2222u)) * liftSpan;
             let spawnY = (clearFloor + lift) - f32(buildParams.chunkCoord.y) * CHUNK_WORLD_SIZE;
 
@@ -7982,16 +8165,16 @@ fn scatterProps(@builtin(global_invocation_id) gid: vec3<u32>) {
 __exp.CHUNK_SCATTER_WGSL = CHUNK_SCATTER_WGSL;
 },
 /* src/world/chunk-pool.js */
-36: (__req, __exp) => {
+37: (__req, __exp) => {
 // Fixed-Capacity Local GPU Chunk Pool & Forward-Shifted ("Headlight") Streaming Manager.
 // Pre-allocates a fixed number of GPU slots upfront; shifts the 3D loading bubble ahead of the
 // camera (enabled by bounded turn & flight speed), steals farthest-behind slots if ever full,
 // and tracks per-chunk smooth spawn fade-in => zero slot starvation, flat VRAM, zero pop-in.
 const { CHUNK_VOXELS, DENSITY_GRID, CELL_GRID, CHUNK_WORLD_SIZE, MIN_CHUNK_Y, MAX_CHUNK_Y, MAX_VERTS_PER_SLOT, MAX_INDICES_PER_SLOT, MAX_INSTANCES_PER_SLOT } = __req(0);
-const { evalMacroHeight } = __req(29);
-const { CHUNK_DENSITY_WGSL } = __req(33);
-const { CHUNK_SURFACENETS_WGSL } = __req(34);
-const { CHUNK_SCATTER_WGSL } = __req(35);
+const { evalMacroHeight } = __req(30);
+const { CHUNK_DENSITY_WGSL } = __req(34);
+const { CHUNK_SURFACENETS_WGSL } = __req(35);
+const { CHUNK_SCATTER_WGSL } = __req(36);
 
 const MAX_CHUNKS_PER_FRAME = 12;
 const UNIFORM_ALIGN = 256; // WebGPU minUniformBufferOffsetAlignment
@@ -8640,12 +8823,12 @@ function sphereInFrustum(x, y, z, r, planes) {
 __exp.ChunkPool = ChunkPool;
 },
 /* src/flight.js */
-37: (__req, __exp) => {
+38: (__req, __exp) => {
 // Always-upright 6-DOF hover flight controller + Floating Origin + Zero-Memory SDF Collision.
 // Uses virtual-joystick click-drag / touch-drag steering (never locks browser pointer)
 // with bounded turn speed and 30 m/s max flight speed so forward-shifted 3D chunk streaming stays pop-free.
 const { CHUNK_WORLD_SIZE, SEA_LEVEL, PLAYER_RADIUS, ALTITUDE_LIMITS, MIN_FLIGHT_SPEED, MAX_FLIGHT_SPEED, DEFAULT_CRUISE_SPEED, MAX_YAW_RATE, MAX_PITCH_RATE } = __req(0);
-const { evalDensity, evalDensityNormal, evalMacroHeight, findSafeSpawnY } = __req(29);
+const { evalDensity, evalDensityNormal, evalMacroHeight, findSafeSpawnY } = __req(30);
 
 const JOYSTICK_DEADZONE_PX = 6.0;
 const JOYSTICK_MAX_RADIUS_PX = 115.0;
@@ -9277,7 +9460,7 @@ function isTypingInInput(el) {
 __exp.FlightController = FlightController;
 },
 /* src/audio.js */
-38: (__req, __exp) => {
+39: (__req, __exp) => {
 // Procedural Web Audio Soundscape (zero external audio files):
 // - Flight-speed reactive stereo wind
 // - Biome-blended harmonic alien pad/drone
@@ -9636,7 +9819,7 @@ class ProceduralAudio {
 __exp.ProceduralAudio = ProceduralAudio;
 },
 /* src/math.js */
-39: (__req, __exp) => {
+40: (__req, __exp) => {
 // Lightweight 4x4 column-major matrix & frustum math tailored for WebGPU [0, 1] clip depth.
 function mat4PerspectiveZO(fovY, aspect, near, far) {
   const f = 1.0 / Math.tan(fovY * 0.5);
@@ -9803,7 +9986,7 @@ function buildSnappedShadowMatrix(centerLocal, sunDir, halfExtent, shadowMapSize
 __exp.mat4PerspectiveZO = mat4PerspectiveZO; __exp.mat4OrthoZO = mat4OrthoZO; __exp.mat4LookAt = mat4LookAt; __exp.mat4Mul = mat4Mul; __exp.mat4Invert = mat4Invert; __exp.extractFrustumPlanesZO = extractFrustumPlanesZO; __exp.buildSnappedShadowMatrix = buildSnappedShadowMatrix;
 },
 /* src/shaders/terrain.wgsl.js */
-40: (__req, __exp) => {
+41: (__req, __exp) => {
 // Main 3D Surface Nets Terrain Render Shader:
 // Baked 4-way per-vertex biome material blending (zero per-frame Voronoi in vertex shader),
 // analytical 3D gradient bump mapping (strata, cliff fractures, distance-LOD mineral grit),
@@ -9811,7 +9994,7 @@ __exp.mat4PerspectiveZO = mat4PerspectiveZO; __exp.mat4OrthoZO = mat4OrthoZO; __
 // wet tidal shoreline, underwater caustics & coral shimmer, multi-sun/moon lighting,
 // localized deep-cave mineral flecks, PCF 3x3 directional shadows, hemisphere bounce,
 // voxel AO, and sky-matched horizon dissolve.
-const { COMMON_WGSL } = __req(32);
+const { COMMON_WGSL } = __req(33);
 const TERRAIN_WGSL = /* wgsl */ `
 ${COMMON_WGSL}
 
@@ -10234,13 +10417,17 @@ fn shadeTerrain(in: VSOut, relPos: vec3<f32>, toCam: vec3<f32>, dist: f32) -> ve
     let sSlice = smoothstep(0.20, 0.56, sgTanLen / sgLen) * smoothstep(0.26, 0.70, sgTanLen);
     let ds = abs(fs) / max(sgTanLen, 0.32);
     let aaS = dist * (1.35 / max(u.screenParams.y, 480.0)) * 0.24;
-    let seamCore = (1.0 - smoothstep(0.007, 0.022 + aaS * 1.7, ds)) * (0.022 / (0.022 + aaS * 1.7));
-    let seamHalo = (1.0 - smoothstep(0.014, 0.068 + aaS * 2.4, ds)) * (0.068 / (0.068 + aaS * 2.4));
-    let seamLine = (seamCore * 1.05 + seamHalo * 0.32) * sSlice * (1.0 - cragCavity * 0.58);
-    let seamPulse = 0.72 + 0.28 * sin(u.cameraLocal.w * 3.4 + qs.y * 1.6 + qs.x * 1.1);
-    effEmissive = effEmissive + in.effEmissiveAndStr.rgb * (seamLine * seamW * in.effEmissiveAndStr.w * seamPulse);
+    let seamCore = (1.0 - smoothstep(0.008, 0.028 + aaS * 1.7, ds)) * (0.028 / (0.028 + aaS * 1.7));
+    let seamHalo = (1.0 - smoothstep(0.016, 0.082 + aaS * 2.4, ds)) * (0.082 / (0.082 + aaS * 2.4));
+    let seamLine = (seamCore * 1.18 + seamHalo * 0.38) * sSlice * (1.0 - cragCavity * 0.48);
+    let snapElec = floor(u.cameraLocal.w * 14.0);
+    let elecCrackle = 0.72 + 0.28 * sin(u.cameraLocal.w * 4.2 + qs.y * 1.8 + qs.x * 1.3)
+      + 0.35 * u.effectElectric.w * pow(0.5 + 0.5 * sin(snapElec * 7.1 + qs.x * 5.2 - qs.z * 4.7), 6.0);
+    let elecSurge = 1.0 + u.effectWindAndFlash.w * 2.35;
+    let seamCol = mix(in.effEmissiveAndStr.rgb, vec3<f32>(0.85, 0.96, 1.00), clamp(u.effectWindAndFlash.w * 0.75 + seamCore * 0.30, 0.0, 0.85));
+    effEmissive = effEmissive + seamCol * (seamLine * seamW * in.effEmissiveAndStr.w * elecCrackle * elecSurge);
     if (in.effColorAAndRough.w >= 0.0) {
-      effRoughness = mix(effRoughness, in.effColorAAndRough.w, seamW * exposed * 0.72);
+      effRoughness = mix(effRoughness, in.effColorAAndRough.w, seamW * exposed * 0.78);
     }
   }
 
@@ -10300,11 +10487,21 @@ fn shadeTerrain(in: VSOut, relPos: vec3<f32>, toCam: vec3<f32>, dist: f32) -> ve
     }
   }
 
-  // Momentary Voltaic Squall sheet-lightning illumination across upward/exposed terrain
+  // Momentary Voltaic Squall sheet-lightning + localized 3D bolt strike point illumination
   let flash = u.effectWindAndFlash.w;
   if (flash > 0.01) {
     let flashNdl = max(0.15, bumpN.y * 0.7 + 0.3);
-    directLight = directLight + vec3<f32>(0.68, 0.78, 1.35) * (flash * flashNdl * caveSunMask * 1.45);
+    directLight = directLight + vec3<f32>(0.68, 0.78, 1.35) * (flash * flashNdl * caveSunMask * 1.35);
+    let toStrike = u.effectElectric.xyz - relPos;
+    let sDistSq = dot(toStrike, toStrike);
+    let sAtten = 1.0 / (1.0 + sDistSq * 0.00045);
+    let sDir = toStrike / max(sqrt(sDistSq), 0.5);
+    let sNdl = max(0.0, dot(bumpN, sDir));
+    let strikeCol = vec3<f32>(0.85, 0.98, 1.80) * (flash * sAtten * caveSunMask);
+    directLight = directLight + strikeCol * (sNdl * 3.8 + 0.55);
+    let sHalf = normalize(sDir - viewDir);
+    let sSpec = pow(max(1e-5, dot(bumpN, sHalf)), specPow) * (1.0 - effRoughness * 0.80) * 1.45;
+    specLight = specLight + strikeCol * sSpec;
   }
 
   // Hemisphere Sky + Ground Bounce Light (natural shadows outdoors, moody dark interiors in caves)
@@ -10384,9 +10581,9 @@ fn fs_main_fade(in: VSOut) -> @location(0) vec4<f32> {
 __exp.TERRAIN_WGSL = TERRAIN_WGSL;
 },
 /* src/shaders/shadow.wgsl.js */
-41: (__req, __exp) => {
+42: (__req, __exp) => {
 // Depth-only shadow pass for player-following orthographic directional shadow map.
-const { COMMON_WGSL } = __req(32);
+const { COMMON_WGSL } = __req(33);
 const SHADOW_WGSL = /* wgsl */ `
 ${COMMON_WGSL}
 
@@ -10408,11 +10605,11 @@ fn vs_main(@location(0) posAndAO: vec4<f32>) -> @builtin(position) vec4<f32> {
 __exp.SHADOW_WGSL = SHADOW_WGSL;
 },
 /* src/shaders/instances.wgsl.js */
-42: (__req, __exp) => {
+43: (__req, __exp) => {
 // Unified Instanced Renderer for all MeshHandles:
 // Procedural flora, glowing crystals, alien structures, GPU-ambient critters & CPU-stateful creatures.
 // Supports 8 GPU animation modes with zero per-instance CPU overhead.
-const { COMMON_WGSL } = __req(32);
+const { COMMON_WGSL } = __req(33);
 const INSTANCES_WGSL = /* wgsl */ `
 ${COMMON_WGSL}
 
@@ -10494,10 +10691,10 @@ fn evalInstanceTransform(v: VSIn, instIdx: u32, forShadow: bool) -> InstTransfor
   var scale = inst.posScale.w * outerFade;
 
   if (forShadow) {
-    // Tiny glowing dust motes, sandstorm streaks, and falling embers never cast opaque shadows
-    if (animMode == 5u || animMode == 11u || animMode == 13u) {
+    // Tiny glowing dust motes, sandstorm streaks, falling embers, and electric bolts never cast opaque shadows
+    if (animMode == 5u || animMode == 11u || animMode == 13u || (animMode == 15u && inst.colorGlow.w > 3.8)) {
       scale = 0.0;
-    } else if (animMode >= 3u && animMode != 10u && animMode != 12u) {
+    } else if (animMode >= 3u && animMode != 10u && animMode != 12u && animMode != 15u) {
       // Flying critters cast sleek proportional shadows nearby that diffuse smoothly when viewed from high altitude
       let highFade = 1.0 - smoothstep(75.0, 135.0, camDist);
       scale = scale * 0.60 * highFade;
@@ -10688,6 +10885,21 @@ fn evalInstanceTransform(v: VSIn, instIdx: u32, forShadow: bool) -> InstTransfor
       localP.y = localP.y + bob * 0.72;
     }
   }
+  // Animation Mode 15: High-frequency crackling electrical arcs & lightning bolts
+  else if (animMode == 15u) {
+    if (aw > 0.02) {
+      if (forShadow) {
+        localP = vec3<f32>(0.0);
+      } else {
+        let snapT = floor(t * 28.0 + phase * 5.0);
+        let jx = sin(snapT * 19.7 + localP.y * 3.8 + phase) * 0.16 * aw;
+        let jz = cos(snapT * 23.3 + localP.y * 4.3 + phase * 1.7) * 0.16 * aw;
+        let arcWidth = 0.78 + 0.42 * abs(sin(snapT * 11.3 + phase));
+        localP.x = localP.x * arcWidth + jx;
+        localP.z = localP.z * arcWidth + jz;
+      }
+    }
+  }
 
   localP = rotY(rotX(rotZ(localP, bankRoll), pitch), yaw) * scale;
   localN = normalize(rotY(rotX(rotZ(localN, bankRoll), pitch), yaw));
@@ -10795,15 +11007,26 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
     }
   }
 
-  let baseLit = baseAlbedo * (directTerm + ambient + vec3<f32>(0.55, 0.65, 1.15) * (u.effectWindAndFlash.w * 0.95)) + u.sunTint.rgb * spec + rim;
+  var flashLight = vec3<f32>(0.55, 0.65, 1.15) * (u.effectWindAndFlash.w * 0.95);
+  if (u.effectWindAndFlash.w > 0.01) {
+    let toStrike = u.effectElectric.xyz - in.relPos;
+    let sDistSq = dot(toStrike, toStrike);
+    let sAtten = 1.0 / (1.0 + sDistSq * 0.00055);
+    let sDir = toStrike / max(sqrt(sDistSq), 0.5);
+    let sWrap = max(0.20, (dot(nrm, sDir) + 0.35) / 1.35);
+    flashLight = flashLight + vec3<f32>(0.90, 1.05, 1.85) * (u.effectWindAndFlash.w * sAtten * sWrap * 2.4);
+  }
+  let baseLit = baseAlbedo * (directTerm + ambient + flashLight) + u.sunTint.rgb * spec + rim;
 
-  // Saturated hue-preserving bioluminescent glow (shines vividly in shadows and at night!)
+  // Saturated hue-preserving bioluminescent & electrical plasma glow (shines vividly in shadows and at night!)
   let glowMask = pow(max(1e-5, in.glowInfo.x), 2.15);
   let pulse = 0.86 + 0.14 * sin(u.cameraLocal.w * 2.0 + in.relPos.x * 0.22);
   let nightLift = 1.0 + cel.env.z * 0.30;
-  let glowIntensity = min(in.glowInfo.y, 2.2) * 0.62 * nightLift;
-  let vividTint = pow(max(in.color, vec3<f32>(0.02)), vec3<f32>(1.18));
-  let emissive = vividTint * (glowMask * glowIntensity * pulse);
+  let flashSurge = select(1.0, 1.0 + u.effectWindAndFlash.w * 0.95, in.glowInfo.y > 2.6);
+  let glowIntensity = min(in.glowInfo.y, 6.0) * 0.62 * nightLift * flashSurge;
+  let vividTint = pow(max(in.color, vec3<f32>(0.02)), vec3<f32>(1.15));
+  let hotCore = select(vec3<f32>(0.0), vec3<f32>(0.92, 0.96, 1.00) * ((in.glowInfo.y - 3.6) * 0.65), in.glowInfo.y > 3.6);
+  let emissive = (vividTint * glowIntensity + hotCore) * (glowMask * pulse);
 
   var color = baseLit * (1.0 - glowMask * 0.36) + emissive;
   color = applyAerialFog(color, dist, viewDir, in.worldY, u, cel);
@@ -10814,12 +11037,12 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
 __exp.INSTANCES_WGSL = INSTANCES_WGSL;
 },
 /* src/shaders/cull-instances.wgsl.js */
-43: (__req, __exp) => {
+44: (__req, __exp) => {
 // Per-frame GPU Instance Culling & Per-MeshId Compaction Compute Shader.
 // Transforms chunk-scattered instances + dynamic CPU entities/structures into camera-relative space,
 // frustum-culls them, and compacts them into contiguous per-meshId draw buffers so ALL flora,
 // structures, and creatures render in just M drawIndexedIndirect calls total.
-const { COMMON_WGSL } = __req(32);
+const { COMMON_WGSL } = __req(33);
 const CULL_INSTANCES_WGSL = /* wgsl */ `
 ${COMMON_WGSL}
 
@@ -10962,9 +11185,9 @@ fn appendDynamic(@builtin(global_invocation_id) gid: vec3<u32>) {
 __exp.CULL_INSTANCES_WGSL = CULL_INSTANCES_WGSL;
 },
 /* src/shaders/sky-and-post.wgsl.js */
-44: (__req, __exp) => {
+45: (__req, __exp) => {
 // Alien Sky Dome + HDR Bloom + Screen-Space Volumetric Sun Shafts + ACES Filmic Tonemapping.
-const { COMMON_WGSL } = __req(32);
+const { COMMON_WGSL } = __req(33);
 const SKY_AND_POST_WGSL = /* wgsl */ `
 ${COMMON_WGSL}
 
@@ -11118,7 +11341,8 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
 
       let cosInner = cos(sRad * 0.92);
       let cosOuter = cos(sRad * 1.18);
-      let sunDisc = smoothstep(cosOuter, cosInner, sDot) * 5.8 * skyVis * smoothstep(-0.03, 0.02, dir.y);
+      let dustSunDim = 1.0 - u.effectSkyAndPost.w * (1.0 - u.skyZenith.w * 0.85) * 0.92;
+      let sunDisc = smoothstep(cosOuter, cosInner, sDot) * 5.8 * skyVis * dustSunDim * smoothstep(-0.03, 0.02, dir.y);
       baseSky = baseSky + sCol * sunDisc;
     }
   }
@@ -11657,13 +11881,17 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
 
   // Physical atmospheric transmission: daytime sky in-scattering sits in front of spaceCol,
   // while nighttime atmosphere turns crystal clear so stars, planets, comets & galaxies shine sharply.
-  let atmTrans = smoothstep(-0.02, 0.24, dir.y) * mix(0.86, 0.98, nightVis);
+  // Heavy Dust Maelstroms veil space & upper sky behind dense suspended ochre particulate.
+  let openAir = 1.0 - u.skyZenith.w * 0.85;
+  let dustEnv = u.effectSkyAndPost.w * openAir;
+  let elecRate = u.effectElectric.w * openAir;
+  let atmTrans = smoothstep(-0.02, 0.24, dir.y) * mix(0.86, 0.98, nightVis) * (1.0 - dustEnv * 0.92);
   var sky = baseSky + spaceCol * atmTrans;
 
   // Wispy high-altitude domain-warped alien cirrus + storm cloud decks (in front of sky & moons)
   if (dir.y > 0.02 && dir.y < 0.98) {
     let cloudBoost = u.effectSkyAndPost.x;
-    let flash = u.effectWindAndFlash.w;
+    let flash = u.effectWindAndFlash.w * openAir;
     let windDrift = u.effectWindAndFlash.xy * (0.004 + cloudBoost * 0.010);
     let baseUV = dir.xz / (dir.y + 0.22) * 1.45 + vec2<f32>(u.cameraLocal.w * (0.004 + windDrift.x), -u.cameraLocal.w * (0.002 - windDrift.y));
     let w1 = fbm2D(baseUV.x * 0.65, baseUV.y * 0.65, u.worldParams.x ^ 0x1144u, 2);
@@ -11677,12 +11905,44 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
     let stormCloud = mix(u.skyZenith.rgb * 0.72, u.fogColor.rgb * 1.12, clamp(0.35 + cn * 0.5, 0.0, 1.0));
     let nightCloud = baseSky * 0.72 + u.sunTint.rgb * 0.025;
     var cloudCol = mix(nightCloud, mix(dayCloud, stormCloud, cloudBoost * 0.80), clamp(daylight + twilight * 0.75, 0.0, 1.0));
-    // Sheet lightning briefly illuminates storm cloud undersides
-    if (flash > 0.01) {
+
+    // Voltaic Squall: brooding intracloud plasma veins + localized sheet lightning erupting above strike points
+    if (elecRate > 0.02) {
+      let veinNoise = 1.0 - abs(fbm2D(cloudUV.x * 2.2 + u.cameraLocal.w * 0.06, cloudUV.y * 2.2 - u.cameraLocal.w * 0.04, u.worldParams.x ^ 0x6A3Bu, 3));
+      let cloudVein = pow(smoothstep(0.62, 0.96, veinNoise), 3.0);
+      let idleSpark = pow(max(0.0, sin(u.cameraLocal.w * 5.2 + cn * 9.0 + w1 * 7.0)), 14.0) * elecRate * 0.55;
+      var strikeFocus: f32 = 0.45;
+      if (flash > 0.01) {
+        let toStrike = u.effectElectric.xyz - u.cameraLocal.xyz;
+        let strikeLen = length(toStrike);
+        if (strikeLen > 1.0) {
+          let sDir = normalize(vec3<f32>(toStrike.x, max(toStrike.y + 70.0, 35.0), toStrike.z));
+          strikeFocus = 0.35 + 1.35 * pow(max(0.0, dot(dir, sDir)), 5.0);
+        }
+      }
+      let sheetGlow = (flash * strikeFocus * (0.45 + 0.55 * smoothstep(0.0, 0.4, cn) + cloudVein * 2.1) + cloudVein * idleSpark);
+      cloudCol = cloudCol + vec3<f32>(0.72, 0.82, 1.55) * sheetGlow;
+    } else if (flash > 0.01) {
       cloudCol = cloudCol + vec3<f32>(0.76, 0.84, 1.45) * (flash * (0.45 + 0.55 * smoothstep(0.0, 0.4, cn)));
     }
-    let cloudAlpha = cloudMask * mix(mix(0.22, 0.26, daylight), 0.76, cloudBoost);
+
+    let cloudAlpha = cloudMask * mix(mix(0.22, 0.26, daylight), 0.78, cloudBoost);
     sky = mix(sky, cloudCol, cloudAlpha);
+  }
+
+  // Towering billowing ochre sandstorm wall overhead inside Dust Maelstroms
+  if (dustEnv > 0.01) {
+    let t = u.cameraLocal.w;
+    let wDir = u.effectWindAndFlash.xy;
+    let az = atan2(dir.z, dir.x);
+    let windSweep = dot(dir.xz, vec2<f32>(-wDir.y, wDir.x));
+    let dUV = vec2<f32>(az * 1.9 + windSweep * 1.6 - t * 0.16, dir.y * 4.4 - t * 0.05);
+    let billowA = fbm2D(dUV.x, dUV.y, u.worldParams.x ^ 0x5B21u, 3);
+    let billowB = fbm2D(dUV.x * 2.1 - t * 0.28, dUV.y * 1.8 + billowA * 0.65, u.worldParams.x ^ 0x9E43u, 2);
+    let billow = clamp(0.5 + billowA * 0.42 + billowB * 0.30, 0.0, 1.0);
+    let elevVeil = mix(0.42, 0.96, smoothstep(0.85, -0.05, dir.y));
+    let dustWallCol = mix(u.fogColor.rgb * 0.86, u.skyHorizon.rgb * 1.06, billow);
+    sky = mix(sky, dustWallCol, dustEnv * elevVeil * (0.58 + 0.32 * billow));
   }
 
   // Ethereal vertical aurora curtains high in the sky during Grav-Shear Anomalies
@@ -11823,19 +12083,76 @@ fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
   let bloomAndShafts = textureSample(bloomTex, linSampler, in.uv).rgb;
   hdr = hdr + bloomAndShafts;
 
-  // Subtle regional weather atmosphere vignette & wind-blown dust veil (fades out inside caves)
+  // Depth-aware regional weather immersion: blowing Dust Maelstrom curtains & Voltaic Squall charged rain
+  let openAir = 1.0 - u.skyZenith.w * 0.85;
+  let dustEnv = u.effectSkyAndPost.w * openAir;
+  let elecEnv = u.effectElectric.w * openAir;
+  let flash = u.effectWindAndFlash.w * openAir;
+  let t = u.cameraLocal.w;
+
+  if (dustEnv > 0.01 || elecEnv > 0.01 || flash > 0.01) {
+    let ndc = vec2<f32>(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
+    let pNear = u.invViewProj * vec4<f32>(ndc, 0.0, 1.0);
+    let pFar = u.invViewProj * vec4<f32>(ndc, 1.0, 1.0);
+    let viewDir = normalize(pFar.xyz / pFar.w - pNear.xyz / pNear.w);
+
+    let depthDims = vec2<f32>(textureDimensions(depthTex));
+    let px = vec2<i32>(clamp(in.uv * depthDims, vec2<f32>(0.0), depthDims - vec2<f32>(1.0)));
+    let sceneDepth = textureLoad(depthTex, px, 0);
+    var sceneDist: f32 = u.screenParams.w;
+    if (sceneDepth < 0.9994) {
+      let pScene = u.invViewProj * vec4<f32>(ndc, sceneDepth, 1.0);
+      sceneDist = length(pScene.xyz / pScene.w - u.cameraLocal.xyz);
+    }
+
+    // Blowing sandstorm curtains & whipping sunlit grit sheets (thickens rapidly with depth)
+    if (dustEnv > 0.01) {
+      let depthMask = smoothstep(4.0, 68.0, sceneDist);
+      let nearMask = smoothstep(2.5, 22.0, sceneDist);
+      let az = atan2(viewDir.z, viewDir.x);
+      let sheetUV1 = vec2<f32>(az * 2.4 - t * 1.15, viewDir.y * 5.2 + t * 0.14);
+      let sheetUV2 = vec2<f32>(az * 5.8 - t * 2.65, viewDir.y * 13.5 - t * 0.45);
+      let s1 = fbm2D(sheetUV1.x, sheetUV1.y, u.worldParams.x ^ 0x31A9u, 2) * 0.5 + 0.5;
+      let s2 = noise2D(sheetUV2.x, sheetUV2.y, u.worldParams.x ^ 0x74C3u) * 0.5 + 0.5;
+      let gritStreak = pow(smoothstep(0.48, 0.94, s2), 2.2) * (0.55 + 0.45 * s1);
+      let dustCol = mix(u.fogColor.rgb * 0.92, u.skyHorizon.rgb * 1.12, s1);
+      let curtainAmt = dustEnv * (depthMask * (0.26 + 0.24 * s1) + nearMask * gritStreak * 0.26);
+      hdr = mix(hdr, dustCol, clamp(curtainAmt, 0.0, 0.62));
+    }
+
+    // Voltaic Squall: slanted ionized squall rain streaks + localized strike corona glare
+    if (elecEnv > 0.01) {
+      let rainDepth = smoothstep(2.5, 26.0, sceneDist);
+      let slant = in.uv.x * 1.0 + in.uv.y * 0.24;
+      let r1 = noise2D(slant * 84.0 - t * 5.5, in.uv.y * 16.0 - t * 22.0, 4157u);
+      let r2 = noise2D(slant * 142.0 - t * 8.0 + 19.3, in.uv.y * 26.0 - t * 34.0, 8291u);
+      let rainStreak = smoothstep(0.56, 0.92, r1) * 0.65 + smoothstep(0.62, 0.95, r2) * 0.45;
+      let rainCol = mix(vec3<f32>(0.42, 0.56, 0.96), vec3<f32>(0.84, 0.92, 1.55), clamp(flash * 1.4, 0.0, 1.0));
+      hdr = hdr + rainCol * (rainStreak * rainDepth * elecEnv * (0.085 + flash * 0.28));
+    }
+
+    if (flash > 0.01) {
+      let toStrike = u.effectElectric.xyz - u.cameraLocal.xyz;
+      let strikeDist = length(toStrike);
+      var strikeGlare: f32 = 0.0;
+      if (strikeDist > 1.0 && strikeDist < 240.0) {
+        let sDir = toStrike / strikeDist;
+        let align = max(0.0, dot(viewDir, sDir));
+        let prox = 1.0 - smoothstep(25.0, 210.0, strikeDist);
+        strikeGlare = (pow(align, 7.0) * 0.26 + pow(align, 28.0) * 0.34) * (0.35 + 0.65 * prox);
+      }
+      hdr = hdr + vec3<f32>(0.09, 0.12, 0.22) * (flash * 0.85) + vec3<f32>(0.55, 0.68, 1.25) * (flash * strikeGlare);
+    }
+  }
+
+  // Subtle regional weather atmosphere vignette & peripheral veil (fades out inside caves)
   let vigStr = u.effectTint.w * (1.0 - u.skyZenith.w * 0.72);
   if (vigStr > 0.005) {
     let centered = (in.uv - vec2<f32>(0.5)) * vec2<f32>(1.45, 1.35);
-    let edge = smoothstep(0.32, 1.08, length(centered));
-    let dustHaze = u.effectSkyAndPost.w;
-    let streak = 0.80 + 0.20 * sin(in.uv.y * 28.0 + u.cameraLocal.w * 4.5 + in.uv.x * 6.0);
-    let veilAmt = edge * vigStr * (0.28 + dustHaze * 0.24 * streak);
-    hdr = mix(hdr, u.effectTint.rgb * 0.42 + hdr * 0.52, clamp(veilAmt, 0.0, 0.36));
-  }
-  let flash = u.effectWindAndFlash.w * (1.0 - u.skyZenith.w * 0.85);
-  if (flash > 0.01) {
-    hdr = hdr + vec3<f32>(0.10, 0.13, 0.22) * flash;
+    let edge = smoothstep(0.30, 1.06, length(centered));
+    let streak = 0.80 + 0.20 * sin(in.uv.y * 28.0 + t * 4.5 + in.uv.x * 6.0);
+    let veilAmt = edge * vigStr * (0.30 + dustEnv * 0.30 * streak);
+    hdr = mix(hdr, u.effectTint.rgb * 0.46 + hdr * 0.48, clamp(veilAmt, 0.0, 0.46));
   }
 
   // Exposure + ACES Filmic Tonemapping
@@ -11854,14 +12171,14 @@ fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
 __exp.SKY_AND_POST_WGSL = SKY_AND_POST_WGSL; __exp.POST_WGSL = POST_WGSL;
 },
 /* src/shaders/water.wgsl.js */
-45: (__req, __exp) => {
+46: (__req, __exp) => {
 // WebGPU Bioluminescent Alien Ocean Water Shader:
 // - Player-following concentric radial mesh with smooth directional ocean swells (damped near shores)
 // - Pixel-accurate depth testing & vertical water column reconstruction against scene depth buffer
 // - Refracted translucent shallow water with Beer-Lambert absorption (reveals glowing reefs, kelp, caustics & swimmers)
 // - Animated lapping shoreline foam + night-luminous bioluminescent dinoflagellate shimmer
 // - Fresnel sky reflections, multi-sun/moon GGX specular glitter paths, sea-stack shadow receiving, and sky-matched horizon dissolve.
-const { COMMON_WGSL, BIOME_EVAL_WGSL } = __req(32);
+const { COMMON_WGSL, BIOME_EVAL_WGSL } = __req(33);
 const WATER_WGSL = /* wgsl */ `
 ${COMMON_WGSL}
 
@@ -12185,6 +12502,16 @@ fn fs_water(in: WaterVSOut) -> @location(0) vec4<f32> {
       }
     }
   }
+  if (u.effectWindAndFlash.w > 0.01) {
+    let toStrike = u.effectElectric.xyz - in.relPos;
+    let sDistSq = dot(toStrike, toStrike);
+    let sAtten = 1.0 / (1.0 + sDistSq * 0.00035);
+    let sDir = normalize(toStrike + vec3<f32>(0.0, 24.0, 0.0));
+    let sh = normalize(sDir - viewDir);
+    let ndh = max(1e-5, dot(nrm, sh));
+    let strikeGlint = pow(ndh, 120.0) * 3.2 + pow(ndh, 24.0) * 0.35;
+    specAccum = specAccum + vec3<f32>(0.78, 0.90, 1.65) * (u.effectWindAndFlash.w * sAtten * (strikeGlint + 0.22));
+  }
   waterCol = waterCol + specAccum;
 
   // Animated lapping shoreline foam — strictly gated to actual shallow shorelines within foam distance
@@ -12228,7 +12555,7 @@ fn fs_water(in: WaterVSOut) -> @location(0) vec4<f32> {
 __exp.WATER_WGSL = WATER_WGSL;
 },
 /* src/main.js */
-46: (__req, __exp) => {
+47: (__req, __exp) => {
 // Main WebGPU Application Bootstrap, Multi-Pass Renderer, HUD & Menu Controller.
 const { CHUNK_WORLD_SIZE, MAX_INSTANCES_PER_SLOT, MAX_VISIBLE_PER_MESH, QUALITY_PRESETS, SEA_LEVEL, VIEW_DISTANCES } = __req(0);
 const { clearSeedFromUrl, parseSeedInput, randomSeed } = __req(1);
@@ -12237,22 +12564,22 @@ const { REGISTERED_BIOMES, packBiomesForGpu, evalBiomeBlend, blendAtmosphere } =
 const { REGISTERED_EFFECTS, packEffectsForGpu, evalEffectBlend, evaluateActiveEffects } = __req(15);
 const { MeshRegistry } = __req(16);
 const { registerAllProps } = __req(17);
-const { registerAllEntities, StatefulEntityPool } = __req(30);
-const { registerAllStructures, gatherNearbyStructures } = __req(31);
-const { ChunkPool } = __req(36);
-const { evalCaveEnclosure, evalMacroHeight } = __req(29);
-const { FlightController } = __req(37);
-const { ProceduralAudio } = __req(38);
-const { mat4PerspectiveZO, mat4LookAt, mat4Mul, mat4Invert, extractFrustumPlanesZO, buildSnappedShadowMatrix } = __req(39);
-const { TERRAIN_WGSL } = __req(40);
-const { SHADOW_WGSL } = __req(41);
-const { INSTANCES_WGSL } = __req(42);
-const { CULL_INSTANCES_WGSL } = __req(43);
-const { SKY_AND_POST_WGSL, POST_WGSL } = __req(44);
-const { WATER_WGSL } = __req(45);
+const { registerAllEntities, StatefulEntityPool } = __req(31);
+const { registerAllStructures, gatherNearbyStructures } = __req(32);
+const { ChunkPool } = __req(37);
+const { evalCaveEnclosure, evalMacroHeight } = __req(30);
+const { FlightController } = __req(38);
+const { ProceduralAudio } = __req(39);
+const { mat4PerspectiveZO, mat4LookAt, mat4Mul, mat4Invert, extractFrustumPlanesZO, buildSnappedShadowMatrix } = __req(40);
+const { TERRAIN_WGSL } = __req(41);
+const { SHADOW_WGSL } = __req(42);
+const { INSTANCES_WGSL } = __req(43);
+const { CULL_INSTANCES_WGSL } = __req(44);
+const { SKY_AND_POST_WGSL, POST_WGSL } = __req(45);
+const { WATER_WGSL } = __req(46);
 
 const UNIFORM_ALIGN = 256;
-const MAX_DYNAMIC_INSTANCES = 512;
+const MAX_DYNAMIC_INSTANCES = 768;
 const MAX_TELEPORT_COORD = 10_000_000;
 
 class AlienWorldApp {
@@ -12281,6 +12608,13 @@ class AlienWorldApp {
     this._hudTimer = 0;
     this._structTimer = 0;
     this._cachedStructures = [];
+    this._lightningBolts = [];
+    this._stormGusts = [];
+    this._majorBoltTimer = 0.8;
+    this._staticArcTimer = 0.25;
+    this._prevEffectFlash = 0.0;
+    this._activeStrikePos = [0, -9999, 0];
+    this._activeStrikeFlash = 0.0;
     this._warmupFrames = 32; // Fast initial burst so opening view populates immediately
 
     this.audio = new ProceduralAudio();
@@ -12406,13 +12740,13 @@ class AlienWorldApp {
   _createCoreBuffers() {
     const dev = this.device;
 
-    // GlobalUniforms: 432 bytes (27 x vec4)
+    // GlobalUniforms: 448 bytes (28 x vec4)
     this.globalUniformBuffer = dev.createBuffer({
       label: 'global-uniforms',
-      size: 432,
+      size: 448,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
-    this._globalCpu = new ArrayBuffer(432);
+    this._globalCpu = new ArrayBuffer(448);
     this._globalF32 = new Float32Array(this._globalCpu);
     this._globalI32 = new Int32Array(this._globalCpu);
     this._globalU32 = new Uint32Array(this._globalCpu);
@@ -13435,6 +13769,11 @@ class AlienWorldApp {
     this.flight.spawnAt(wx, wz, this.worldSeed);
     this.statefulPool.clear();
     this._cachedStructures = [];
+    this._lightningBolts = [];
+    this._stormGusts = [];
+    this._activeStrikeFlash = 0.0;
+    this._majorBoltTimer = 0.45;
+    this._staticArcTimer = 0.15;
     this._structTimer = 0;
     this._warmupFrames = 32;
     this._hudTimer = 0;
@@ -13502,6 +13841,194 @@ class AlienWorldApp {
     knob.setAttribute('cx', kx); knob.setAttribute('cy', ky);
   }
 
+  _updateStormPhenomena(dt, wx, wy, wz, forward, effectState, openAir) {
+    // 1. Advance active Voltaic Squall 3D lightning bolts & nearby crackling static arcs
+    const boltHandle = this.meshRegistry.get('voltaicBolt');
+    const elecRate = (effectState.lightningRate || 0) * openAir;
+    let boltFlash = 0.0;
+
+    for (let i = this._lightningBolts.length - 1; i >= 0; i--) {
+      const b = this._lightningBolts[i];
+      b.age += dt;
+      if (b.age >= b.duration) {
+        this._lightningBolts.splice(i, 1);
+        continue;
+      }
+      const u = b.age / b.duration;
+      // Crisp double-flicker discharge envelope (bright strike -> rapid dip -> secondary re-strike -> decay)
+      const p1 = Math.exp(-u * 6.2);
+      const p2 = u > 0.28 ? Math.exp(-(u - 0.28) * 8.5) * 0.82 : 0.0;
+      const env = Math.min(1.0, (p1 + p2) * (1.0 - u * u));
+      b.liveScale = Math.max(0.05, b.scale * (0.65 + 0.35 * env));
+      b.liveGlow = b.glow * (0.45 + 0.95 * env);
+      if (b.isMajor && env > boltFlash) {
+        boltFlash = env;
+        this._activeStrikePos[0] = b.wx;
+        this._activeStrikePos[1] = b.wy + 20.0;
+        this._activeStrikePos[2] = b.wz;
+      }
+    }
+
+    if (boltHandle && elecRate > 0.08) {
+      const fwdAng = Math.atan2(forward[2], forward[0]);
+      const spawnMajorStrike = () => {
+        // Place major cloud-to-ground strike 34..150 m ahead within forward view cone
+        const ang = fwdAng + (Math.random() - 0.5) * 2.05;
+        const dist = 34.0 + Math.random() * 116.0;
+        const sx = wx + Math.cos(ang) * dist;
+        const sz = wz + Math.sin(ang) * dist;
+        const { height } = evalMacroHeight(sx, sz, this.worldSeed);
+        const sy = Math.max(height, SEA_LEVEL) - 1.5;
+        const scale = 8.5 + Math.random() * 5.2;
+        const dur = 0.24 + Math.random() * 0.14;
+        const cyanMix = Math.random();
+        const col = [
+          0.74 - cyanMix * 0.20,
+          0.82 + cyanMix * 0.14,
+          1.00,
+        ];
+        this._lightningBolts.push({
+          meshId: boltHandle.meshId,
+          animMode: boltHandle.ambientAnimMode,
+          wx: sx, wy: sy, wz: sz,
+          scale, liveScale: scale,
+          yaw: Math.random() * Math.PI * 2,
+          pitch: (Math.random() - 0.5) * 0.16,
+          phase: Math.random() * Math.PI * 2,
+          orbitRadius: 0,
+          color: col,
+          glow: 5.8, liveGlow: 5.8,
+          age: 0, duration: dur,
+          isMajor: true,
+        });
+        // Often fork a companion leader from the upper storm cloud for a multi-branched strike
+        if (Math.random() < 0.65) {
+          this._lightningBolts.push({
+            meshId: boltHandle.meshId,
+            animMode: boltHandle.ambientAnimMode,
+            wx: sx + (Math.random() - 0.5) * 14.0,
+            wy: sy + 14.0 + Math.random() * 18.0,
+            wz: sz + (Math.random() - 0.5) * 14.0,
+            scale: scale * (0.55 + Math.random() * 0.30),
+            liveScale: scale * 0.65,
+            yaw: Math.random() * Math.PI * 2,
+            pitch: (Math.random() - 0.5) * 0.42,
+            phase: Math.random() * Math.PI * 2,
+            orbitRadius: 0,
+            color: [0.58, 0.92, 1.00],
+            glow: 5.0, liveGlow: 5.0,
+            age: 0, duration: dur * 0.85,
+            isMajor: false,
+          });
+        }
+        this._activeStrikePos[0] = sx;
+        this._activeStrikePos[1] = sy + 20.0;
+        this._activeStrikePos[2] = sz;
+        boltFlash = Math.max(boltFlash, Math.min(1.0, 0.72 + elecRate * 0.32));
+      };
+
+      // Synchronize with deterministic regional flash onset + own nearby strike cadence
+      const flashRising = effectState.lightningFlash > 0.35 && this._prevEffectFlash <= 0.35;
+      this._majorBoltTimer -= dt * (0.55 + elecRate * 0.95);
+      if (flashRising || this._majorBoltTimer <= 0) {
+        this._majorBoltTimer = 1.5 + Math.random() * 2.1;
+        if (this._lightningBolts.length < 24) {
+          spawnMajorStrike();
+        }
+      }
+
+      // Continuous nearby crackling air-to-air static arcs snapping 10..56 m around the player
+      this._staticArcTimer -= dt * (0.50 + elecRate * 1.35);
+      if (this._staticArcTimer <= 0) {
+        this._staticArcTimer = 0.14 + Math.random() * 0.28;
+        if (this._lightningBolts.length < 32) {
+          const ang = fwdAng + (Math.random() - 0.5) * 2.6;
+          const dist = 10.0 + Math.random() * 46.0;
+          const ax = wx + Math.cos(ang) * dist;
+          const az = wz + Math.sin(ang) * dist;
+          const ay = Math.max(SEA_LEVEL + 2.5, wy + (Math.random() - 0.45) * 28.0);
+          const scale = 0.55 + Math.random() * 1.45;
+          const dur = 0.12 + Math.random() * 0.14;
+          this._lightningBolts.push({
+            meshId: boltHandle.meshId,
+            animMode: boltHandle.ambientAnimMode,
+            wx: ax, wy: ay, wz: az,
+            scale, liveScale: scale,
+            yaw: Math.random() * Math.PI * 2,
+            pitch: (Math.random() - 0.5) * 2.4,
+            phase: Math.random() * Math.PI * 2,
+            orbitRadius: 0,
+            color: Math.random() < 0.5 ? [0.50, 0.96, 1.00] : [0.76, 0.62, 1.00],
+            glow: 4.8, liveGlow: 4.8,
+            age: 0, duration: dur,
+            isMajor: false,
+          });
+        }
+      }
+    } else {
+      this._majorBoltTimer = Math.min(this._majorBoltTimer, 0.6);
+      this._staticArcTimer = Math.min(this._staticArcTimer, 0.2);
+    }
+
+    this._prevEffectFlash = effectState.lightningFlash;
+    this._activeStrikeFlash = boltFlash;
+
+    // 2. World-anchored 3D blowing sandstorm gusts around the player inside Dust Maelstroms
+    this._stormGusts.length = 0;
+    const dustEnv = (effectState.dustHaze || 0) * openAir;
+    const dustHandle = this.meshRegistry.get('dustWisp');
+    if (dustHandle && dustEnv > 0.08) {
+      const cellXZ = 14.0;
+      const cellY = 12.0;
+      const cx0 = Math.floor(wx / cellXZ);
+      const cy0 = Math.floor(wy / cellY);
+      const cz0 = Math.floor(wz / cellXZ);
+      const keepProb = Math.min(0.95, 0.25 + dustEnv * 0.70);
+      for (let dz = -2; dz <= 2; dz++) {
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -2; dx <= 2; dx++) {
+            const gx = cx0 + dx;
+            const gy = cy0 + dy;
+            const gz = cz0 + dz;
+            // Fast deterministic integer hash per 3D world cell (world-anchored, zero camera-stick)
+            let h = Math.imul(gx, 374761393) ^ Math.imul(gy, 668265263) ^ Math.imul(gz, 2147483647) ^ 0x51A7E3C1;
+            h = Math.imul(h ^ (h >>> 13), 1274126177);
+            h = (h ^ (h >>> 16)) >>> 0;
+            if ((h / 4294967296) > keepProb) continue;
+
+            const h1 = (Math.imul(h ^ 0x27D4EB2D, 2246822519) >>> 0) / 4294967296;
+            const h2 = (Math.imul(h ^ 0x165667B1, 3266489917) >>> 0) / 4294967296;
+            const h3 = (Math.imul(h ^ 0x85EBCA77, 668265263) >>> 0) / 4294967296;
+            const h4 = (Math.imul(h ^ 0xC2B2AE3D, 2654435761) >>> 0) / 4294967296;
+
+            const px = (gx + h1) * cellXZ;
+            const py = (gy + h2) * cellY;
+            const pz = (gz + h3) * cellXZ;
+            if (py < SEA_LEVEL + 1.2) continue;
+
+            const gustScale = (0.95 + h4 * 1.75) * (0.55 + 0.45 * dustEnv);
+            this._stormGusts.push({
+              meshId: dustHandle.meshId,
+              animMode: dustHandle.ambientAnimMode,
+              wx: px, wy: py, wz: pz,
+              scale: gustScale,
+              yaw: 0,
+              pitch: 2.3 + h3 * 1.4, // WIND_STREAK speed
+              phase: h4 * Math.PI * 2,
+              orbitRadius: 20,
+              color: [
+                0.82 + h1 * 0.16,
+                0.55 + h2 * 0.18,
+                0.24 + h3 * 0.16,
+              ],
+              glow: 0.34,
+            });
+          }
+        }
+      }
+    }
+  }
+
   _uploadDynamicInstances(originChunkX, originChunkY, originChunkZ) {
     let count = 0;
     const ox = originChunkX * CHUNK_WORLD_SIZE;
@@ -13514,7 +14041,7 @@ class AlienWorldApp {
       this._dynInstF32[o + 0] = e.wx - ox;
       this._dynInstF32[o + 1] = e.wy - oy;
       this._dynInstF32[o + 2] = e.wz - oz;
-      this._dynInstF32[o + 3] = e.scale;
+      this._dynInstF32[o + 3] = e.liveScale ?? e.scale;
 
       this._dynInstF32[o + 4] = e.yaw;
       this._dynInstF32[o + 5] = e.pitch;
@@ -13526,12 +14053,14 @@ class AlienWorldApp {
       this._dynInstF32[o + 8]  = e.color[0];
       this._dynInstF32[o + 9]  = e.color[1];
       this._dynInstF32[o + 10] = e.color[2];
-      this._dynInstF32[o + 11] = e.glow;
+      this._dynInstF32[o + 11] = e.liveGlow ?? e.glow;
       count++;
     };
 
     for (const s of this._cachedStructures) pushInst(s, true);
     for (const e of this.statefulPool.entities) pushInst(e, true);
+    for (const b of this._lightningBolts) pushInst(b, true);
+    for (const g of this._stormGusts) pushInst(g, true);
 
     if (count > 0) {
       this.device.queue.writeBuffer(this.dynamicInstancesBuffer, 0, this._dynInstCpu, 0, count * 48);
@@ -13591,6 +14120,22 @@ class AlienWorldApp {
     const atm = effectState.atmosphere;
     const targetCave = evalCaveEnclosure(wx, wy, wz, this.worldSeed);
     this.caveEnclosureSmooth += (targetCave - this.caveEnclosureSmooth) * Math.min(1.0, dt * 3.5);
+    this._updateStormPhenomena(paused ? 0 : dt, wx, wy, wz, forward, effectState, openAir);
+    const effectiveFlash = Math.min(1.0, Math.max(effectState.lightningFlash, this._activeStrikeFlash));
+    const extraFlash = Math.max(0.0, effectiveFlash - effectState.lightningFlash) * openAir;
+    if (extraFlash > 0.01) {
+      atm.ambientSky[0] += 0.55 * extraFlash;
+      atm.ambientSky[1] += 0.62 * extraFlash;
+      atm.ambientSky[2] += 1.05 * extraFlash;
+      atm.skyHorizon[0] += 0.45 * extraFlash;
+      atm.skyHorizon[1] += 0.52 * extraFlash;
+      atm.skyHorizon[2] += 0.90 * extraFlash;
+      atm.fogColor[0] += 0.30 * extraFlash;
+      atm.fogColor[1] += 0.36 * extraFlash;
+      atm.fogColor[2] += 0.68 * extraFlash;
+      atm.bloomStrength += 0.24 * extraFlash;
+    }
+    effectState.audio.lightningFlash = effectiveFlash;
     this.audio.update(dt, this.flight.speed, biomeBlend, this.caveEnclosureSmooth, wy, effectState.audio);
 
     // 3. Compute effective horizon fog range, then update hybrid stateful creatures & sparse deterministic structures
@@ -13598,8 +14143,9 @@ class AlienWorldApp {
     const viewPreset = VIEW_DISTANCES[this.viewDistanceKey];
     const forwardReachMeters = (viewPreset.loadRadiusChunks + viewPreset.leadChunks) * CHUNK_WORLD_SIZE;
     const effRangeScale = 1.0 + (effectState.fogRangeScale - 1.0) * (1.0 - this.caveEnclosureSmooth * 0.7);
-    const fogStart = viewPreset.fogStart * effRangeScale;
-    const fogEnd = viewPreset.fogEnd * Math.max(0.62, effRangeScale);
+    const dustNearPull = 1.0 - (effectState.dustHaze || 0) * 0.52 * openAir;
+    const fogStart = viewPreset.fogStart * Math.max(0.16, effRangeScale * dustNearPull);
+    const fogEnd = viewPreset.fogEnd * Math.max(0.32, effRangeScale);
     const fogDensity = atm.fogDensity * 1.15;
 
     if (!paused || this.statefulPool.entities.length === 0) {
@@ -13644,7 +14190,7 @@ class AlienWorldApp {
     const shadowFrustumPlanes = celState.shadowEnabled ? extractFrustumPlanesZO(shadowViewProj) : null;
     const shadowMaxDist = shadowHalfExtent + Math.hypot(forward[0], forward[2]) * shadowLead;
 
-    // 5. Upload GlobalUniforms (432 bytes) & CelestialUniforms
+    // 5. Upload GlobalUniforms (448 bytes) & CelestialUniforms
     const gf = this._globalF32;
     const gi = this._globalI32;
     const gu = this._globalU32;
@@ -13665,9 +14211,13 @@ class AlienWorldApp {
     gf[84] = atm.sunTint[0];      gf[85] = atm.sunTint[1];      gf[86] = atm.sunTint[2];      gf[87] = atm.bloomStrength;
     gf[88] = atm.ambientSky[0];   gf[89] = atm.ambientSky[1];   gf[90] = atm.ambientSky[2];   gf[91] = atm.exposure;
     gf[92] = atm.ambientGround[0];gf[93] = atm.ambientGround[1];gf[94] = atm.ambientGround[2];gf[95] = preset.scatterDensityScale;
-    gf[96] = effectState.windDirX;        gf[97]  = effectState.windDirZ;        gf[98]  = effectState.stormIntensity; gf[99]  = effectState.lightningFlash;
+    gf[96] = effectState.windDirX;        gf[97]  = effectState.windDirZ;        gf[98]  = effectState.stormIntensity; gf[99]  = effectiveFlash;
     gf[100] = effectState.cloudCoverBoost;gf[101] = effectState.gravAurora;      gf[102] = effectState.ashHaze;        gf[103] = effectState.dustHaze;
     gf[104] = effectState.postTint[0];    gf[105] = effectState.postTint[1];     gf[106] = effectState.postTint[2];    gf[107] = effectState.vignette;
+    gf[108] = this._activeStrikePos[0] - originX * CHUNK_WORLD_SIZE;
+    gf[109] = this._activeStrikePos[1] - originY * CHUNK_WORLD_SIZE;
+    gf[110] = this._activeStrikePos[2] - originZ * CHUNK_WORLD_SIZE;
+    gf[111] = effectState.lightningRate || 0.0;
     this.device.queue.writeBuffer(this.globalUniformBuffer, 0, this._globalCpu);
 
     packCelestialBuffer(celState, this._celestialF32, this._celestialU32);
@@ -13755,12 +14305,12 @@ class AlienWorldApp {
           shadowPass.drawIndexedIndirect(this.chunkPool.terrainIndirectBuffer, s * 20);
         }
       }
-      // Cast crisp animated shadows from crystals, fungi, fronds, landmarks & flying creatures (skip tiny glowing dust motes)
+      // Cast crisp animated shadows from crystals, fungi, fronds, landmarks & flying creatures (skip tiny glowing dust motes & bolts)
       shadowPass.setPipeline(this.instShadowPipeline);
       shadowPass.setBindGroup(0, this.instShadowGlobalBG);
       for (let m = 0; m < this.meshCount; m++) {
         const h = this.meshRegistry.list[m];
-        if (h.id === 'sporeMote' || h.id === 'dustWisp' || h.id === 'cinderEmber') continue;
+        if (h.id === 'sporeMote' || h.id === 'dustWisp' || h.id === 'cinderEmber' || h.id === 'voltaicBolt') continue;
         shadowPass.setBindGroup(1, this.instMeshBG, [m * UNIFORM_ALIGN]);
         shadowPass.setVertexBuffer(0, h.vertexBuffer);
         shadowPass.setIndexBuffer(h.indexBuffer, 'uint32');
@@ -14044,7 +14594,7 @@ function __req(id) {
   __mods[id](__req, exp);
   return exp;
 }
-__req(46);
+__req(47);
 })();
 </script>
 </body>

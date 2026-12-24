@@ -155,7 +155,8 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
 
       let cosInner = cos(sRad * 0.92);
       let cosOuter = cos(sRad * 1.18);
-      let sunDisc = smoothstep(cosOuter, cosInner, sDot) * 5.8 * skyVis * smoothstep(-0.03, 0.02, dir.y);
+      let dustSunDim = 1.0 - u.effectSkyAndPost.w * (1.0 - u.skyZenith.w * 0.85) * 0.92;
+      let sunDisc = smoothstep(cosOuter, cosInner, sDot) * 5.8 * skyVis * dustSunDim * smoothstep(-0.03, 0.02, dir.y);
       baseSky = baseSky + sCol * sunDisc;
     }
   }
@@ -694,13 +695,17 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
 
   // Physical atmospheric transmission: daytime sky in-scattering sits in front of spaceCol,
   // while nighttime atmosphere turns crystal clear so stars, planets, comets & galaxies shine sharply.
-  let atmTrans = smoothstep(-0.02, 0.24, dir.y) * mix(0.86, 0.98, nightVis);
+  // Heavy Dust Maelstroms veil space & upper sky behind dense suspended ochre particulate.
+  let openAir = 1.0 - u.skyZenith.w * 0.85;
+  let dustEnv = u.effectSkyAndPost.w * openAir;
+  let elecRate = u.effectElectric.w * openAir;
+  let atmTrans = smoothstep(-0.02, 0.24, dir.y) * mix(0.86, 0.98, nightVis) * (1.0 - dustEnv * 0.92);
   var sky = baseSky + spaceCol * atmTrans;
 
   // Wispy high-altitude domain-warped alien cirrus + storm cloud decks (in front of sky & moons)
   if (dir.y > 0.02 && dir.y < 0.98) {
     let cloudBoost = u.effectSkyAndPost.x;
-    let flash = u.effectWindAndFlash.w;
+    let flash = u.effectWindAndFlash.w * openAir;
     let windDrift = u.effectWindAndFlash.xy * (0.004 + cloudBoost * 0.010);
     let baseUV = dir.xz / (dir.y + 0.22) * 1.45 + vec2<f32>(u.cameraLocal.w * (0.004 + windDrift.x), -u.cameraLocal.w * (0.002 - windDrift.y));
     let w1 = fbm2D(baseUV.x * 0.65, baseUV.y * 0.65, u.worldParams.x ^ 0x1144u, 2);
@@ -714,12 +719,44 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
     let stormCloud = mix(u.skyZenith.rgb * 0.72, u.fogColor.rgb * 1.12, clamp(0.35 + cn * 0.5, 0.0, 1.0));
     let nightCloud = baseSky * 0.72 + u.sunTint.rgb * 0.025;
     var cloudCol = mix(nightCloud, mix(dayCloud, stormCloud, cloudBoost * 0.80), clamp(daylight + twilight * 0.75, 0.0, 1.0));
-    // Sheet lightning briefly illuminates storm cloud undersides
-    if (flash > 0.01) {
+
+    // Voltaic Squall: brooding intracloud plasma veins + localized sheet lightning erupting above strike points
+    if (elecRate > 0.02) {
+      let veinNoise = 1.0 - abs(fbm2D(cloudUV.x * 2.2 + u.cameraLocal.w * 0.06, cloudUV.y * 2.2 - u.cameraLocal.w * 0.04, u.worldParams.x ^ 0x6A3Bu, 3));
+      let cloudVein = pow(smoothstep(0.62, 0.96, veinNoise), 3.0);
+      let idleSpark = pow(max(0.0, sin(u.cameraLocal.w * 5.2 + cn * 9.0 + w1 * 7.0)), 14.0) * elecRate * 0.55;
+      var strikeFocus: f32 = 0.45;
+      if (flash > 0.01) {
+        let toStrike = u.effectElectric.xyz - u.cameraLocal.xyz;
+        let strikeLen = length(toStrike);
+        if (strikeLen > 1.0) {
+          let sDir = normalize(vec3<f32>(toStrike.x, max(toStrike.y + 70.0, 35.0), toStrike.z));
+          strikeFocus = 0.35 + 1.35 * pow(max(0.0, dot(dir, sDir)), 5.0);
+        }
+      }
+      let sheetGlow = (flash * strikeFocus * (0.45 + 0.55 * smoothstep(0.0, 0.4, cn) + cloudVein * 2.1) + cloudVein * idleSpark);
+      cloudCol = cloudCol + vec3<f32>(0.72, 0.82, 1.55) * sheetGlow;
+    } else if (flash > 0.01) {
       cloudCol = cloudCol + vec3<f32>(0.76, 0.84, 1.45) * (flash * (0.45 + 0.55 * smoothstep(0.0, 0.4, cn)));
     }
-    let cloudAlpha = cloudMask * mix(mix(0.22, 0.26, daylight), 0.76, cloudBoost);
+
+    let cloudAlpha = cloudMask * mix(mix(0.22, 0.26, daylight), 0.78, cloudBoost);
     sky = mix(sky, cloudCol, cloudAlpha);
+  }
+
+  // Towering billowing ochre sandstorm wall overhead inside Dust Maelstroms
+  if (dustEnv > 0.01) {
+    let t = u.cameraLocal.w;
+    let wDir = u.effectWindAndFlash.xy;
+    let az = atan2(dir.z, dir.x);
+    let windSweep = dot(dir.xz, vec2<f32>(-wDir.y, wDir.x));
+    let dUV = vec2<f32>(az * 1.9 + windSweep * 1.6 - t * 0.16, dir.y * 4.4 - t * 0.05);
+    let billowA = fbm2D(dUV.x, dUV.y, u.worldParams.x ^ 0x5B21u, 3);
+    let billowB = fbm2D(dUV.x * 2.1 - t * 0.28, dUV.y * 1.8 + billowA * 0.65, u.worldParams.x ^ 0x9E43u, 2);
+    let billow = clamp(0.5 + billowA * 0.42 + billowB * 0.30, 0.0, 1.0);
+    let elevVeil = mix(0.42, 0.96, smoothstep(0.85, -0.05, dir.y));
+    let dustWallCol = mix(u.fogColor.rgb * 0.86, u.skyHorizon.rgb * 1.06, billow);
+    sky = mix(sky, dustWallCol, dustEnv * elevVeil * (0.58 + 0.32 * billow));
   }
 
   // Ethereal vertical aurora curtains high in the sky during Grav-Shear Anomalies
@@ -861,19 +898,76 @@ fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
   let bloomAndShafts = textureSample(bloomTex, linSampler, in.uv).rgb;
   hdr = hdr + bloomAndShafts;
 
-  // Subtle regional weather atmosphere vignette & wind-blown dust veil (fades out inside caves)
+  // Depth-aware regional weather immersion: blowing Dust Maelstrom curtains & Voltaic Squall charged rain
+  let openAir = 1.0 - u.skyZenith.w * 0.85;
+  let dustEnv = u.effectSkyAndPost.w * openAir;
+  let elecEnv = u.effectElectric.w * openAir;
+  let flash = u.effectWindAndFlash.w * openAir;
+  let t = u.cameraLocal.w;
+
+  if (dustEnv > 0.01 || elecEnv > 0.01 || flash > 0.01) {
+    let ndc = vec2<f32>(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
+    let pNear = u.invViewProj * vec4<f32>(ndc, 0.0, 1.0);
+    let pFar = u.invViewProj * vec4<f32>(ndc, 1.0, 1.0);
+    let viewDir = normalize(pFar.xyz / pFar.w - pNear.xyz / pNear.w);
+
+    let depthDims = vec2<f32>(textureDimensions(depthTex));
+    let px = vec2<i32>(clamp(in.uv * depthDims, vec2<f32>(0.0), depthDims - vec2<f32>(1.0)));
+    let sceneDepth = textureLoad(depthTex, px, 0);
+    var sceneDist: f32 = u.screenParams.w;
+    if (sceneDepth < 0.9994) {
+      let pScene = u.invViewProj * vec4<f32>(ndc, sceneDepth, 1.0);
+      sceneDist = length(pScene.xyz / pScene.w - u.cameraLocal.xyz);
+    }
+
+    // Blowing sandstorm curtains & whipping sunlit grit sheets (thickens rapidly with depth)
+    if (dustEnv > 0.01) {
+      let depthMask = smoothstep(4.0, 68.0, sceneDist);
+      let nearMask = smoothstep(2.5, 22.0, sceneDist);
+      let az = atan2(viewDir.z, viewDir.x);
+      let sheetUV1 = vec2<f32>(az * 2.4 - t * 1.15, viewDir.y * 5.2 + t * 0.14);
+      let sheetUV2 = vec2<f32>(az * 5.8 - t * 2.65, viewDir.y * 13.5 - t * 0.45);
+      let s1 = fbm2D(sheetUV1.x, sheetUV1.y, u.worldParams.x ^ 0x31A9u, 2) * 0.5 + 0.5;
+      let s2 = noise2D(sheetUV2.x, sheetUV2.y, u.worldParams.x ^ 0x74C3u) * 0.5 + 0.5;
+      let gritStreak = pow(smoothstep(0.48, 0.94, s2), 2.2) * (0.55 + 0.45 * s1);
+      let dustCol = mix(u.fogColor.rgb * 0.92, u.skyHorizon.rgb * 1.12, s1);
+      let curtainAmt = dustEnv * (depthMask * (0.26 + 0.24 * s1) + nearMask * gritStreak * 0.26);
+      hdr = mix(hdr, dustCol, clamp(curtainAmt, 0.0, 0.62));
+    }
+
+    // Voltaic Squall: slanted ionized squall rain streaks + localized strike corona glare
+    if (elecEnv > 0.01) {
+      let rainDepth = smoothstep(2.5, 26.0, sceneDist);
+      let slant = in.uv.x * 1.0 + in.uv.y * 0.24;
+      let r1 = noise2D(slant * 84.0 - t * 5.5, in.uv.y * 16.0 - t * 22.0, 4157u);
+      let r2 = noise2D(slant * 142.0 - t * 8.0 + 19.3, in.uv.y * 26.0 - t * 34.0, 8291u);
+      let rainStreak = smoothstep(0.56, 0.92, r1) * 0.65 + smoothstep(0.62, 0.95, r2) * 0.45;
+      let rainCol = mix(vec3<f32>(0.42, 0.56, 0.96), vec3<f32>(0.84, 0.92, 1.55), clamp(flash * 1.4, 0.0, 1.0));
+      hdr = hdr + rainCol * (rainStreak * rainDepth * elecEnv * (0.085 + flash * 0.28));
+    }
+
+    if (flash > 0.01) {
+      let toStrike = u.effectElectric.xyz - u.cameraLocal.xyz;
+      let strikeDist = length(toStrike);
+      var strikeGlare: f32 = 0.0;
+      if (strikeDist > 1.0 && strikeDist < 240.0) {
+        let sDir = toStrike / strikeDist;
+        let align = max(0.0, dot(viewDir, sDir));
+        let prox = 1.0 - smoothstep(25.0, 210.0, strikeDist);
+        strikeGlare = (pow(align, 7.0) * 0.26 + pow(align, 28.0) * 0.34) * (0.35 + 0.65 * prox);
+      }
+      hdr = hdr + vec3<f32>(0.09, 0.12, 0.22) * (flash * 0.85) + vec3<f32>(0.55, 0.68, 1.25) * (flash * strikeGlare);
+    }
+  }
+
+  // Subtle regional weather atmosphere vignette & peripheral veil (fades out inside caves)
   let vigStr = u.effectTint.w * (1.0 - u.skyZenith.w * 0.72);
   if (vigStr > 0.005) {
     let centered = (in.uv - vec2<f32>(0.5)) * vec2<f32>(1.45, 1.35);
-    let edge = smoothstep(0.32, 1.08, length(centered));
-    let dustHaze = u.effectSkyAndPost.w;
-    let streak = 0.80 + 0.20 * sin(in.uv.y * 28.0 + u.cameraLocal.w * 4.5 + in.uv.x * 6.0);
-    let veilAmt = edge * vigStr * (0.28 + dustHaze * 0.24 * streak);
-    hdr = mix(hdr, u.effectTint.rgb * 0.42 + hdr * 0.52, clamp(veilAmt, 0.0, 0.36));
-  }
-  let flash = u.effectWindAndFlash.w * (1.0 - u.skyZenith.w * 0.85);
-  if (flash > 0.01) {
-    hdr = hdr + vec3<f32>(0.10, 0.13, 0.22) * flash;
+    let edge = smoothstep(0.30, 1.06, length(centered));
+    let streak = 0.80 + 0.20 * sin(in.uv.y * 28.0 + t * 4.5 + in.uv.x * 6.0);
+    let veilAmt = edge * vigStr * (0.30 + dustEnv * 0.30 * streak);
+    hdr = mix(hdr, u.effectTint.rgb * 0.46 + hdr * 0.48, clamp(veilAmt, 0.0, 0.46));
   }
 
   // Exposure + ACES Filmic Tonemapping

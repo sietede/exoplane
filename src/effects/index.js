@@ -482,11 +482,12 @@ export function evaluateActiveEffects(effectBlend, baseAtm, time, daylight = 1.0
 
   return {
     atmosphere: outAtm,
-    fogRangeScale: Math.max(0.50, Math.min(1.10, fogRangeScale)),
+    fogRangeScale: Math.max(0.30, Math.min(1.10, fogRangeScale)),
     windDirX: effectBlend.dirX,
     windDirZ: effectBlend.dirZ,
     stormIntensity,
     lightningFlash,
+    lightningRate,
     cloudCoverBoost,
     gravAurora,
     ashHaze,

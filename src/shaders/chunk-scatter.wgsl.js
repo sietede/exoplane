@@ -167,12 +167,14 @@ fn scatterProps(@builtin(global_invocation_id) gid: vec3<u32>) {
         let rulePick = eaStart + (hEa % eaCount);
         let rule = scatterRules[rulePick];
         let rEa = hashToFloat01(pcg32(hEa));
-        if (rEa < rule.params.x * 0.085 * densityScale * chosenEffW) {
+        let eaAnimMode = rule.ruleMeta.z;
+        let eaDensityMult = select(0.085, 0.19, eaAnimMode == 11u);
+        if (rEa < rule.params.x * eaDensityMult * densityScale * chosenEffW) {
           let iSlot = atomicAdd(&slotCounters[slot].instCount, 1u);
           if (iSlot < MAX_INSTANCES_PER_SLOT) {
             let h1 = pcg32(hEa ^ 0x13572468u);
             let h2 = pcg32(h1 ^ 0x86427531u);
-            let animMode = rule.ruleMeta.z;
+            let animMode = eaAnimMode;
             let isShard = (rule.ruleMeta.w & 4u) != 0u;
             let scale = mix(rule.params.y, rule.params.z, pow(max(1e-4, hashToFloat01(h1)), 1.25));
             let yaw = hashToFloat01(h2) * 6.2831853;
@@ -180,8 +182,8 @@ fn scatterProps(@builtin(global_invocation_id) gid: vec3<u32>) {
             let orbitR = u32(clamp(rule.colorB.w, 0.0, 255.0));
 
             let clearFloor = max(wyM, SEA_LEVEL + 1.5);
-            let minLift = select(5.0, 9.0, isShard);
-            let liftSpan = select(28.0, 34.0, isShard || animMode == 11u || animMode == 13u);
+            let minLift = select(select(5.0, 9.0, isShard), 2.0, animMode == 11u);
+            let liftSpan = select(select(28.0, 34.0, isShard || animMode == 13u), 64.0, animMode == 11u);
             let lift = minLift + hashToFloat01(pcg32(h1 ^ 0x2222u)) * liftSpan;
             let spawnY = (clearFloor + lift) - f32(buildParams.chunkCoord.y) * CHUNK_WORLD_SIZE;
 

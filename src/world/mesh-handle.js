@@ -18,6 +18,7 @@ export const ANIM_MODE = {
   GRAV_FLOAT: 12,
   EMBER_FALL: 13,
   ASTRAL_DRIFT: 14,
+  VOLTAIC_ARC: 15,
 };
 
 export class MeshBuilder {

@@ -330,6 +330,16 @@ fn fs_water(in: WaterVSOut) -> @location(0) vec4<f32> {
       }
     }
   }
+  if (u.effectWindAndFlash.w > 0.01) {
+    let toStrike = u.effectElectric.xyz - in.relPos;
+    let sDistSq = dot(toStrike, toStrike);
+    let sAtten = 1.0 / (1.0 + sDistSq * 0.00035);
+    let sDir = normalize(toStrike + vec3<f32>(0.0, 24.0, 0.0));
+    let sh = normalize(sDir - viewDir);
+    let ndh = max(1e-5, dot(nrm, sh));
+    let strikeGlint = pow(ndh, 120.0) * 3.2 + pow(ndh, 24.0) * 0.35;
+    specAccum = specAccum + vec3<f32>(0.78, 0.90, 1.65) * (u.effectWindAndFlash.w * sAtten * (strikeGlint + 0.22));
+  }
   waterCol = waterCol + specAccum;
 
   // Animated lapping shoreline foam — strictly gated to actual shallow shorelines within foam distance

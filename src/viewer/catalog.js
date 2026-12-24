@@ -35,6 +35,7 @@ const ANIM_MODE_LABELS = {
   [ANIM_MODE.GRAV_FLOAT]:      'Anti-Grav Float',
   [ANIM_MODE.EMBER_FALL]:      'Helical Ember Fall',
   [ANIM_MODE.ASTRAL_DRIFT]:    'Orbital Halo Drift (Stateful)',
+  [ANIM_MODE.VOLTAIC_ARC]:     'Voltaic Crackle',
 };
 
 const CATEGORY_LABELS = {
@@ -678,6 +679,25 @@ export function buildObjectCatalog() {
         colorA: s.colorA ?? [0.3, 0.9, 0.9],
         colorB: s.colorB ?? [0.8, 0.4, 1.0],
         glow: s.glow ?? 2.0,
+      });
+    }
+
+    for (const d of (eff.dynamicPhenomena || [])) {
+      const ent = entityPluginMap.get(d.id);
+      const habitat = d.habitat ?? ent?.habitat ?? 'air';
+      pushRule(d.id, {
+        sourceType: 'effect',
+        kind: 'dynamic',
+        kindLabel: 'Effect · Dynamic Discharge',
+        effect: effMeta,
+        source: effMeta,
+        sourceWorldShare: worldShare,
+        habitat,
+        scaleMin: d.scaleMin ?? 0.5,
+        scaleMax: d.scaleMax ?? 10.0,
+        colorA: d.colorA ?? [0.76, 0.84, 1.0],
+        colorB: d.colorB ?? [0.54, 0.96, 1.0],
+        glow: d.glow ?? 4.5,
       });
     }
   }

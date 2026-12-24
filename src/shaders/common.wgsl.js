@@ -79,6 +79,7 @@ struct GlobalUniforms {
   effectWindAndFlash: vec4<f32>, // xy = world wind/drift dir, z = stormIntensity, w = lightningFlash
   effectSkyAndPost: vec4<f32>,   // x = cloudCoverBoost, y = gravAurora, z = ashHaze, w = dustHaze
   effectTint: vec4<f32>,         // rgb = atmospheric post tint, w = vignetteStrength
+  effectElectric: vec4<f32>,     // xyz = active strike relPos, w = lightningRate (0..1)
 };
 
 struct BiomeGpuData {
@@ -371,6 +372,7 @@ fn evalSkyBackdrop(dir: vec3<f32>, u: GlobalUniforms, cel: CelestialUniforms) ->
   if (dir.y < 0.0) {
     baseSky = mix(u.skyHorizon.rgb, u.fogColor.rgb * 0.78, smoothstep(0.0, -0.25, dir.y));
   }
+  let dustEnv = u.effectSkyAndPost.w * (1.0 - u.skyZenith.w * 0.85);
   let twilight = cel.env.y;
   if (MAX_SUNS > 0u) {
     let sunCount = min(cel.counts.x, MAX_SUNS);
@@ -383,10 +385,15 @@ fn evalSkyBackdrop(dir: vec3<f32>, u: GlobalUniforms, cel: CelestialUniforms) ->
       let skyVis = smoothstep(-0.08, 0.04, sDir.y) * sPower;
       let twilightVis = smoothstep(-0.16, 0.06, sDir.y) * sPower;
       let sDot = max(1e-5, dot(dir, sDir));
-      let mieWide = pow(sDot, 5.5) * (0.22 + twilight * 0.26) * twilightVis;
-      let mieTight = pow(sDot, 52.0) * 0.70 * skyVis;
+      let mieWide = pow(sDot, 5.5) * (0.22 + twilight * 0.26 + dustEnv * 0.16) * twilightVis;
+      let mieTight = pow(sDot, 52.0) * 0.70 * skyVis * (1.0 - dustEnv * 0.86);
       baseSky = baseSky + sCol * (mieWide + mieTight);
     }
+  }
+  if (dustEnv > 0.01) {
+    let dustBand = smoothstep(0.62, -0.04, dir.y) * dustEnv * 0.78;
+    let dustBackdrop = mix(u.fogColor.rgb, u.skyHorizon.rgb, 0.34);
+    baseSky = mix(baseSky, dustBackdrop, dustBand);
   }
   return baseSky;
 }
@@ -402,19 +409,38 @@ fn applyAerialFog(
   let fogStart = u.fogParams.x;
   let fogEnd = u.fogParams.y;
   let fogDensity = u.fogParams.z;
+  let openAir = 1.0 - u.skyZenith.w * 0.85;
+  let dustEnv = u.effectSkyAndPost.w * openAir;
 
   // Height-modulated exponential aerial perspective + smooth dissolve reaching 1.0 at fogEnd
   let heightFactor = exp(-max(0.0, worldY - 10.0) * 0.0042);
   let expFog = 1.0 - exp(-max(0.0, dist - fogStart * 0.20) * fogDensity * (0.60 + 0.50 * heightFactor));
   let rangeFog = smoothstep(fogStart, fogEnd, dist);
   let dissolve = rangeFog * rangeFog * (1.8 - 0.8 * rangeFog);
-  let fogAmt = clamp(max(expFog * 0.72, dissolve), 0.0, 1.0);
+
+  // Turbulent sandstorm optical extinction: genuinely limits visibility inside Dust Maelstroms
+  var dustExt: f32 = 0.0;
+  var dustBillow: f32 = 0.5;
+  if (dustEnv > 0.01) {
+    let windDir = u.effectWindAndFlash.xy;
+    let t = u.cameraLocal.w;
+    let crossView = dot(viewDir.xz, vec2<f32>(-windDir.y, windDir.x));
+    let driftA = crossView * 4.2 + t * 0.95 + dist * 0.018;
+    let driftB = viewDir.y * 5.5 - t * 0.42 + dist * 0.011;
+    dustBillow = 0.5 + 0.5 * (sin(driftA + sin(driftB) * 1.15) * 0.62 + cos(driftA * 2.15 - driftB * 1.7 - t * 0.85) * 0.38);
+    let dustRate = (0.0145 + 0.0105 * dustBillow) * dustEnv * (0.72 + 0.42 * heightFactor);
+    dustExt = 1.0 - exp(-max(0.0, dist - 6.0) * dustRate);
+  }
+
+  let expCap = mix(0.72, 0.985, dustEnv);
+  let fogAmt = clamp(max(max(expFog * expCap, dustExt), dissolve), 0.0, 1.0);
 
   // Match exact sky gradient behind tall peaks so mountains dissolve invisibly instead of popping as silhouettes
   let skyBackdrop = evalSkyBackdrop(viewDir, u, cel);
   let sunDot = max(1e-5, dot(viewDir, normalize(u.sunDir.xyz)));
-  let mie = pow(sunDot, 5.0) * 0.50 + pow(sunDot, 24.0) * 0.40;
-  let nearFogColor = u.fogColor.rgb + u.sunTint.rgb * mie * 0.36 * (1.0 - u.skyZenith.w * 0.8);
+  let mie = pow(sunDot, 5.0) * 0.50 + pow(sunDot, 24.0) * 0.40 * (1.0 - dustEnv * 0.72);
+  let baseFogCol = mix(u.fogColor.rgb, mix(u.fogColor.rgb, u.skyHorizon.rgb, 0.24 + 0.22 * dustBillow), dustEnv * 0.82);
+  let nearFogColor = baseFogCol + u.sunTint.rgb * mie * (0.36 - dustEnv * 0.14) * (1.0 - u.skyZenith.w * 0.8);
   let skyMatchT = smoothstep(fogStart * 0.42, fogEnd * 0.94, dist);
   let finalFogColor = mix(nearFogColor, skyBackdrop, skyMatchT);
 

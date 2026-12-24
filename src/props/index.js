@@ -279,11 +279,16 @@ function buildAshCairn() {
 
 function buildVoltaicSpire() {
   const m = new MeshBuilder();
-  // Jagged branched fulgurite lightning-rod spires with intensely ionized tips
-  m.addPrism( 0.00, -0.22,  0.00, 0.24, 3.15, 0.22, 5,  0.18, -0.10, 1.00, 0.06, 0.0);
-  m.addPrism( 0.16,  1.25, -0.08, 0.12, 1.45, 0.12, 4,  0.62,  0.26, 1.00, 0.55, 0.0);
-  m.addPrism(-0.14,  0.95,  0.12, 0.13, 1.55, 0.13, 4, -0.58,  0.34, 1.00, 0.50, 0.0);
-  m.addPrism(-0.28, -0.16, -0.22, 0.18, 1.75, 0.17, 5, -0.44, -0.36, 0.96, 0.05, 0.0);
+  // Jagged branched fulgurite lightning-rod spires with intensely ionized tips (anim=0 stays rooted)
+  m.addPrism( 0.00, -0.22,  0.00, 0.28, 3.65, 0.25, 5,  0.22, -0.12, 1.00, 0.08, 0.0);
+  m.addPrism( 0.18,  1.45, -0.09, 0.14, 1.70, 0.14, 4,  0.70,  0.28, 1.00, 0.55, 0.0);
+  m.addPrism(-0.16,  1.05,  0.14, 0.15, 1.80, 0.15, 4, -0.66,  0.38, 1.00, 0.50, 0.0);
+  m.addPrism(-0.30, -0.16, -0.24, 0.20, 2.05, 0.19, 5, -0.48, -0.40, 0.96, 0.08, 0.0);
+
+  // Live crackling St. Elmo's fire discharge arcs dancing off the ionized spire tips (anim=0.85..1.0)
+  m.addPrism( 0.22,  3.25, -0.12, 0.06, 1.35, 0.06, 4, -0.42,  0.34, 1.00, 0.95, 0.95);
+  m.addPrism( 0.86,  2.95,  0.18, 0.05, 1.05, 0.05, 4,  0.32, -0.48, 1.00, 0.92, 0.90);
+  m.addPrism(-0.80,  2.65,  0.50, 0.05, 1.10, 0.05, 4, -0.28, -0.36, 1.00, 0.92, 0.90);
   return m.build();
 }
 
@@ -300,5 +305,5 @@ export function registerAllProps(meshRegistry) {
   meshRegistry.register('slimeDrip',      ANIM_MODE.CEILING_SWAY,  buildSlimeDrip);
   meshRegistry.register('floatingShard',  ANIM_MODE.GRAV_FLOAT,    buildFloatingShard);
   meshRegistry.register('ashCairn',       ANIM_MODE.STATIC,        buildAshCairn);
-  meshRegistry.register('voltaicSpire',   ANIM_MODE.STATIC,        buildVoltaicSpire);
+  meshRegistry.register('voltaicSpire',   ANIM_MODE.VOLTAIC_ARC,   buildVoltaicSpire);
 }

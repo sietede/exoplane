@@ -56,7 +56,7 @@ import { SKY_AND_POST_WGSL, POST_WGSL } from './shaders/sky-and-post.wgsl.js';
 import { WATER_WGSL } from './shaders/water.wgsl.js';
 
 const UNIFORM_ALIGN = 256;
-const MAX_DYNAMIC_INSTANCES = 512;
+const MAX_DYNAMIC_INSTANCES = 768;
 const MAX_TELEPORT_COORD = 10_000_000;
 
 class AlienWorldApp {
@@ -85,6 +85,13 @@ class AlienWorldApp {
     this._hudTimer = 0;
     this._structTimer = 0;
     this._cachedStructures = [];
+    this._lightningBolts = [];
+    this._stormGusts = [];
+    this._majorBoltTimer = 0.8;
+    this._staticArcTimer = 0.25;
+    this._prevEffectFlash = 0.0;
+    this._activeStrikePos = [0, -9999, 0];
+    this._activeStrikeFlash = 0.0;
     this._warmupFrames = 32; // Fast initial burst so opening view populates immediately
 
     this.audio = new ProceduralAudio();
@@ -210,13 +217,13 @@ class AlienWorldApp {
   _createCoreBuffers() {
     const dev = this.device;
 
-    // GlobalUniforms: 432 bytes (27 x vec4)
+    // GlobalUniforms: 448 bytes (28 x vec4)
     this.globalUniformBuffer = dev.createBuffer({
       label: 'global-uniforms',
-      size: 432,
+      size: 448,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
-    this._globalCpu = new ArrayBuffer(432);
+    this._globalCpu = new ArrayBuffer(448);
     this._globalF32 = new Float32Array(this._globalCpu);
     this._globalI32 = new Int32Array(this._globalCpu);
     this._globalU32 = new Uint32Array(this._globalCpu);
@@ -1239,6 +1246,11 @@ class AlienWorldApp {
     this.flight.spawnAt(wx, wz, this.worldSeed);
     this.statefulPool.clear();
     this._cachedStructures = [];
+    this._lightningBolts = [];
+    this._stormGusts = [];
+    this._activeStrikeFlash = 0.0;
+    this._majorBoltTimer = 0.45;
+    this._staticArcTimer = 0.15;
     this._structTimer = 0;
     this._warmupFrames = 32;
     this._hudTimer = 0;
@@ -1306,6 +1318,194 @@ class AlienWorldApp {
     knob.setAttribute('cx', kx); knob.setAttribute('cy', ky);
   }
 
+  _updateStormPhenomena(dt, wx, wy, wz, forward, effectState, openAir) {
+    // 1. Advance active Voltaic Squall 3D lightning bolts & nearby crackling static arcs
+    const boltHandle = this.meshRegistry.get('voltaicBolt');
+    const elecRate = (effectState.lightningRate || 0) * openAir;
+    let boltFlash = 0.0;
+
+    for (let i = this._lightningBolts.length - 1; i >= 0; i--) {
+      const b = this._lightningBolts[i];
+      b.age += dt;
+      if (b.age >= b.duration) {
+        this._lightningBolts.splice(i, 1);
+        continue;
+      }
+      const u = b.age / b.duration;
+      // Crisp double-flicker discharge envelope (bright strike -> rapid dip -> secondary re-strike -> decay)
+      const p1 = Math.exp(-u * 6.2);
+      const p2 = u > 0.28 ? Math.exp(-(u - 0.28) * 8.5) * 0.82 : 0.0;
+      const env = Math.min(1.0, (p1 + p2) * (1.0 - u * u));
+      b.liveScale = Math.max(0.05, b.scale * (0.65 + 0.35 * env));
+      b.liveGlow = b.glow * (0.45 + 0.95 * env);
+      if (b.isMajor && env > boltFlash) {
+        boltFlash = env;
+        this._activeStrikePos[0] = b.wx;
+        this._activeStrikePos[1] = b.wy + 20.0;
+        this._activeStrikePos[2] = b.wz;
+      }
+    }
+
+    if (boltHandle && elecRate > 0.08) {
+      const fwdAng = Math.atan2(forward[2], forward[0]);
+      const spawnMajorStrike = () => {
+        // Place major cloud-to-ground strike 34..150 m ahead within forward view cone
+        const ang = fwdAng + (Math.random() - 0.5) * 2.05;
+        const dist = 34.0 + Math.random() * 116.0;
+        const sx = wx + Math.cos(ang) * dist;
+        const sz = wz + Math.sin(ang) * dist;
+        const { height } = evalMacroHeight(sx, sz, this.worldSeed);
+        const sy = Math.max(height, SEA_LEVEL) - 1.5;
+        const scale = 8.5 + Math.random() * 5.2;
+        const dur = 0.24 + Math.random() * 0.14;
+        const cyanMix = Math.random();
+        const col = [
+          0.74 - cyanMix * 0.20,
+          0.82 + cyanMix * 0.14,
+          1.00,
+        ];
+        this._lightningBolts.push({
+          meshId: boltHandle.meshId,
+          animMode: boltHandle.ambientAnimMode,
+          wx: sx, wy: sy, wz: sz,
+          scale, liveScale: scale,
+          yaw: Math.random() * Math.PI * 2,
+          pitch: (Math.random() - 0.5) * 0.16,
+          phase: Math.random() * Math.PI * 2,
+          orbitRadius: 0,
+          color: col,
+          glow: 5.8, liveGlow: 5.8,
+          age: 0, duration: dur,
+          isMajor: true,
+        });
+        // Often fork a companion leader from the upper storm cloud for a multi-branched strike
+        if (Math.random() < 0.65) {
+          this._lightningBolts.push({
+            meshId: boltHandle.meshId,
+            animMode: boltHandle.ambientAnimMode,
+            wx: sx + (Math.random() - 0.5) * 14.0,
+            wy: sy + 14.0 + Math.random() * 18.0,
+            wz: sz + (Math.random() - 0.5) * 14.0,
+            scale: scale * (0.55 + Math.random() * 0.30),
+            liveScale: scale * 0.65,
+            yaw: Math.random() * Math.PI * 2,
+            pitch: (Math.random() - 0.5) * 0.42,
+            phase: Math.random() * Math.PI * 2,
+            orbitRadius: 0,
+            color: [0.58, 0.92, 1.00],
+            glow: 5.0, liveGlow: 5.0,
+            age: 0, duration: dur * 0.85,
+            isMajor: false,
+          });
+        }
+        this._activeStrikePos[0] = sx;
+        this._activeStrikePos[1] = sy + 20.0;
+        this._activeStrikePos[2] = sz;
+        boltFlash = Math.max(boltFlash, Math.min(1.0, 0.72 + elecRate * 0.32));
+      };
+
+      // Synchronize with deterministic regional flash onset + own nearby strike cadence
+      const flashRising = effectState.lightningFlash > 0.35 && this._prevEffectFlash <= 0.35;
+      this._majorBoltTimer -= dt * (0.55 + elecRate * 0.95);
+      if (flashRising || this._majorBoltTimer <= 0) {
+        this._majorBoltTimer = 1.5 + Math.random() * 2.1;
+        if (this._lightningBolts.length < 24) {
+          spawnMajorStrike();
+        }
+      }
+
+      // Continuous nearby crackling air-to-air static arcs snapping 10..56 m around the player
+      this._staticArcTimer -= dt * (0.50 + elecRate * 1.35);
+      if (this._staticArcTimer <= 0) {
+        this._staticArcTimer = 0.14 + Math.random() * 0.28;
+        if (this._lightningBolts.length < 32) {
+          const ang = fwdAng + (Math.random() - 0.5) * 2.6;
+          const dist = 10.0 + Math.random() * 46.0;
+          const ax = wx + Math.cos(ang) * dist;
+          const az = wz + Math.sin(ang) * dist;
+          const ay = Math.max(SEA_LEVEL + 2.5, wy + (Math.random() - 0.45) * 28.0);
+          const scale = 0.55 + Math.random() * 1.45;
+          const dur = 0.12 + Math.random() * 0.14;
+          this._lightningBolts.push({
+            meshId: boltHandle.meshId,
+            animMode: boltHandle.ambientAnimMode,
+            wx: ax, wy: ay, wz: az,
+            scale, liveScale: scale,
+            yaw: Math.random() * Math.PI * 2,
+            pitch: (Math.random() - 0.5) * 2.4,
+            phase: Math.random() * Math.PI * 2,
+            orbitRadius: 0,
+            color: Math.random() < 0.5 ? [0.50, 0.96, 1.00] : [0.76, 0.62, 1.00],
+            glow: 4.8, liveGlow: 4.8,
+            age: 0, duration: dur,
+            isMajor: false,
+          });
+        }
+      }
+    } else {
+      this._majorBoltTimer = Math.min(this._majorBoltTimer, 0.6);
+      this._staticArcTimer = Math.min(this._staticArcTimer, 0.2);
+    }
+
+    this._prevEffectFlash = effectState.lightningFlash;
+    this._activeStrikeFlash = boltFlash;
+
+    // 2. World-anchored 3D blowing sandstorm gusts around the player inside Dust Maelstroms
+    this._stormGusts.length = 0;
+    const dustEnv = (effectState.dustHaze || 0) * openAir;
+    const dustHandle = this.meshRegistry.get('dustWisp');
+    if (dustHandle && dustEnv > 0.08) {
+      const cellXZ = 14.0;
+      const cellY = 12.0;
+      const cx0 = Math.floor(wx / cellXZ);
+      const cy0 = Math.floor(wy / cellY);
+      const cz0 = Math.floor(wz / cellXZ);
+      const keepProb = Math.min(0.95, 0.25 + dustEnv * 0.70);
+      for (let dz = -2; dz <= 2; dz++) {
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -2; dx <= 2; dx++) {
+            const gx = cx0 + dx;
+            const gy = cy0 + dy;
+            const gz = cz0 + dz;
+            // Fast deterministic integer hash per 3D world cell (world-anchored, zero camera-stick)
+            let h = Math.imul(gx, 374761393) ^ Math.imul(gy, 668265263) ^ Math.imul(gz, 2147483647) ^ 0x51A7E3C1;
+            h = Math.imul(h ^ (h >>> 13), 1274126177);
+            h = (h ^ (h >>> 16)) >>> 0;
+            if ((h / 4294967296) > keepProb) continue;
+
+            const h1 = (Math.imul(h ^ 0x27D4EB2D, 2246822519) >>> 0) / 4294967296;
+            const h2 = (Math.imul(h ^ 0x165667B1, 3266489917) >>> 0) / 4294967296;
+            const h3 = (Math.imul(h ^ 0x85EBCA77, 668265263) >>> 0) / 4294967296;
+            const h4 = (Math.imul(h ^ 0xC2B2AE3D, 2654435761) >>> 0) / 4294967296;
+
+            const px = (gx + h1) * cellXZ;
+            const py = (gy + h2) * cellY;
+            const pz = (gz + h3) * cellXZ;
+            if (py < SEA_LEVEL + 1.2) continue;
+
+            const gustScale = (0.95 + h4 * 1.75) * (0.55 + 0.45 * dustEnv);
+            this._stormGusts.push({
+              meshId: dustHandle.meshId,
+              animMode: dustHandle.ambientAnimMode,
+              wx: px, wy: py, wz: pz,
+              scale: gustScale,
+              yaw: 0,
+              pitch: 2.3 + h3 * 1.4, // WIND_STREAK speed
+              phase: h4 * Math.PI * 2,
+              orbitRadius: 20,
+              color: [
+                0.82 + h1 * 0.16,
+                0.55 + h2 * 0.18,
+                0.24 + h3 * 0.16,
+              ],
+              glow: 0.34,
+            });
+          }
+        }
+      }
+    }
+  }
+
   _uploadDynamicInstances(originChunkX, originChunkY, originChunkZ) {
     let count = 0;
     const ox = originChunkX * CHUNK_WORLD_SIZE;
@@ -1318,7 +1518,7 @@ class AlienWorldApp {
       this._dynInstF32[o + 0] = e.wx - ox;
       this._dynInstF32[o + 1] = e.wy - oy;
       this._dynInstF32[o + 2] = e.wz - oz;
-      this._dynInstF32[o + 3] = e.scale;
+      this._dynInstF32[o + 3] = e.liveScale ?? e.scale;
 
       this._dynInstF32[o + 4] = e.yaw;
       this._dynInstF32[o + 5] = e.pitch;
@@ -1330,12 +1530,14 @@ class AlienWorldApp {
       this._dynInstF32[o + 8]  = e.color[0];
       this._dynInstF32[o + 9]  = e.color[1];
       this._dynInstF32[o + 10] = e.color[2];
-      this._dynInstF32[o + 11] = e.glow;
+      this._dynInstF32[o + 11] = e.liveGlow ?? e.glow;
       count++;
     };
 
     for (const s of this._cachedStructures) pushInst(s, true);
     for (const e of this.statefulPool.entities) pushInst(e, true);
+    for (const b of this._lightningBolts) pushInst(b, true);
+    for (const g of this._stormGusts) pushInst(g, true);
 
     if (count > 0) {
       this.device.queue.writeBuffer(this.dynamicInstancesBuffer, 0, this._dynInstCpu, 0, count * 48);
@@ -1395,6 +1597,22 @@ class AlienWorldApp {
     const atm = effectState.atmosphere;
     const targetCave = evalCaveEnclosure(wx, wy, wz, this.worldSeed);
     this.caveEnclosureSmooth += (targetCave - this.caveEnclosureSmooth) * Math.min(1.0, dt * 3.5);
+    this._updateStormPhenomena(paused ? 0 : dt, wx, wy, wz, forward, effectState, openAir);
+    const effectiveFlash = Math.min(1.0, Math.max(effectState.lightningFlash, this._activeStrikeFlash));
+    const extraFlash = Math.max(0.0, effectiveFlash - effectState.lightningFlash) * openAir;
+    if (extraFlash > 0.01) {
+      atm.ambientSky[0] += 0.55 * extraFlash;
+      atm.ambientSky[1] += 0.62 * extraFlash;
+      atm.ambientSky[2] += 1.05 * extraFlash;
+      atm.skyHorizon[0] += 0.45 * extraFlash;
+      atm.skyHorizon[1] += 0.52 * extraFlash;
+      atm.skyHorizon[2] += 0.90 * extraFlash;
+      atm.fogColor[0] += 0.30 * extraFlash;
+      atm.fogColor[1] += 0.36 * extraFlash;
+      atm.fogColor[2] += 0.68 * extraFlash;
+      atm.bloomStrength += 0.24 * extraFlash;
+    }
+    effectState.audio.lightningFlash = effectiveFlash;
     this.audio.update(dt, this.flight.speed, biomeBlend, this.caveEnclosureSmooth, wy, effectState.audio);
 
     // 3. Compute effective horizon fog range, then update hybrid stateful creatures & sparse deterministic structures
@@ -1402,8 +1620,9 @@ class AlienWorldApp {
     const viewPreset = VIEW_DISTANCES[this.viewDistanceKey];
     const forwardReachMeters = (viewPreset.loadRadiusChunks + viewPreset.leadChunks) * CHUNK_WORLD_SIZE;
     const effRangeScale = 1.0 + (effectState.fogRangeScale - 1.0) * (1.0 - this.caveEnclosureSmooth * 0.7);
-    const fogStart = viewPreset.fogStart * effRangeScale;
-    const fogEnd = viewPreset.fogEnd * Math.max(0.62, effRangeScale);
+    const dustNearPull = 1.0 - (effectState.dustHaze || 0) * 0.52 * openAir;
+    const fogStart = viewPreset.fogStart * Math.max(0.16, effRangeScale * dustNearPull);
+    const fogEnd = viewPreset.fogEnd * Math.max(0.32, effRangeScale);
     const fogDensity = atm.fogDensity * 1.15;
 
     if (!paused || this.statefulPool.entities.length === 0) {
@@ -1448,7 +1667,7 @@ class AlienWorldApp {
     const shadowFrustumPlanes = celState.shadowEnabled ? extractFrustumPlanesZO(shadowViewProj) : null;
     const shadowMaxDist = shadowHalfExtent + Math.hypot(forward[0], forward[2]) * shadowLead;
 
-    // 5. Upload GlobalUniforms (432 bytes) & CelestialUniforms
+    // 5. Upload GlobalUniforms (448 bytes) & CelestialUniforms
     const gf = this._globalF32;
     const gi = this._globalI32;
     const gu = this._globalU32;
@@ -1469,9 +1688,13 @@ class AlienWorldApp {
     gf[84] = atm.sunTint[0];      gf[85] = atm.sunTint[1];      gf[86] = atm.sunTint[2];      gf[87] = atm.bloomStrength;
     gf[88] = atm.ambientSky[0];   gf[89] = atm.ambientSky[1];   gf[90] = atm.ambientSky[2];   gf[91] = atm.exposure;
     gf[92] = atm.ambientGround[0];gf[93] = atm.ambientGround[1];gf[94] = atm.ambientGround[2];gf[95] = preset.scatterDensityScale;
-    gf[96] = effectState.windDirX;        gf[97]  = effectState.windDirZ;        gf[98]  = effectState.stormIntensity; gf[99]  = effectState.lightningFlash;
+    gf[96] = effectState.windDirX;        gf[97]  = effectState.windDirZ;        gf[98]  = effectState.stormIntensity; gf[99]  = effectiveFlash;
     gf[100] = effectState.cloudCoverBoost;gf[101] = effectState.gravAurora;      gf[102] = effectState.ashHaze;        gf[103] = effectState.dustHaze;
     gf[104] = effectState.postTint[0];    gf[105] = effectState.postTint[1];     gf[106] = effectState.postTint[2];    gf[107] = effectState.vignette;
+    gf[108] = this._activeStrikePos[0] - originX * CHUNK_WORLD_SIZE;
+    gf[109] = this._activeStrikePos[1] - originY * CHUNK_WORLD_SIZE;
+    gf[110] = this._activeStrikePos[2] - originZ * CHUNK_WORLD_SIZE;
+    gf[111] = effectState.lightningRate || 0.0;
     this.device.queue.writeBuffer(this.globalUniformBuffer, 0, this._globalCpu);
 
     packCelestialBuffer(celState, this._celestialF32, this._celestialU32);
@@ -1559,12 +1782,12 @@ class AlienWorldApp {
           shadowPass.drawIndexedIndirect(this.chunkPool.terrainIndirectBuffer, s * 20);
         }
       }
-      // Cast crisp animated shadows from crystals, fungi, fronds, landmarks & flying creatures (skip tiny glowing dust motes)
+      // Cast crisp animated shadows from crystals, fungi, fronds, landmarks & flying creatures (skip tiny glowing dust motes & bolts)
       shadowPass.setPipeline(this.instShadowPipeline);
       shadowPass.setBindGroup(0, this.instShadowGlobalBG);
       for (let m = 0; m < this.meshCount; m++) {
         const h = this.meshRegistry.list[m];
-        if (h.id === 'sporeMote' || h.id === 'dustWisp' || h.id === 'cinderEmber') continue;
+        if (h.id === 'sporeMote' || h.id === 'dustWisp' || h.id === 'cinderEmber' || h.id === 'voltaicBolt') continue;
         shadowPass.setBindGroup(1, this.instMeshBG, [m * UNIFORM_ALIGN]);
         shadowPass.setVertexBuffer(0, h.vertexBuffer);
         shadowPass.setIndexBuffer(h.indexBuffer, 'uint32');
