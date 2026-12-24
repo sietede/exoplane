@@ -6846,7 +6846,7 @@ struct DistantEffectSlot {
 };
 
 struct DistantEffectsUniforms {
-  meta: vec4<f32>, // x = count (0..6), y = daylight (0..1), z = nightVis (0..1), w = baseFogEnd (m)
+  header: vec4<f32>, // x = count (0..6), y = daylight (0..1), z = nightVis (0..1), w = baseFogEnd (m)
   items: array<DistantEffectSlot, 6>,
 };
 
@@ -12161,7 +12161,7 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
 
   // Distant Sky-Reaching Regional Effect Indicators (visible ~400 m .. 4.2 km beyond fogEnd,
   // growing naturally in 3D perspective and dissolving smoothly into local storm effects on entry)
-  let distCount = min(u32(distEff.meta.x + 0.5), MAX_DISTANT_EFFECTS);
+  let distCount = min(u32(distEff.header.x + 0.5), MAX_DISTANT_EFFECTS);
   if (distCount > 0u && openAir > 0.02 && dir.y > -0.10 && dir.y < 0.96) {
     let tNow = u.cameraLocal.w;
     let camWorldY = u.cameraLocal.y + f32(u.originChunk.y) * CHUNK_WORLD_SIZE;
@@ -12468,8 +12468,8 @@ fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
   let dustEnv = u.effectSkyAndPost.w * openAir;
   let elecEnv = u.effectElectric.w * openAir;
   let flash = u.effectWindAndFlash.w * openAir;
-  let distCount = min(u32(distEff.meta.x + 0.5), MAX_DISTANT_EFFECTS);
-  let baseFogEnd = max(distEff.meta.w, 120.0);
+  let distCount = min(u32(distEff.header.x + 0.5), MAX_DISTANT_EFFECTS);
+  let baseFogEnd = max(distEff.header.w, 120.0);
   let t = u.cameraLocal.w;
 
   // Quick check whether any distant storm's leading edge is close enough to cross inside fogEnd
@@ -12504,8 +12504,8 @@ fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
     // (sky pixels >= 0.9994 already rendered the matching upper maelstrom/thunderhead in fs_sky!)
     if (hasApproaching && sceneDepth < 0.9994) {
       let camWorldY = u.cameraLocal.y + f32(u.originChunk.y) * CHUNK_WORLD_SIZE;
-      let daylight = distEff.meta.y;
-      let nightVis = distEff.meta.z;
+      let daylight = distEff.header.y;
+      let nightVis = distEff.header.z;
       let litScale = 0.22 + 0.78 * daylight;
 
       for (var di: u32 = 0u; di < distCount; di = di + 1u) {

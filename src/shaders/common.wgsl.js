@@ -91,7 +91,7 @@ struct DistantEffectSlot {
 };
 
 struct DistantEffectsUniforms {
-  meta: vec4<f32>, // x = count (0..6), y = daylight (0..1), z = nightVis (0..1), w = baseFogEnd (m)
+  header: vec4<f32>, // x = count (0..6), y = daylight (0..1), z = nightVis (0..1), w = baseFogEnd (m)
   items: array<DistantEffectSlot, 6>,
 };
 
