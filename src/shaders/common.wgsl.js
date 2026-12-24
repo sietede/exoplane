@@ -67,7 +67,7 @@ struct GlobalUniforms {
   cameraLocal: vec4<f32>,        // xyz = pos relative to originChunk, w = time
   originChunk: vec4<i32>,        // xyz = integer render origin chunk, w = effectCount
   sunDir: vec4<f32>,             // xyz = normalized dir TO dominant light, w = lightIntensity
-  fogParams: vec4<f32>,          // x = fogStart, y = fogEnd, z = fogDensity, w = unused
+  fogParams: vec4<f32>,          // x = fogStart, y = fogEnd, z = fogDensity, w = shadowMaxDist
   screenParams: vec4<f32>,       // x = width, y = height, z = near, w = far
   worldParams: vec4<u32>,        // x = worldSeed, y = biomeCount, z = ruleCount, w = volumetricsSteps
   skyZenith: vec4<f32>,          // rgb, w = caveEnclosure (0..1)

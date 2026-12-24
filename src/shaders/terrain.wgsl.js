@@ -173,9 +173,10 @@ fn vs_main(v: VSIn) -> VSOut {
   return out;
 }
 
-// Fast 3x3 PCF shadow sampling (uniformity-safe via textureSampleCompareLevel)
-fn sampleShadow(relPos: vec3<f32>, nrm: vec3<f32>) -> f32 {
-  if (u.fogColor.w < 0.5) {
+// Fast 4-tap bilinear PCF shadow sampling with wide radial + NDC fade (zero pop-in)
+fn sampleShadow(relPos: vec3<f32>, nrm: vec3<f32>, dist: f32) -> f32 {
+  let shadowMaxDist = u.fogParams.w;
+  if (u.fogColor.w < 0.5 || dist >= shadowMaxDist) {
     return 1.0;
   }
   let biasedPos = relPos + nrm * 0.45 + u.sunDir.xyz * 0.35;
@@ -191,15 +192,18 @@ fn sampleShadow(relPos: vec3<f32>, nrm: vec3<f32>) -> f32 {
 
   let texel = 1.0 / vec2<f32>(textureDimensions(shadowMap));
   let o = texel * 0.95;
-  let dRef = depth - 0.0018;
+  let dRef = depth - 0.0016;
   var sum: f32 = 0.0;
   sum = sum + textureSampleCompareLevel(shadowMap, shadowSampler, clamp(uv + vec2<f32>(-o.x, -o.y), vec2<f32>(0.0), vec2<f32>(1.0)), dRef);
   sum = sum + textureSampleCompareLevel(shadowMap, shadowSampler, clamp(uv + vec2<f32>( o.x, -o.y), vec2<f32>(0.0), vec2<f32>(1.0)), dRef);
   sum = sum + textureSampleCompareLevel(shadowMap, shadowSampler, clamp(uv + vec2<f32>(-o.x,  o.y), vec2<f32>(0.0), vec2<f32>(1.0)), dRef);
   sum = sum + textureSampleCompareLevel(shadowMap, shadowSampler, clamp(uv + vec2<f32>( o.x,  o.y), vec2<f32>(0.0), vec2<f32>(1.0)), dRef);
   let shadow = sum * 0.25;
-  let fade = smoothstep(0.84, 0.99, edgeDist);
-  return mix(shadow, 1.0, fade);
+  let edgeFade = smoothstep(0.75, 0.98, edgeDist);
+  let distFade = smoothstep(shadowMaxDist * 0.68, shadowMaxDist * 0.97, dist);
+  let depthFade = smoothstep(0.95, 1.0, depth);
+  let shadowVis = (1.0 - edgeFade) * (1.0 - distFade) * (1.0 - depthFade);
+  return mix(1.0, shadow, shadowVis);
 }
 
 fn bayer4x4(pos: vec2<u32>) -> f32 {
@@ -446,12 +450,12 @@ fn shadeTerrain(in: VSOut, relPos: vec3<f32>, toCam: vec3<f32>, dist: f32) -> ve
     effEmissive = effEmissive + in.effEmissiveAndStr.rgb * (emberCrack * ashW * aboveSea * in.effEmissiveAndStr.w * 0.92 * emberPulse);
   }
 
-  // Dominant shadowed directional light (skip 9-tap PCF on back-facing or out-of-frustum terrain!)
+  // Dominant shadowed directional light (skip PCF on back-facing or out-of-range terrain after radial fade reaches 1.0)
   let sunDir = u.sunDir.xyz;
   let ndl = max(0.0, dot(bumpN, sunDir));
   let subDepth = SEA_LEVEL - worldY;
-  let needShadow = (ndl > 0.001 || (subDepth > 0.02 && subDepth < 20.0)) && dist < 178.0;
-  let shadow = select(1.0, sampleShadow(relPos, nrm), needShadow);
+  let needShadow = (ndl > 0.001 || (subDepth > 0.02 && subDepth < 20.0)) && dist < u.fogParams.w;
+  let shadow = select(1.0, sampleShadow(relPos, nrm, dist), needShadow);
   let caveSunMask = 1.0 - smoothstep(0.55, 0.95, cave) * 0.88;
   let sunVis = shadow * caveSunMask;
   var directLight = u.sunTint.rgb * (ndl * 2.45 * sunVis);

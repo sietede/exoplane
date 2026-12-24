@@ -1429,9 +1429,21 @@ class AlienWorldApp {
     const viewProj = mat4Mul(proj, view);
     const invViewProj = mat4Invert(viewProj);
     const frustumPlanes = extractFrustumPlanesZO(viewProj);
+    // Forward-shift the shadow frustum along camera heading (matching forward-shifted voxel streaming)
+    // and cap vertical center to the crust band so high-altitude flight never wastes shadow coverage on sky.
+    const shadowHalfExtent = viewPreset.shadowHalfExtent;
+    const shadowLead = viewPreset.shadowLead;
+    const camWorldY = originY * CHUNK_WORLD_SIZE + camLocal[1];
+    const shadowCenterLocal = [
+      camLocal[0] + forward[0] * shadowLead,
+      Math.min(camWorldY, 90.0) - originY * CHUNK_WORLD_SIZE,
+      camLocal[2] + forward[2] * shadowLead,
+    ];
     const shadowViewProj = buildSnappedShadowMatrix(
-      camLocal, celState.shadowDir, 165.0, this.shadowSize, [originX, originY, originZ], CHUNK_WORLD_SIZE
+      shadowCenterLocal, celState.shadowDir, shadowHalfExtent, this.shadowSize, [originX, originY, originZ], CHUNK_WORLD_SIZE
     );
+    const shadowFrustumPlanes = celState.shadowEnabled ? extractFrustumPlanesZO(shadowViewProj) : null;
+    const shadowMaxDist = shadowHalfExtent + Math.hypot(forward[0], forward[2]) * shadowLead;
 
     // 5. Upload GlobalUniforms (432 bytes) & CelestialUniforms
     const gf = this._globalF32;
@@ -1444,7 +1456,7 @@ class AlienWorldApp {
     gf[48] = camLocal[0]; gf[49] = camLocal[1]; gf[50] = camLocal[2]; gf[51] = this.time;
     gi[52] = originX;     gi[53] = originY;     gi[54] = originZ;     gi[55] = this.effectCount | 0;
     gf[56] = celState.primaryDir[0]; gf[57] = celState.primaryDir[1]; gf[58] = celState.primaryDir[2]; gf[59] = celState.primaryPower;
-    gf[60] = fogStart;    gf[61] = fogEnd;      gf[62] = fogDensity;  gf[63] = 0.0;
+    gf[60] = fogStart;    gf[61] = fogEnd;      gf[62] = fogDensity;  gf[63] = shadowMaxDist;
     gf[64] = this.width;  gf[65] = this.height; gf[66] = near;        gf[67] = far;
     gu[68] = this.worldSeed >>> 0; gu[69] = this.biomeCount >>> 0; gu[70] = this.ruleCount >>> 0; gu[71] = preset.volumetricsSteps >>> 0;
 
@@ -1472,7 +1484,7 @@ class AlienWorldApp {
 
     // 6b. Frustum-cull active chunks & prepare front-to-back opaque + fade draw lists
     const { visibleOpaque, visibleFade, instVisible: instChunks, shadowVisible, anyWaterChunk } = this.chunkPool.prepareDrawList(
-      originX, originY, originZ, frustumPlanes, dt, camLocal, fogEnd, forward, celState.shadowDir
+      originX, originY, originZ, frustumPlanes, dt, camLocal, fogEnd, shadowFrustumPlanes
     );
 
     // 6c. GPU Instance Culling & Compaction (uses wider 84 m instChunks so orbiting/elevated creatures never vanish mid-air)

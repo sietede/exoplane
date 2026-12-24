@@ -174,9 +174,10 @@ fn evalWaterNormal(relXZ: vec2<f32>, waveXZ: vec2<f32>, originXZ: vec2<i32>, t: 
   return normalize(vec3<f32>(-gx, 1.0, -gz));
 }
 
-// Fast 4-tap bilinear PCF shadow sampling for rippling ocean water
+// Fast 4-tap bilinear PCF shadow sampling for rippling ocean water with smooth radial + NDC fade
 fn sampleWaterShadow(relPos: vec3<f32>, dist: f32) -> f32 {
-  if (u.fogColor.w < 0.5 || dist > 178.0) {
+  let shadowMaxDist = u.fogParams.w;
+  if (u.fogColor.w < 0.5 || dist >= shadowMaxDist) {
     return 1.0;
   }
   let biasedPos = relPos + vec3<f32>(0.0, 0.35, 0.0) + u.sunDir.xyz * 0.35;
@@ -192,15 +193,18 @@ fn sampleWaterShadow(relPos: vec3<f32>, dist: f32) -> f32 {
 
   let texel = 1.0 / vec2<f32>(textureDimensions(shadowMap));
   let o = texel * 1.15;
-  let dRef = depth - 0.0018;
+  let dRef = depth - 0.0016;
   var sum: f32 = 0.0;
   sum = sum + textureSampleCompareLevel(shadowMap, shadowSampler, clamp(uv + vec2<f32>(-o.x, -o.y), vec2<f32>(0.0), vec2<f32>(1.0)), dRef);
   sum = sum + textureSampleCompareLevel(shadowMap, shadowSampler, clamp(uv + vec2<f32>( o.x, -o.y), vec2<f32>(0.0), vec2<f32>(1.0)), dRef);
   sum = sum + textureSampleCompareLevel(shadowMap, shadowSampler, clamp(uv + vec2<f32>(-o.x,  o.y), vec2<f32>(0.0), vec2<f32>(1.0)), dRef);
   sum = sum + textureSampleCompareLevel(shadowMap, shadowSampler, clamp(uv + vec2<f32>( o.x,  o.y), vec2<f32>(0.0), vec2<f32>(1.0)), dRef);
   let shadow = sum * 0.25;
-  let fade = smoothstep(0.84, 0.99, edgeDist);
-  return mix(shadow, 1.0, fade);
+  let edgeFade = smoothstep(0.75, 0.98, edgeDist);
+  let distFade = smoothstep(shadowMaxDist * 0.68, shadowMaxDist * 0.97, dist);
+  let depthFade = smoothstep(0.95, 1.0, depth);
+  let shadowVis = (1.0 - edgeFade) * (1.0 - distFade) * (1.0 - depthFade);
+  return mix(1.0, shadow, shadowVis);
 }
 
 // Reconstruct camera-relative 3D position from screen UV and clip depth [0..1]

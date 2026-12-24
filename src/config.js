@@ -52,6 +52,8 @@ export const VIEW_DISTANCES = {
     fogStart: 95.0,
     fogEnd: 255.0,
     farClip: 420.0,
+    shadowHalfExtent: 175.0,
+    shadowLead: 90.0,       // ~265 m forward shadow reach (past fogEnd), ~85 m rear cushion
   },
   medium: {
     label: 'Medium',
@@ -62,6 +64,8 @@ export const VIEW_DISTANCES = {
     fogStart: 120.0,
     fogEnd: 325.0,
     farClip: 520.0,
+    shadowHalfExtent: 185.0,
+    shadowLead: 96.0,       // ~281 m forward shadow reach, ~89 m rear cushion
   },
   far: {
     label: 'Far',
@@ -72,6 +76,8 @@ export const VIEW_DISTANCES = {
     fogStart: 145.0,
     fogEnd: 390.0,
     farClip: 620.0,
+    shadowHalfExtent: 200.0,
+    shadowLead: 104.0,      // ~304 m forward shadow reach, ~96 m rear cushion
   },
 };
 

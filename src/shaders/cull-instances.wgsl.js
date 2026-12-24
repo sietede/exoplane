@@ -92,7 +92,8 @@ fn cullChunkInstances(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 
   // Frustum cull (generous shadow-caster & orbit margin so creatures never pop out near screen edges)
-  let shadowPad = select(0.0, 38.0, distSq < 175.0 * 175.0);
+  let shadowRange = u.fogParams.w + 16.0;
+  let shadowPad = select(0.0, 38.0, u.fogColor.w > 0.5 && distSq < shadowRange * shadowRange);
   let boundR = inst.posScale.w * 5.0 + orbitR + 10.0 + shadowPad;
   if (!inFrustum(relPos, boundR)) {
     return;
@@ -126,7 +127,8 @@ fn appendDynamic(@builtin(global_invocation_id) gid: vec3<u32>) {
   let relPos = inst.posScale.xyz;
   let toCam = relPos - u.cameraLocal.xyz;
   let distSq = dot(toCam, toCam);
-  let shadowPad = select(0.0, 42.0, distSq < 185.0 * 185.0);
+  let shadowRange = u.fogParams.w + 24.0;
+  let shadowPad = select(0.0, 42.0, u.fogColor.w > 0.5 && distSq < shadowRange * shadowRange);
   if (!inFrustum(relPos, inst.posScale.w * 12.0 + 6.0 + shadowPad)) {
     return;
   }

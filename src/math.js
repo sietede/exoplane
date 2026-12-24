@@ -132,14 +132,14 @@ export function extractFrustumPlanesZO(m) {
 }
 
 // Build texel-snapped orthographic directional shadow viewProj locked continuously in world space
-export function buildSnappedShadowMatrix(camLocal, sunDir, halfExtent, shadowMapSize, originChunk = [0, 0, 0], chunkSize = 48.0) {
-  const lightDist = 260.0;
+export function buildSnappedShadowMatrix(centerLocal, sunDir, halfExtent, shadowMapSize, originChunk = [0, 0, 0], chunkSize = 48.0) {
+  const lightDist = 380.0;
   const up = Math.abs(sunDir[1]) > 0.96 ? [1, 0, 0] : [0, 1, 0];
 
   // World-modulo position stays continuous across integer chunk boundary wraps (zero shadow jitter!)
-  const wx = (originChunk[0] & 63) * chunkSize + camLocal[0];
-  const wy = (originChunk[1] & 63) * chunkSize + camLocal[1];
-  const wz = (originChunk[2] & 63) * chunkSize + camLocal[2];
+  const wx = (originChunk[0] & 63) * chunkSize + centerLocal[0];
+  const wy = (originChunk[1] & 63) * chunkSize + centerLocal[1];
+  const wz = (originChunk[2] & 63) * chunkSize + centerLocal[2];
 
   const baseView = mat4LookAt([sunDir[0] * lightDist, sunDir[1] * lightDist, sunDir[2] * lightDist], [0, 0, 0], up);
   const lx = baseView[0] * wx + baseView[4] * wy + baseView[8]  * wz;
@@ -155,12 +155,13 @@ export function buildSnappedShadowMatrix(camLocal, sunDir, halfExtent, shadowMap
   const snapWy = baseView[4] * sx + baseView[5] * sy + baseView[6] * lz;
   const snapWz = baseView[8] * sx + baseView[9] * sy + baseView[10] * lz;
 
-  const cx = camLocal[0] + (snapWx - wx);
-  const cy = camLocal[1] + (snapWy - wy);
-  const cz = camLocal[2] + (snapWz - wz);
+  const cx = centerLocal[0] + (snapWx - wx);
+  const cy = centerLocal[1] + (snapWy - wy);
+  const cz = centerLocal[2] + (snapWz - wz);
 
   const eye = [cx + sunDir[0] * lightDist, cy + sunDir[1] * lightDist, cz + sunDir[2] * lightDist];
   const view = mat4LookAt(eye, [cx, cy, cz], up);
-  const proj = mat4OrthoZO(-halfExtent, halfExtent, -halfExtent, halfExtent, 10.0, 620.0);
+  // 370 m upwind reach (tall peaks at low sun never near-clip) + 320 m downwind reach
+  const proj = mat4OrthoZO(-halfExtent, halfExtent, -halfExtent, halfExtent, 10.0, 700.0);
   return mat4Mul(proj, view);
 }

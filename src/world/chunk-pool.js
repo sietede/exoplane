@@ -579,8 +579,7 @@ export class ChunkPool {
     dt = 0.016,
     camLocal = [0, 0, 0],
     fogEnd = 390.0,
-    forward = [0, 0, -1],
-    sunDir = [0, 1, 0]
+    shadowFrustumPlanes = null
   ) {
     const visibleOpaque = [];
     const visibleFade = [];
@@ -591,13 +590,6 @@ export class ChunkPool {
     // Any chunk whose farthest corner lies strictly inside (fogEnd - 6 m) needs zero Bayer distance-fade discard
     const opaqueSafeDist = Math.max(0.0, fogEnd - 50.0);
     const opaqueSafeDistSq = opaqueSafeDist * opaqueSafeDist;
-
-    const fLen = Math.hypot(forward[0], forward[2]) || 1.0;
-    const fwdX = forward[0] / fLen;
-    const fwdZ = forward[2] / fLen;
-    const sLen = Math.hypot(sunDir[0], sunDir[2]);
-    const sunX = sLen > 0.01 ? sunDir[0] / sLen : 0.0;
-    const sunZ = sLen > 0.01 ? sunDir[2] / sLen : 0.0;
 
     for (const entry of this.active.values()) {
       if (entry.fade < 1.0) {
@@ -627,16 +619,11 @@ export class ChunkPool {
       const dx = cx - camLocal[0];
       const dy = cy - camLocal[1];
       const dz = cz - camLocal[2];
-      const horizSq = dx * dx + dz * dz;
 
-      // Shadow caster inclusion: within ~195 m horizontally; only skip rear chunks that are also downwind of the sun
-      // so tall peaks behind the camera at low sun still cast long dawn/dusk shadows into view!
-      if (horizSq < 195.0 * 195.0) {
-        const aheadM = dx * fwdX + dz * fwdZ;
-        const sunSideM = dx * sunX + dz * sunZ;
-        if (horizSq < 90.0 * 90.0 || aheadM > -85.0 || sunSideM > -45.0) {
-          shadowVisible.push(entry);
-        }
+      // Exact orthographic shadow-frustum culling: tracks the forward-shifted shadow box + full 370 m
+      // upwind sun reach so tall peaks never pop in mid-view while skipping off-frustum chunks.
+      if (shadowFrustumPlanes && sphereInFrustum(cx, cy, cz, 44.0, shadowFrustumPlanes)) {
+        shadowVisible.push(entry);
       }
 
       const inTerrainFrustum = sphereInFrustum(cx, cy, cz, 44.0, frustumPlanes);

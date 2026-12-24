@@ -308,8 +308,9 @@ fn vs_main(v: VSIn, @builtin(instance_index) instIdx: u32) -> VSOut {
   return out;
 }
 
-fn sampleInstShadow(relPos: vec3<f32>, nrm: vec3<f32>) -> f32 {
-  if (u.fogColor.w < 0.5) {
+fn sampleInstShadow(relPos: vec3<f32>, nrm: vec3<f32>, dist: f32) -> f32 {
+  let shadowMaxDist = u.fogParams.w;
+  if (u.fogColor.w < 0.5 || dist >= shadowMaxDist) {
     return 1.0;
   }
   let biasedPos = relPos + nrm * 0.28 + u.sunDir.xyz * 0.32;
@@ -322,9 +323,12 @@ fn sampleInstShadow(relPos: vec3<f32>, nrm: vec3<f32>) -> f32 {
     return 1.0;
   }
   let sampleUV = clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0));
-  let s = textureSampleCompareLevel(shadowMap, shadowSampler, sampleUV, depth - 0.0022);
-  let fade = smoothstep(0.84, 0.99, edgeDist);
-  return mix(s, 1.0, fade);
+  let s = textureSampleCompareLevel(shadowMap, shadowSampler, sampleUV, depth - 0.00195);
+  let edgeFade = smoothstep(0.75, 0.98, edgeDist);
+  let distFade = smoothstep(shadowMaxDist * 0.68, shadowMaxDist * 0.97, dist);
+  let depthFade = smoothstep(0.95, 1.0, depth);
+  let shadowVis = (1.0 - edgeFade) * (1.0 - distFade) * (1.0 - depthFade);
+  return mix(1.0, s, shadowVis);
 }
 
 @fragment
@@ -335,7 +339,7 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
   let viewDir = -toCam / max(dist, 0.001);
 
   let sunDir = u.sunDir.xyz;
-  let shadow = sampleInstShadow(in.relPos, nrm);
+  let shadow = sampleInstShadow(in.relPos, nrm, dist);
   let wrap = max(0.0, (dot(nrm, sunDir) + 0.38) / 1.38);
   let backlit = pow(max(1e-5, dot(viewDir, sunDir)), 3.2) * 0.34;
 
