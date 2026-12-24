@@ -349,6 +349,188 @@ export function evalVoltaicFlash(time, cellHash, lightningIntensity) {
   return Math.min(1.0, (p1 + p2) * lightningIntensity);
 }
 
+export const MAX_DISTANT_EFFECTS = 6;
+export const DISTANT_EFFECTS_BUFFER_BYTES = 16 + MAX_DISTANT_EFFECTS * 48; // 304 bytes (19 x vec4)
+
+const EFFECT_BEACON_HEIGHTS = {
+  'dust-maelstrom':   [860.0, 260.0],
+  'ichor-bloom':      [310.0, 140.0],
+  'astral-migration': [960.0, 280.0],
+  'grav-shear':       [1060.0, 320.0],
+  'voltaic-squall':   [940.0, 280.0],
+  'cinderfall-drift': [900.0, 260.0],
+};
+
+// Scan a 7x7 lattice of biome-independent effect cells around (wx, wz) to locate distant
+// sky-reaching storms & anomalies up to ~4.2 km away (sorted farthest-to-nearest for compositing).
+export function gatherDistantEffects(wx, wz, seed, time, maxRange = 4200.0) {
+  if (REGISTERED_EFFECTS.length === 0) return [];
+
+  const s = seed >>> 0;
+  const cellSize = evalEffectCellSize(s);
+  const rotAng = evalEffectRotAngle(s);
+  const cA = Math.cos(rotAng);
+  const sA = Math.sin(rotAng);
+
+  const rx = wx * cA - wz * sA + 1731.3;
+  const rz = wx * sA + wz * cA - 2419.7;
+
+  const warpFreq = 0.34 / cellSize;
+  const warpAmp = 0.34 * cellSize;
+  const wSeedX = (s ^ 0x62C49A13) >>> 0;
+  const wSeedZ = (s ^ 0x4E81D37B) >>> 0;
+  const px = rx + fbm2D(rx * warpFreq, rz * warpFreq, wSeedX, 2) * warpAmp;
+  const pz = rz + fbm2D(rx * warpFreq - 27.4, rz * warpFreq + 41.9, wSeedZ, 2) * warpAmp;
+
+  const gx = Math.floor(px / cellSize);
+  const gz = Math.floor(pz / cellSize);
+
+  const occSeed = (s ^ 0x7A2F5B19) >>> 0;
+  const xSeed = (s ^ 0x1B3D5F79) >>> 0;
+  const zSeed = (s ^ 0x2C4E608A) >>> 0;
+  const rSeed = (s ^ 0x5D7F91AB) >>> 0;
+  const hSeed = (s ^ 0x8E10B3CD) >>> 0;
+
+  const candidates = [];
+
+  for (let dz = -3; dz <= 3; dz++) {
+    for (let dx = -3; dx <= 3; dx++) {
+      const cx = gx + dx;
+      const cz = gz + dz;
+      const occ = hashToFloat01(hash2i(cx, cz, occSeed));
+      if (occ >= EFFECT_CELL_OCCUPANCY) continue;
+
+      const ei = pickCellEffect(cx, cz, s);
+      const eff = REGISTERED_EFFECTS[ei];
+
+      const hX = hash2i(cx, cz, xSeed);
+      const hZ = hash2i(cx, cz, zSeed);
+      const hR = hash2i(cx, cz, rSeed);
+      const hH = hash2i(cx, cz, hSeed);
+
+      const sx = (cx + 0.20 + 0.60 * hashToFloat01(hX)) * cellSize;
+      const sz = (cz + 0.20 + 0.60 * hashToFloat01(hZ)) * cellSize;
+
+      const rT = Math.pow(hashToFloat01(hR), 1.65);
+      const scaleMin = eff.spatial.scaleMin;
+      const scaleMax = Math.min(1.15, eff.spatial.scaleMax);
+      const rad = (scaleMin + (scaleMax - scaleMin) * rT) * cellSize;
+      const aspect = Math.max(1.0, eff.spatial.aspectRatio ?? 1.0);
+      const coreFrac = eff.spatial.coreFrac ?? 0.42;
+
+      const headAng = hashToFloat01(hH) * 6.2831853;
+      const cH = Math.cos(headAng);
+      const sH = Math.sin(headAng);
+
+      // Exact local cell weight at player position (matches evalEffectBlend for seamless entry fade)
+      const ddxP = px - sx;
+      const ddzP = pz - sz;
+      const alongP = ddxP * cH + ddzP * sH;
+      const acrossP = (-ddxP * sH + ddzP * cH) * aspect;
+      const distWarped = Math.hypot(alongP, acrossP);
+      let localCellW = 0.0;
+      if (distWarped < rad) {
+        const edgeW = Math.max(rad * (1.0 - coreFrac), 1.0);
+        const tW = Math.min(1.0, Math.max(0.0, (rad - distWarped) / edgeW));
+        localCellW = tW * tW * (3.0 - 2.0 * tW);
+      }
+      if (localCellW >= 0.94) continue;
+
+      // 2-step fixed-point warp inversion recovers world XZ center to within ~1-2% of cellSize
+      let rxEst = sx;
+      let rzEst = sz;
+      for (let it = 0; it < 2; it++) {
+        const wxOff = fbm2D(rxEst * warpFreq, rzEst * warpFreq, wSeedX, 2) * warpAmp;
+        const wzOff = fbm2D(rxEst * warpFreq - 27.4, rzEst * warpFreq + 41.9, wSeedZ, 2) * warpAmp;
+        rxEst = sx - wxOff;
+        rzEst = sz - wzOff;
+      }
+      const ux = rxEst - 1731.3;
+      const uz = rzEst + 2419.7;
+      const centerWX = ux * cA + uz * sA;
+      const centerWZ = -ux * sA + uz * cA;
+
+      const relX = centerWX - wx;
+      const relZ = centerWZ - wz;
+      const centerDist = Math.hypot(relX, relZ);
+      const edgeDist = Math.max(0.0, centerDist - rad);
+      if (edgeDist > maxRange) continue;
+
+      // Rotate cell heading back into world XZ space
+      const wDirX = cH * cA + sH * sA;
+      const wDirZ = -cH * sA + sH * cA;
+
+      // Per-cell distant storm pulse (lightning flashes for Voltaic Squalls, harmonic shimmer for others)
+      let pulse = 0.0;
+      if (eff.id === 'voltaic-squall') {
+        const fA = evalVoltaicFlash(time, hR, 1.0);
+        const fB = evalVoltaicFlash(time * 1.37 + 11.3, (hR ^ 0x4C11A537) >>> 0, 0.78);
+        pulse = Math.min(1.0, Math.max(fA, fB));
+      } else {
+        pulse = 0.5 + 0.5 * Math.sin(time * 0.75 + hashToFloat01(hH) * 6.2831853);
+      }
+
+      const [baseH, extraH] = EFFECT_BEACON_HEIGHTS[eff.id] || [720.0, 220.0];
+      candidates.push({
+        effectIndex: ei,
+        relX,
+        relZ,
+        radius: rad,
+        dirX: wDirX,
+        dirZ: wDirZ,
+        localCellW,
+        pulse,
+        topHeight: baseH + extraH * rT,
+        coreFrac,
+        aspectRatio: aspect,
+        seedPhase: hashToFloat01(hR ^ hH) * 6.2831853,
+        centerDist,
+        edgeDist,
+      });
+    }
+  }
+
+  if (candidates.length === 0) return [];
+
+  // Keep the nearest MAX_DISTANT_EFFECTS by edge distance, then sort farthest-to-nearest for back-to-front sky compositing
+  candidates.sort((a, b) => a.edgeDist - b.edgeDist);
+  const selected = candidates.slice(0, MAX_DISTANT_EFFECTS);
+  selected.sort((a, b) => b.centerDist - a.centerDist);
+  return selected;
+}
+
+// Pack gathered distant effects into the 304-byte GPU uniform buffer (DistantEffectsUniforms)
+export function packDistantEffectsBuffer(items, daylight, nightVis, baseFogEnd, f32) {
+  const count = Math.min(MAX_DISTANT_EFFECTS, items.length);
+  f32[0] = count;
+  f32[1] = daylight;
+  f32[2] = nightVis;
+  f32[3] = baseFogEnd;
+
+  for (let i = 0; i < MAX_DISTANT_EFFECTS; i++) {
+    const o = 4 + i * 12;
+    if (i < count) {
+      const it = items[i];
+      f32[o + 0] = it.relX;
+      f32[o + 1] = it.relZ;
+      f32[o + 2] = it.radius;
+      f32[o + 3] = it.effectIndex;
+
+      f32[o + 4] = it.dirX;
+      f32[o + 5] = it.dirZ;
+      f32[o + 6] = it.localCellW;
+      f32[o + 7] = it.pulse;
+
+      f32[o + 8] = it.topHeight;
+      f32[o + 9] = it.coreFrac;
+      f32[o + 10] = it.aspectRatio;
+      f32[o + 11] = it.seedPhase;
+    } else {
+      f32.fill(0, o, o + 12);
+    }
+  }
+}
+
 function mix3(a, b, t) {
   return [
     a[0] + (b[0] - a[0]) * t,

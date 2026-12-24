@@ -9,6 +9,7 @@ ${COMMON_WGSL}
 
 @group(0) @binding(0) var<uniform> u: GlobalUniforms;
 @group(0) @binding(1) var<uniform> cel: CelestialUniforms;
+@group(0) @binding(2) var<uniform> distEff: DistantEffectsUniforms;
 
 struct SkyVSOut {
   @builtin(position) pos: vec4<f32>,
@@ -744,6 +745,155 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
     sky = mix(sky, cloudCol, cloudAlpha);
   }
 
+  // Distant Sky-Reaching Regional Effect Indicators (visible ~400 m .. 4.2 km beyond fogEnd,
+  // growing naturally in 3D perspective and dissolving smoothly into local storm effects on entry)
+  let distCount = min(u32(distEff.meta.x + 0.5), MAX_DISTANT_EFFECTS);
+  if (distCount > 0u && openAir > 0.02 && dir.y > -0.10 && dir.y < 0.96) {
+    let tNow = u.cameraLocal.w;
+    let camWorldY = u.cameraLocal.y + f32(u.originChunk.y) * CHUNK_WORLD_SIZE;
+    let litScale = 0.22 + 0.78 * daylight;
+    let localDustMask = 1.0 - dustEnv * 0.82;
+
+    for (var di: u32 = 0u; di < distCount; di = di + 1u) {
+      let item = distEff.items[di];
+      let hit = intersectEffectColumn(dir, item);
+      if (hit.y <= hit.x) { continue; }
+
+      let tEnter = hit.x;
+      let tExit = hit.y;
+      let chord = hit.z;
+      let edgeDist = hit.w;
+      let tSample = mix(tEnter, 0.5 * (tEnter + tExit), 0.40);
+      let topH = max(item.visual.x, 120.0);
+      let altY = camWorldY + dir.y * tSample;
+      let hNorm = altY / topH;
+      if (hNorm < -0.18 || hNorm > 1.32) { continue; }
+
+      let farFade = 1.0 - smoothstep(2600.0, 4200.0, edgeDist);
+      let enterFade = 1.0 - smoothstep(0.08, 0.86, item.state.z);
+      let baseVis = openAir * farFade * enterFade * localDustMask;
+      if (baseVis <= 0.004) { continue; }
+
+      let cXZ = item.posRadType.xy;
+      let rad = max(item.posRadType.z, 1.0);
+      let hitPosXZ = dir.xz * tSample - cXZ;
+      let azCol = atan2(hitPosXZ.y, select(hitPosXZ.x, 1e-5, abs(hitPosXZ.x) < 1e-5 && abs(hitPosXZ.y) < 1e-5));
+      let colNorm = normalize(vec3<f32>(hitPosXZ.x, rad * 0.26, hitPosXZ.y));
+      let sunFacing = dot(colNorm, primarySunDir) * 0.5 + 0.5;
+      let phase = item.visual.w;
+      let pulse = item.state.w;
+      let effIdx = u32(item.posRadType.w + 0.5);
+      // Soft distant atmospheric perspective blends extreme-range storms gently into horizon sky
+      let distHaze = smoothstep(700.0, 3400.0, edgeDist) * 0.44;
+      let horizBase = smoothstep(-0.08, 0.03, dir.y);
+
+      if (effIdx == 0u) {
+        // 0: Ochre Dust Maelstrom — towering churning sandstorm wall + spiraling sky-reaching vortex funnel
+        let swirlU = azCol * 2.2 + tNow * 0.28 - hNorm * 3.6 + phase;
+        let swirlV = hNorm * 3.4 - tNow * 0.07;
+        let turb = fbm2D(swirlU, swirlV, u.worldParams.x ^ 0x5197u, 3) * 0.5 + 0.5;
+        let streaks = noise2D(swirlU * 2.8 + tNow * 0.42, swirlV * 2.6, u.worldParams.x ^ 0x8317u) * 0.5 + 0.5;
+
+        // Broad wall below, pinching into a towering central maelstrom funnel that flares at the top anvil
+        let lowerWall = smoothstep(0.04, 0.58, chord) * (1.0 - smoothstep(0.42, 0.86, hNorm));
+        let funnelCore = smoothstep(0.30, 0.88, chord) * smoothstep(0.18, 0.62, hNorm) * (1.0 - smoothstep(0.76 + turb * 0.26, 1.12 + turb * 0.20, hNorm));
+        let anvilFlare = smoothstep(0.12, 0.68, chord) * smoothstep(0.64, 0.88, hNorm) * (1.0 - smoothstep(0.88 + turb * 0.20, 1.16 + turb * 0.16, hNorm));
+        let shape = clamp((lowerWall * 1.05 + funnelCore * 1.15 + anvilFlare * 0.72) * (0.68 + 0.48 * turb), 0.0, 1.0);
+        let alpha = shape * horizBase * baseVis * 0.92;
+
+        if (alpha > 0.005) {
+          let shadowCol = vec3<f32>(0.46, 0.24, 0.11) * litScale;
+          let sunlitCol = vec3<f32>(0.96, 0.64, 0.29) * litScale;
+          let crestCol  = vec3<f32>(1.00, 0.78, 0.44) * litScale;
+          var dustCol = mix(shadowCol, sunlitCol, clamp(sunFacing * 0.78 + turb * 0.28, 0.0, 1.0));
+          dustCol = mix(dustCol, crestCol, clamp(streaks * 0.35 + smoothstep(0.55, 1.0, hNorm) * sunFacing * 0.35, 0.0, 0.65));
+          dustCol = mix(dustCol, baseSky, distHaze);
+          sky = mix(sky, dustCol, alpha);
+        }
+      } else if (effIdx == 4u) {
+        // 4: Voltaic Squall — brooding dark supercell thunderhead anvil + flickering silhouette lightning
+        let cU = azCol * 2.0 + tNow * 0.05 + phase;
+        let cV = hNorm * 3.1;
+        let cn = fbm2D(cU, cV, u.worldParams.x ^ 0x4A29u, 3) * 0.5 + 0.5;
+
+        let rainShaft = smoothstep(0.32, 0.82, chord) * (1.0 - smoothstep(0.24, 0.46, hNorm)) * 0.76;
+        let towerCore = smoothstep(0.24, 0.78, chord) * smoothstep(0.16, 0.34, hNorm) * (1.0 - smoothstep(0.74, 1.02, hNorm));
+        let anvilTop  = smoothstep(0.05, 0.55, chord) * smoothstep(0.62, 0.82, hNorm) * (1.0 - smoothstep(0.86 + cn * 0.16, 1.12 + cn * 0.14, hNorm));
+        let shape = clamp((rainShaft + towerCore * 1.1 + anvilTop * 1.05) * (0.72 + 0.42 * cn), 0.0, 1.0);
+        let alpha = shape * horizBase * baseVis * 0.90;
+
+        if (alpha > 0.005) {
+          let darkBelly = vec3<f32>(0.045, 0.055, 0.14) * (0.35 + 0.65 * daylight);
+          let anvilRim  = vec3<f32>(0.24, 0.27, 0.48) * litScale;
+          var stormCol = mix(darkBelly, anvilRim, clamp(sunFacing * 0.65 * smoothstep(0.32, 0.95, hNorm) + cn * 0.22, 0.0, 1.0));
+
+          // Flickering intracloud lightning + vertical silhouette bolt beneath the distant thunderhead
+          let idleFlicker = pow(max(0.0, sin(tNow * 4.8 + phase * 3.0 + cn * 8.0)), 14.0) * 0.32;
+          let flashPow = max(pulse, idleFlicker);
+          if (flashPow > 0.02) {
+            let coreFlash = smoothstep(0.25, 0.85, chord) * smoothstep(0.18, 0.82, hNorm) * (0.45 + 0.55 * cn);
+            // Jagged silhouette bolt striking down the rain shaft
+            let snapT = floor(tNow * 22.0 + phase * 7.0);
+            let boltAz = sin(snapT * 13.7 + phase) * 0.45;
+            let zig = sin(hNorm * 28.0 + snapT * 5.3) * 0.07;
+            let boltDist = abs(sin((azCol - boltAz) * 0.5) + zig);
+            let boltLine = (1.0 - smoothstep(0.004, 0.022, boltDist)) * smoothstep(0.55, 0.08, hNorm) * smoothstep(0.35, 0.72, chord) * pulse;
+            stormCol = stormCol + vec3<f32>(0.68, 0.78, 1.55) * (coreFlash * flashPow * 1.45)
+                                + vec3<f32>(0.92, 0.96, 1.80) * (boltLine * 3.2);
+          }
+          stormCol = mix(stormCol, baseSky, distHaze * 0.75);
+          sky = mix(sky, stormCol, alpha);
+        }
+      } else if (effIdx == 5u) {
+        // 5: Cinderfall Drift — towering dark volcanic ash plume with smoldering ember-orange underbelly
+        let driftU = azCol * 2.1 - tNow * 0.06 + hNorm * 1.2 + phase;
+        let driftV = hNorm * 3.2 - tNow * 0.04;
+        let an = fbm2D(driftU, driftV, u.worldParams.x ^ 0x7135u, 3) * 0.5 + 0.5;
+        let stem = smoothstep(0.42, 0.88, chord) * (1.0 - smoothstep(0.58, 0.92, hNorm));
+        let canopy = smoothstep(0.08, 0.62, chord) * smoothstep(0.52, 0.78, hNorm) * (1.0 - smoothstep(0.84 + an * 0.18, 1.12 + an * 0.15, hNorm));
+        let shape = clamp((stem * 1.05 + canopy * 0.98) * (0.70 + 0.45 * an), 0.0, 1.0);
+        let alpha = shape * horizBase * baseVis * 0.86;
+        if (alpha > 0.005) {
+          let ashDark = vec3<f32>(0.11, 0.10, 0.12) * (0.30 + 0.70 * daylight);
+          let ashLit  = vec3<f32>(0.34, 0.30, 0.28) * litScale;
+          let emberGlow = vec3<f32>(1.05, 0.38, 0.08) * (smoothstep(0.54, 0.02, hNorm) * smoothstep(0.32, 0.85, chord) * (0.42 + 0.38 * an) * (0.70 + 0.55 * nightVis));
+          var ashCol = mix(ashDark, ashLit, sunFacing * 0.72 * smoothstep(0.25, 0.92, hNorm)) + emberGlow;
+          ashCol = mix(ashCol, baseSky, distHaze * 0.85);
+          sky = mix(sky, ashCol, alpha);
+        }
+      } else if (effIdx == 3u) {
+        // 3: Grav-Shear Anomaly — tall shimmering vertical cyan-violet aurora pillars
+        let curtains = smoothstep(0.18, 0.88, 0.5 + 0.5 * sin(azCol * 6.0 + tNow * 0.42 + phase + sin(azCol * 2.0 - tNow * 0.22) * 1.2));
+        let rays = 0.52 + 0.48 * sin(azCol * 26.0 + tNow * 1.2 + hNorm * 5.0);
+        let altBand = smoothstep(0.06, 0.26, hNorm) * (1.0 - smoothstep(0.72, 1.18, hNorm));
+        let aurMask = smoothstep(0.15, 0.75, chord) * curtains * rays * altBand * horizBase * baseVis;
+        if (aurMask > 0.004) {
+          let aurCol = mix(vec3<f32>(0.20, 0.96, 1.00), vec3<f32>(0.68, 0.42, 1.05), clamp(hNorm * 1.1, 0.0, 1.0));
+          sky = sky + aurCol * (aurMask * (0.34 + 0.58 * nightVis));
+        }
+      } else if (effIdx == 2u) {
+        // 2: Astral Spindle Migration — luminous high-altitude rose-magenta / violet cosmic procession veil
+        let wave = 0.5 + 0.5 * sin(azCol * 4.0 - tNow * 0.25 + phase + hNorm * 4.0);
+        let shimmer = 0.55 + 0.45 * sin(azCol * 18.0 + tNow * 0.85 - hNorm * 7.0);
+        let band = smoothstep(0.18, 0.42, hNorm) * (1.0 - smoothstep(0.68, 1.08, hNorm));
+        let veilMask = smoothstep(0.14, 0.78, chord) * band * (0.45 + 0.55 * wave) * shimmer * horizBase * baseVis;
+        if (veilMask > 0.004) {
+          let astralCol = mix(vec3<f32>(0.94, 0.42, 0.86), vec3<f32>(0.54, 0.46, 1.05), clamp(wave, 0.0, 1.0));
+          sky = sky + astralCol * (veilMask * (0.28 + 0.52 * nightVis));
+        }
+      } else if (effIdx == 1u) {
+        // 1: Xenomycelial Ichor Bloom — eerie low bioluminescent emerald-chartreuse horizon mist dome
+        let mistN = fbm2D(azCol * 2.6 + phase, hNorm * 3.0 - tNow * 0.06, u.worldParams.x ^ 0x2C91u, 2) * 0.5 + 0.5;
+        let dome = smoothstep(0.12, 0.78, chord) * (1.0 - smoothstep(0.32, 0.96, hNorm)) * (0.60 + 0.40 * mistN);
+        let glowMask = dome * horizBase * baseVis;
+        if (glowMask > 0.004) {
+          let ichorCol = mix(vec3<f32>(0.18, 0.68, 0.22), vec3<f32>(0.52, 0.98, 0.28), mistN);
+          sky = sky + ichorCol * (glowMask * (0.22 + 0.46 * nightVis) * (0.82 + 0.18 * pulse));
+        }
+      }
+    }
+  }
+
   // Towering billowing ochre sandstorm wall overhead inside Dust Maelstroms
   if (dustEnv > 0.01) {
     let t = u.cameraLocal.w;
@@ -791,6 +941,7 @@ struct PostParams {
 @group(0) @binding(3) var bloomTex: texture_2d<f32>;
 @group(0) @binding(4) var depthTex: texture_depth_2d;
 @group(0) @binding(5) var linSampler: sampler;
+@group(0) @binding(6) var<uniform> distEff: DistantEffectsUniforms;
 
 struct PostVSOut {
   @builtin(position) pos: vec4<f32>,
@@ -898,14 +1049,30 @@ fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
   let bloomAndShafts = textureSample(bloomTex, linSampler, in.uv).rgb;
   hdr = hdr + bloomAndShafts;
 
-  // Depth-aware regional weather immersion: blowing Dust Maelstrom curtains & Voltaic Squall charged rain
+  // Depth-aware regional weather immersion: approaching distant storm walls (< fogEnd),
+  // local blowing Dust Maelstrom curtains & Voltaic Squall charged rain
   let openAir = 1.0 - u.skyZenith.w * 0.85;
   let dustEnv = u.effectSkyAndPost.w * openAir;
   let elecEnv = u.effectElectric.w * openAir;
   let flash = u.effectWindAndFlash.w * openAir;
+  let distCount = min(u32(distEff.meta.x + 0.5), MAX_DISTANT_EFFECTS);
+  let baseFogEnd = max(distEff.meta.w, 120.0);
   let t = u.cameraLocal.w;
 
-  if (dustEnv > 0.01 || elecEnv > 0.01 || flash > 0.01) {
+  // Quick check whether any distant storm's leading edge is close enough to cross inside fogEnd
+  var hasApproaching = false;
+  if (distCount > 0u && openAir > 0.02) {
+    for (var di: u32 = 0u; di < distCount; di = di + 1u) {
+      let it = distEff.items[di];
+      let edgeD = max(0.0, length(it.posRadType.xy) - it.posRadType.z);
+      if (edgeD < baseFogEnd * 1.20 && it.state.z < 0.82) {
+        hasApproaching = true;
+        break;
+      }
+    }
+  }
+
+  if (dustEnv > 0.01 || elecEnv > 0.01 || flash > 0.01 || hasApproaching) {
     let ndc = vec2<f32>(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
     let pNear = u.invViewProj * vec4<f32>(ndc, 0.0, 1.0);
     let pFar = u.invViewProj * vec4<f32>(ndc, 1.0, 1.0);
@@ -918,6 +1085,62 @@ fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
     if (sceneDepth < 0.9994) {
       let pScene = u.invViewProj * vec4<f32>(ndc, sceneDepth, 1.0);
       sceneDist = length(pScene.xyz / pScene.w - u.cameraLocal.xyz);
+    }
+
+    // Approaching storm wall engulfing visible mountains/terrain once a storm crosses inside fogEnd
+    // (sky pixels >= 0.9994 already rendered the matching upper maelstrom/thunderhead in fs_sky!)
+    if (hasApproaching && sceneDepth < 0.9994) {
+      let camWorldY = u.cameraLocal.y + f32(u.originChunk.y) * CHUNK_WORLD_SIZE;
+      let daylight = distEff.meta.y;
+      let nightVis = distEff.meta.z;
+      let litScale = 0.22 + 0.78 * daylight;
+
+      for (var di: u32 = 0u; di < distCount; di = di + 1u) {
+        let item = distEff.items[di];
+        if (item.state.z >= 0.82) { continue; }
+        let edgeD = max(0.0, length(item.posRadType.xy) - item.posRadType.z);
+        if (edgeD >= baseFogEnd * 1.20) { continue; }
+
+        let hit = intersectEffectColumn(viewDir, item);
+        if (hit.y <= hit.x) { continue; }
+        let marchStart = max(0.0, hit.x);
+        let marchEnd = min(sceneDist, hit.y);
+        let pathInStorm = max(0.0, marchEnd - marchStart);
+        if (pathInStorm <= 1.0) { continue; }
+
+        let enterFade = 1.0 - smoothstep(0.05, 0.80, item.state.z);
+        let hitY = camWorldY + viewDir.y * marchStart;
+        let altMask = 1.0 - smoothstep(item.visual.x * 0.72, item.visual.x * 1.15, hitY);
+        let effVis = openAir * enterFade * altMask * smoothstep(0.02, 0.35, hit.z);
+        if (effVis <= 0.004) { continue; }
+
+        let effIdx = u32(item.posRadType.w + 0.5);
+        let az = atan2(viewDir.z, viewDir.x);
+
+        if (effIdx == 0u) {
+          // Approaching Ochre Dust Maelstrom wall visibly rolling over terrain inside fogEnd
+          let b1 = fbm2D(az * 3.0 - t * 0.55 + item.visual.w, viewDir.y * 5.0 + marchStart * 0.012, u.worldParams.x ^ 0x51A1u, 2) * 0.5 + 0.5;
+          let dustOpt = 1.0 - exp(-pathInStorm * (0.0125 + 0.0085 * b1));
+          let wallCol = mix(vec3<f32>(0.68, 0.42, 0.19), vec3<f32>(0.92, 0.62, 0.29), b1) * litScale;
+          hdr = mix(hdr, wallCol, clamp(dustOpt * effVis * 0.94, 0.0, 0.94));
+        } else if (effIdx == 4u) {
+          // Approaching Voltaic Squall rain-gloom wall flashing in sync with the distant storm cell
+          let stormOpt = (1.0 - exp(-pathInStorm * 0.0048)) * effVis;
+          let squallCol = vec3<f32>(0.08, 0.10, 0.24) * litScale + vec3<f32>(0.55, 0.66, 1.35) * (item.state.w * 0.65);
+          hdr = mix(hdr, squallCol, clamp(stormOpt * 0.72, 0.0, 0.72));
+        } else if (effIdx == 5u) {
+          // Approaching Cinderfall volcanic ash veil
+          let ashOpt = (1.0 - exp(-pathInStorm * 0.0055)) * effVis;
+          let ashCol = vec3<f32>(0.18, 0.16, 0.17) * litScale + vec3<f32>(0.45, 0.16, 0.04) * (0.20 + 0.25 * nightVis);
+          hdr = mix(hdr, ashCol, clamp(ashOpt * 0.68, 0.0, 0.68));
+        } else if (effIdx == 1u) {
+          // Approaching Xenomycelial Ichor Bloom low bioluminescent spore-haze
+          let lowBand = 1.0 - smoothstep(45.0, 175.0, hitY);
+          let ichorOpt = (1.0 - exp(-pathInStorm * 0.0040)) * effVis * lowBand;
+          let ichorCol = vec3<f32>(0.16, 0.42, 0.16) * (0.45 + 0.55 * litScale) + vec3<f32>(0.24, 0.62, 0.18) * nightVis;
+          hdr = mix(hdr, ichorCol, clamp(ichorOpt * 0.45, 0.0, 0.45));
+        }
+      }
     }
 
     // Blowing sandstorm curtains & whipping sunlit grit sheets (thickens rapidly with depth)

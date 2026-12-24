@@ -27,9 +27,12 @@ import {
 } from './biomes/index.js';
 import {
   REGISTERED_EFFECTS,
+  DISTANT_EFFECTS_BUFFER_BYTES,
   packEffectsForGpu,
   evalEffectBlend,
   evaluateActiveEffects,
+  gatherDistantEffects,
+  packDistantEffectsBuffer,
 } from './effects/index.js';
 import { MeshRegistry } from './world/mesh-handle.js';
 import { registerAllProps } from './props/index.js';
@@ -237,6 +240,15 @@ class AlienWorldApp {
     this._celestialCpu = new ArrayBuffer(CELESTIAL_BUFFER_BYTES);
     this._celestialF32 = new Float32Array(this._celestialCpu);
     this._celestialU32 = new Uint32Array(this._celestialCpu);
+
+    // DistantEffectsUniforms: 304 bytes (6 sky-reaching distant storm/anomaly indicators)
+    this.distantEffectsUniformBuffer = dev.createBuffer({
+      label: 'distant-effects-uniforms',
+      size: DISTANT_EFFECTS_BUFFER_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this._distantEffectsCpu = new ArrayBuffer(DISTANT_EFFECTS_BUFFER_BYTES);
+    this._distantEffectsF32 = new Float32Array(this._distantEffectsCpu);
 
     // Instance culling uniforms (128 bytes: 4 u32 + 4 f32 + 6*vec4)
     this.cullUniformBuffer = dev.createBuffer({
@@ -564,6 +576,7 @@ class AlienWorldApp {
       entries: [
         { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
         { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
       ],
     });
     this.skyBG = dev.createBindGroup({
@@ -571,6 +584,7 @@ class AlienWorldApp {
       entries: [
         { binding: 0, resource: { buffer: this.globalUniformBuffer } },
         { binding: 1, resource: { buffer: this.celestialUniformBuffer } },
+        { binding: 2, resource: { buffer: this.distantEffectsUniformBuffer } },
       ],
     });
     this.skyPipeline = dev.createRenderPipeline({
@@ -627,6 +641,7 @@ class AlienWorldApp {
         { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
         { binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
         { binding: 5, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+        { binding: 6, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
       ],
     });
     const postPL = dev.createPipelineLayout({ bindGroupLayouts: [this.postBGL] });
@@ -826,6 +841,7 @@ class AlienWorldApp {
         { binding: 3, resource: this.dummyView },
         { binding: 4, resource: this.depthView },
         { binding: 5, resource: this.linearSampler },
+        { binding: 6, resource: { buffer: this.distantEffectsUniformBuffer } },
       ],
     });
     this.postBlurHBG = this.device.createBindGroup({
@@ -837,6 +853,7 @@ class AlienWorldApp {
         { binding: 3, resource: this.dummyView },
         { binding: 4, resource: this.depthView },
         { binding: 5, resource: this.linearSampler },
+        { binding: 6, resource: { buffer: this.distantEffectsUniformBuffer } },
       ],
     });
     this.postBlurVBG = this.device.createBindGroup({
@@ -848,6 +865,7 @@ class AlienWorldApp {
         { binding: 3, resource: this.dummyView },
         { binding: 4, resource: this.depthView },
         { binding: 5, resource: this.linearSampler },
+        { binding: 6, resource: { buffer: this.distantEffectsUniformBuffer } },
       ],
     });
     this.postCompositeBG = this.device.createBindGroup({
@@ -859,6 +877,7 @@ class AlienWorldApp {
         { binding: 3, resource: this.bloomAView },
         { binding: 4, resource: this.depthView },
         { binding: 5, resource: this.linearSampler },
+        { binding: 6, resource: { buffer: this.distantEffectsUniformBuffer } },
       ],
     });
 
@@ -1699,6 +1718,10 @@ class AlienWorldApp {
 
     packCelestialBuffer(celState, this._celestialF32, this._celestialU32);
     this.device.queue.writeBuffer(this.celestialUniformBuffer, 0, this._celestialCpu);
+
+    const distantEffects = gatherDistantEffects(wx, wz, this.worldSeed, this.time);
+    packDistantEffectsBuffer(distantEffects, celState.daylight, celState.nightVis, viewPreset.fogEnd, this._distantEffectsF32);
+    this.device.queue.writeBuffer(this.distantEffectsUniformBuffer, 0, this._distantEffectsCpu);
 
     // 6. Begin GPU Command Encoder
     const encoder = this.device.createCommandEncoder({ label: 'frame-encoder' });

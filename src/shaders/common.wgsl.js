@@ -82,6 +82,19 @@ struct GlobalUniforms {
   effectElectric: vec4<f32>,     // xyz = active strike relPos, w = lightningRate (0..1)
 };
 
+const MAX_DISTANT_EFFECTS: u32 = 6u;
+
+struct DistantEffectSlot {
+  posRadType: vec4<f32>, // x = relX (m from cam), y = relZ (m from cam), z = radius (m), w = effectIndex (0..5)
+  state: vec4<f32>,      // x = dirX, y = dirZ, z = localCellW (0..1 at player), w = pulse/flash (0..1)
+  visual: vec4<f32>,     // x = topHeight (m), y = coreFrac, z = aspectRatio, w = seedPhase
+};
+
+struct DistantEffectsUniforms {
+  meta: vec4<f32>, // x = count (0..6), y = daylight (0..1), z = nightVis (0..1), w = baseFogEnd (m)
+  items: array<DistantEffectSlot, 6>,
+};
+
 struct BiomeGpuData {
   meta0: vec4<u32>,         // x = idHash, y = propRuleStart, z = propRuleCount, w = ambientStart | (ambientCount << 16)
   meta1: vec4<f32>,         // x = rarity, y = baseHeight, z = hillAmp, w = hillFreq
@@ -445,6 +458,40 @@ fn applyAerialFog(
   let finalFogColor = mix(nearFogColor, skyBackdrop, skyMatchT);
 
   return mix(color, finalFogColor, fogAmt);
+}
+
+// Analytic horizontal ray-vs-elliptical-storm-column intersection in camera-relative meters.
+// Returns vec4(tEnter, tExit, chordNorm [0..1], edgeDistMeters). Miss returns tExit <= tEnter.
+fn intersectEffectColumn(dir: vec3<f32>, item: DistantEffectSlot) -> vec4<f32> {
+  let cXZ = item.posRadType.xy;
+  let rad = max(item.posRadType.z, 1.0);
+  let hDir = vec2<f32>(item.state.x, item.state.y);
+  let hPerp = vec2<f32>(-hDir.y, hDir.x);
+  let asp = max(1.0, item.visual.z);
+  let invR = 1.0 / rad;
+
+  let oLocal = vec2<f32>(dot(-cXZ, hDir), dot(-cXZ, hPerp) * asp) * invR;
+  let dLocal = vec2<f32>(dot(dir.xz, hDir), dot(dir.xz, hPerp) * asp) * invR;
+
+  let A = dot(dLocal, dLocal);
+  if (A < 1e-10) {
+    return vec4<f32>(0.0, 0.0, 0.0, 99999.0);
+  }
+  let B = dot(oLocal, dLocal);
+  let Cq = dot(oLocal, oLocal) - 1.0;
+  let disc = B * B - A * Cq;
+  if (disc <= 0.0) {
+    return vec4<f32>(0.0, 0.0, 0.0, 99999.0);
+  }
+  let sDisc = sqrt(disc);
+  let tEnter = max(0.0, (-B - sDisc) / A);
+  let tExit = (-B + sDisc) / A;
+  if (tExit <= tEnter) {
+    return vec4<f32>(0.0, 0.0, 0.0, 99999.0);
+  }
+  let chordNorm = clamp(sDisc / sqrt(A), 0.0, 1.0);
+  let edgeDist = max(0.0, length(cXZ) - rad);
+  return vec4<f32>(tEnter, tExit, chordNorm, edgeDist);
 }
 `;
 
