@@ -241,7 +241,7 @@ class AlienWorldApp {
     this._celestialF32 = new Float32Array(this._celestialCpu);
     this._celestialU32 = new Uint32Array(this._celestialCpu);
 
-    // DistantEffectsUniforms: 304 bytes (6 sky-reaching distant storm/anomaly indicators)
+    // DistantEffectsUniforms: 400 bytes (8 sky-reaching distant storm/anomaly indicators)
     this.distantEffectsUniformBuffer = dev.createBuffer({
       label: 'distant-effects-uniforms',
       size: DISTANT_EFFECTS_BUFFER_BYTES,
@@ -576,7 +576,6 @@ class AlienWorldApp {
       entries: [
         { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
         { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-        { binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
       ],
     });
     this.skyBG = dev.createBindGroup({
@@ -584,7 +583,6 @@ class AlienWorldApp {
       entries: [
         { binding: 0, resource: { buffer: this.globalUniformBuffer } },
         { binding: 1, resource: { buffer: this.celestialUniformBuffer } },
-        { binding: 2, resource: { buffer: this.distantEffectsUniformBuffer } },
       ],
     });
     this.skyPipeline = dev.createRenderPipeline({
@@ -1719,7 +1717,7 @@ class AlienWorldApp {
     packCelestialBuffer(celState, this._celestialF32, this._celestialU32);
     this.device.queue.writeBuffer(this.celestialUniformBuffer, 0, this._celestialCpu);
 
-    const distantEffects = gatherDistantEffects(wx, wz, this.worldSeed, this.time);
+    const distantEffects = gatherDistantEffects(wx, wz, this.worldSeed, this.time, forward[0], forward[2]);
     packDistantEffectsBuffer(distantEffects, celState.daylight, celState.nightVis, viewPreset.fogEnd, this._distantEffectsF32);
     this.device.queue.writeBuffer(this.distantEffectsUniformBuffer, 0, this._distantEffectsCpu);
 

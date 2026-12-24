@@ -82,7 +82,7 @@ struct GlobalUniforms {
   effectElectric: vec4<f32>,     // xyz = active strike relPos, w = lightningRate (0..1)
 };
 
-const MAX_DISTANT_EFFECTS: u32 = 6u;
+const MAX_DISTANT_EFFECTS: u32 = 8u;
 
 struct DistantEffectSlot {
   posRadType: vec4<f32>, // x = relX (m from cam), y = relZ (m from cam), z = radius (m), w = effectIndex (0..5)
@@ -91,8 +91,8 @@ struct DistantEffectSlot {
 };
 
 struct DistantEffectsUniforms {
-  header: vec4<f32>, // x = count (0..6), y = daylight (0..1), z = nightVis (0..1), w = baseFogEnd (m)
-  items: array<DistantEffectSlot, 6>,
+  header: vec4<f32>, // x = count (0..8), y = daylight (0..1), z = nightVis (0..1), w = baseFogEnd (m)
+  items: array<DistantEffectSlot, 8>,
 };
 
 struct BiomeGpuData {
@@ -490,7 +490,8 @@ fn intersectEffectColumn(dir: vec3<f32>, item: DistantEffectSlot) -> vec4<f32> {
     return vec4<f32>(0.0, 0.0, 0.0, 99999.0);
   }
   let chordNorm = clamp(sDisc / sqrt(A), 0.0, 1.0);
-  let edgeDist = max(0.0, length(cXZ) - rad);
+  let qEllip = length(oLocal);
+  let edgeDist = select((1.0 - 1.0 / max(qEllip, 1e-4)) * length(cXZ), 0.0, qEllip <= 1.0);
   return vec4<f32>(tEnter, tExit, chordNorm, edgeDist);
 }
 `;

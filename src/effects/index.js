@@ -349,21 +349,21 @@ export function evalVoltaicFlash(time, cellHash, lightningIntensity) {
   return Math.min(1.0, (p1 + p2) * lightningIntensity);
 }
 
-export const MAX_DISTANT_EFFECTS = 6;
-export const DISTANT_EFFECTS_BUFFER_BYTES = 16 + MAX_DISTANT_EFFECTS * 48; // 304 bytes (19 x vec4)
+export const MAX_DISTANT_EFFECTS = 8;
+export const DISTANT_EFFECTS_BUFFER_BYTES = 16 + MAX_DISTANT_EFFECTS * 48; // 400 bytes (25 x vec4)
 
 const EFFECT_BEACON_HEIGHTS = {
-  'dust-maelstrom':   [860.0, 260.0],
-  'ichor-bloom':      [310.0, 140.0],
-  'astral-migration': [960.0, 280.0],
-  'grav-shear':       [1060.0, 320.0],
-  'voltaic-squall':   [940.0, 280.0],
-  'cinderfall-drift': [900.0, 260.0],
+  'dust-maelstrom':   [480.0, 180.0],
+  'ichor-bloom':      [190.0,  90.0],
+  'astral-migration': [560.0, 200.0],
+  'grav-shear':       [680.0, 240.0],
+  'voltaic-squall':   [580.0, 200.0],
+  'cinderfall-drift': [520.0, 190.0],
 };
 
 // Scan a 7x7 lattice of biome-independent effect cells around (wx, wz) to locate distant
-// sky-reaching storms & anomalies up to ~4.2 km away (sorted farthest-to-nearest for compositing).
-export function gatherDistantEffects(wx, wz, seed, time, maxRange = 4200.0) {
+// sky-reaching storms & anomalies up to ~4.2 km away (view-aware selection, sorted farthest-to-nearest).
+export function gatherDistantEffects(wx, wz, seed, time, fwdX = 0.0, fwdZ = 0.0, maxRange = 4200.0) {
   if (REGISTERED_EFFECTS.length === 0) return [];
 
   const s = seed >>> 0;
@@ -384,6 +384,11 @@ export function gatherDistantEffects(wx, wz, seed, time, maxRange = 4200.0) {
 
   const gx = Math.floor(px / cellSize);
   const gz = Math.floor(pz / cellSize);
+
+  const fwdLen = Math.hypot(fwdX, fwdZ);
+  const hasFwd = fwdLen > 1e-3;
+  const nFwdX = hasFwd ? fwdX / fwdLen : 0.0;
+  const nFwdZ = hasFwd ? fwdZ / fwdLen : 0.0;
 
   const occSeed = (s ^ 0x7A2F5B19) >>> 0;
   const xSeed = (s ^ 0x1B3D5F79) >>> 0;
@@ -436,14 +441,14 @@ export function gatherDistantEffects(wx, wz, seed, time, maxRange = 4200.0) {
       }
       if (localCellW >= 0.94) continue;
 
-      // 2-step fixed-point warp inversion recovers world XZ center to within ~1-2% of cellSize
+      // 4-step damped fixed-point warp inversion recovers world XZ center accurately
       let rxEst = sx;
       let rzEst = sz;
-      for (let it = 0; it < 2; it++) {
+      for (let it = 0; it < 4; it++) {
         const wxOff = fbm2D(rxEst * warpFreq, rzEst * warpFreq, wSeedX, 2) * warpAmp;
         const wzOff = fbm2D(rxEst * warpFreq - 27.4, rzEst * warpFreq + 41.9, wSeedZ, 2) * warpAmp;
-        rxEst = sx - wxOff;
-        rzEst = sz - wzOff;
+        rxEst = rxEst * 0.25 + (sx - wxOff) * 0.75;
+        rzEst = rzEst * 0.25 + (sz - wzOff) * 0.75;
       }
       const ux = rxEst - 1731.3;
       const uz = rzEst + 2419.7;
@@ -453,12 +458,24 @@ export function gatherDistantEffects(wx, wz, seed, time, maxRange = 4200.0) {
       const relX = centerWX - wx;
       const relZ = centerWZ - wz;
       const centerDist = Math.hypot(relX, relZ);
-      const edgeDist = Math.max(0.0, centerDist - rad);
-      if (edgeDist > maxRange) continue;
 
       // Rotate cell heading back into world XZ space
       const wDirX = cH * cA + sH * sA;
       const wDirZ = -cH * sA + sH * cA;
+
+      // Exact elliptical boundary distance (respects aspectRatio for elongated corridors like Astral Migration)
+      const alongW = (-relX) * wDirX + (-relZ) * wDirZ;
+      const acrossW = ((-relX) * (-wDirZ) + (-relZ) * wDirX) * aspect;
+      const qEllip = Math.hypot(alongW, acrossW) / Math.max(rad, 1.0);
+      const edgeDist = qEllip <= 1.0 ? 0.0 : (1.0 - 1.0 / qEllip) * centerDist;
+      if (edgeDist > maxRange) continue;
+
+      // Cull cells strictly behind the camera frustum (with generous angular margin) so slots never waste on rear cells
+      if (hasFwd && centerDist > rad * 1.15) {
+        const cosAng = (relX * nFwdX + relZ * nFwdZ) / centerDist;
+        const angMargin = Math.min(0.95, (rad * 1.15) / centerDist);
+        if (cosAng < -0.35 - angMargin) continue;
+      }
 
       // Per-cell distant storm pulse (lightning flashes for Voltaic Squalls, harmonic shimmer for others)
       let pulse = 0.0;
@@ -470,7 +487,7 @@ export function gatherDistantEffects(wx, wz, seed, time, maxRange = 4200.0) {
         pulse = 0.5 + 0.5 * Math.sin(time * 0.75 + hashToFloat01(hH) * 6.2831853);
       }
 
-      const [baseH, extraH] = EFFECT_BEACON_HEIGHTS[eff.id] || [720.0, 220.0];
+      const [baseH, extraH] = EFFECT_BEACON_HEIGHTS[eff.id] || [520.0, 180.0];
       candidates.push({
         effectIndex: ei,
         relX,
@@ -492,7 +509,7 @@ export function gatherDistantEffects(wx, wz, seed, time, maxRange = 4200.0) {
 
   if (candidates.length === 0) return [];
 
-  // Keep the nearest MAX_DISTANT_EFFECTS by edge distance, then sort farthest-to-nearest for back-to-front sky compositing
+  // Keep the nearest MAX_DISTANT_EFFECTS by elliptical edge distance, then sort farthest-to-nearest for compositing
   candidates.sort((a, b) => a.edgeDist - b.edgeDist);
   const selected = candidates.slice(0, MAX_DISTANT_EFFECTS);
   selected.sort((a, b) => b.centerDist - a.centerDist);
