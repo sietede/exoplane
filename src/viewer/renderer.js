@@ -130,6 +130,7 @@ fn vs_mesh(v: MeshVSIn) -> MeshVSOut {
   let animMode = u32(u.skyAmbient.w + 0.5);
   let aw = v.glowAnim.y;
   var localP = v.pos;
+  var localN = v.normal;
 
   // In-place animation mirrors src/shaders/instances.wgsl.js without translating out of frame
   if (animMode == 1u) {
@@ -182,16 +183,40 @@ fn vs_mesh(v: MeshVSIn) -> MeshVSOut {
     localP.x = localP.x + cos(t * 1.7) * 0.12;
     localP.z = localP.z + sin(t * 1.4) * 0.12;
   } else if (animMode == 14u) {
-    // LEVIATHAN_GLIDE
-    localP.y = localP.y + sin(t * 1.85 - localP.z * 0.38) * 0.56 * aw;
-    localP.x = localP.x + sin(t * 0.95 - localP.z * 0.22) * 0.20 * aw;
+    // ASTRAL_DRIFT
+    let bob = sin(t * 1.35) * 0.18;
+    if (aw > 0.30 && aw < 0.62) {
+      let spin = t * 0.90;
+      let cs = cos(spin);
+      let sn = sin(spin);
+      localP = vec3<f32>(localP.x * cs + localP.z * sn, localP.y + bob * 0.40, -localP.x * sn + localP.z * cs);
+      localN = vec3<f32>(localN.x * cs + localN.z * sn, localN.y, -localN.x * sn + localN.z * cs);
+    } else if (aw >= 0.62 && aw < 0.88) {
+      let spin = -t * 0.55;
+      let cs = cos(spin);
+      let sn = sin(spin);
+      let tilt = sin(t * 0.85) * 0.12;
+      let ct = cos(tilt);
+      let st = sin(tilt);
+      let rp = vec3<f32>(localP.x * cs + localP.z * sn, localP.y, -localP.x * sn + localP.z * cs);
+      let rn = vec3<f32>(localN.x * cs + localN.z * sn, localN.y, -localN.x * sn + localN.z * cs);
+      localP = vec3<f32>(rp.x, rp.y * ct - rp.z * st + bob * 0.55, rp.y * st + rp.z * ct);
+      localN = vec3<f32>(rn.x, rn.y * ct - rn.z * st, rn.y * st + rn.z * ct);
+    } else if (aw >= 0.88) {
+      let breath = sin(t * 1.85 + localP.y * 0.32);
+      localP.x = localP.x * (1.0 + breath * 0.09);
+      localP.z = localP.z * (1.0 + breath * 0.09);
+      localP.y = localP.y + breath * 0.18 + bob;
+    } else {
+      localP.y = localP.y + bob * 0.72;
+    }
   }
 
   let rootShade = clamp(abs(v.pos.y) * 0.55 + 0.28, 0.22, 1.0);
   var out: MeshVSOut;
   out.clipPos = u.viewProj * vec4<f32>(localP, 1.0);
   out.worldPos = localP;
-  out.normal = normalize(v.normal);
+  out.normal = normalize(localN);
   out.glowInfo = vec3<f32>(v.glowAnim.x, u.objectColor.w, rootShade);
   return out;
 }
@@ -401,6 +426,7 @@ out vec3 vNormal;
 out vec3 vGlowInfo;
 void main() {
   vec3 p = aPos;
+  vec3 n = aNormal;
   float aw = aGlowAnim.y;
   float t = uTime;
   if (uAnimMode == 1) {
@@ -443,12 +469,36 @@ void main() {
     p.x += cos(t * 1.7) * 0.12;
     p.z += sin(t * 1.4) * 0.12;
   } else if (uAnimMode == 14) {
-    p.y += sin(t * 1.85 - p.z * 0.38) * 0.56 * aw;
-    p.x += sin(t * 0.95 - p.z * 0.22) * 0.20 * aw;
+    float bob = sin(t * 1.35) * 0.18;
+    if (aw > 0.30 && aw < 0.62) {
+      float spin = t * 0.90;
+      float cs = cos(spin);
+      float sn = sin(spin);
+      p = vec3(p.x * cs + p.z * sn, p.y + bob * 0.40, -p.x * sn + p.z * cs);
+      n = vec3(n.x * cs + n.z * sn, n.y, -n.x * sn + n.z * cs);
+    } else if (aw >= 0.62 && aw < 0.88) {
+      float spin = -t * 0.55;
+      float cs = cos(spin);
+      float sn = sin(spin);
+      float tilt = sin(t * 0.85) * 0.12;
+      float ct = cos(tilt);
+      float st = sin(tilt);
+      vec3 rp = vec3(p.x * cs + p.z * sn, p.y, -p.x * sn + p.z * cs);
+      vec3 rn = vec3(n.x * cs + n.z * sn, n.y, -n.x * sn + n.z * cs);
+      p = vec3(rp.x, rp.y * ct - rp.z * st + bob * 0.55, rp.y * st + rp.z * ct);
+      n = vec3(rn.x, rn.y * ct - rn.z * st, rn.y * st + rn.z * ct);
+    } else if (aw >= 0.88) {
+      float breath = sin(t * 1.85 + p.y * 0.32);
+      p.x *= (1.0 + breath * 0.09);
+      p.z *= (1.0 + breath * 0.09);
+      p.y += breath * 0.18 + bob;
+    } else {
+      p.y += bob * 0.72;
+    }
   }
   float rootShade = clamp(abs(aPos.y) * 0.55 + 0.28, 0.22, 1.0);
   vWorldPos = p;
-  vNormal = normalize(aNormal);
+  vNormal = normalize(n);
   vGlowInfo = vec3(aGlowAnim.x, uGlowStrength, rootShade);
   gl_Position = uViewProj * vec4(p, 1.0);
 }`;

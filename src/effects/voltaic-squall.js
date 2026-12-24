@@ -66,7 +66,7 @@ export default {
     droneDetune: -0.05,
     subRumble: 0.10,
     crackleRate: 1.0,
-    whaleCallRate: 0.0,
+    choirResonanceRate: 0.0,
     oozePulse: 0.0,
     harmonicShimmer: 0.18,
   },

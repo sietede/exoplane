@@ -67,9 +67,6 @@ fn evalInstanceTransform(v: VSIn, instIdx: u32, forShadow: bool) -> InstTransfor
 
   let basePos = inst.posScale.xyz;
   let camDist = length(basePos - u.cameraLocal.xyz);
-  // Smooth outer distance scale-in eliminates pop-in when chunks & distant props enter view
-  let outerFade = 1.0 - smoothstep(u.fogParams.y * 0.66, u.fogParams.y * 0.90, camDist);
-  var scale = inst.posScale.w * outerFade;
 
   var yaw = inst.rotAndMeta.x;
   var pitch = inst.rotAndMeta.y;
@@ -77,6 +74,14 @@ fn evalInstanceTransform(v: VSIn, instIdx: u32, forShadow: bool) -> InstTransfor
   let packedMeta = bitcast<u32>(inst.rotAndMeta.w);
   let animMode = (packedMeta >> 8u) & 0xFFu;
   let orbitR = f32((packedMeta >> 16u) & 0xFFu);
+
+  // Stateful creatures dissolve cleanly via aerial horizon fog instead of inflating/shrinking in clear air;
+  // chunk-scattered flora & ambient critters keep smooth outer distance scale-in.
+  let isStateful = (animMode == 6u || animMode == 7u || animMode == 9u || animMode == 14u);
+  let fadeStart = select(u.fogParams.y * 0.66, u.fogParams.y * 0.98, isStateful);
+  let fadeEnd = select(u.fogParams.y * 0.90, u.fogParams.y * 1.08, isStateful);
+  let outerFade = 1.0 - smoothstep(fadeStart, fadeEnd, camDist);
+  var scale = inst.posScale.w * outerFade;
 
   if (forShadow) {
     // Tiny glowing dust motes, sandstorm streaks, and falling embers never cast opaque shadows
@@ -240,11 +245,38 @@ fn evalInstanceTransform(v: VSIn, instIdx: u32, forShadow: bool) -> InstTransfor
     pitch = sin(t * 1.6 + phase) * 0.55;
     bankRoll = cos(t * 1.3 + phase) * 0.45;
   }
-  // Animation Mode 14: Colossal Aether Leviathan slow pelagic body wave & sweeping ribbon fins
+  // Animation Mode 14: Alien Astral Spindle — counter-rotating detached halos & breathing prism-vanes
   else if (animMode == 14u) {
-    let wave = sin(t * 1.85 - localP.z * 0.38 + phase);
-    localP.y = localP.y + wave * 0.62 * aw;
-    localP.x = localP.x + sin(t * 0.95 - localP.z * 0.22 + phase) * 0.24 * aw;
+    let bob = sin(t * 1.35 + phase) * 0.35;
+    if (aw > 0.30 && aw < 0.62) {
+      // Inner gyroscopic halo: clockwise orbital precession
+      let spin = t * 0.90 + phase;
+      let cs = cos(spin);
+      let sn = sin(spin);
+      localP = vec3<f32>(localP.x * cs + localP.z * sn, localP.y + bob * 0.40, -localP.x * sn + localP.z * cs);
+      localN = vec3<f32>(localN.x * cs + localN.z * sn, localN.y, -localN.x * sn + localN.z * cs);
+    } else if (aw >= 0.62 && aw < 0.88) {
+      // Outer armillary halo: slower counter-clockwise precession + gentle harmonic tilt
+      let spin = -t * 0.55 + phase * 1.3;
+      let cs = cos(spin);
+      let sn = sin(spin);
+      let tilt = sin(t * 0.85 + phase) * 0.14;
+      let ct = cos(tilt);
+      let st = sin(tilt);
+      let rp = vec3<f32>(localP.x * cs + localP.z * sn, localP.y, -localP.x * sn + localP.z * cs);
+      let rn = vec3<f32>(localN.x * cs + localN.z * sn, localN.y, -localN.x * sn + localN.z * cs);
+      localP = vec3<f32>(rp.x, rp.y * ct - rp.z * st + bob * 0.55, rp.y * st + rp.z * ct);
+      localN = vec3<f32>(rn.x, rn.y * ct - rn.z * st, rn.y * st + rn.z * ct);
+    } else if (aw >= 0.88) {
+      // Tri-radial prism-vanes, detached crown shards & trailing satellites: harmonic breathing pulse
+      let breath = sin(t * 1.85 + phase + localP.y * 0.32);
+      localP.x = localP.x * (1.0 + breath * 0.10);
+      localP.z = localP.z * (1.0 + breath * 0.10);
+      localP.y = localP.y + breath * 0.28 + bob;
+    } else {
+      // Central monolith spindle core: serene vertical hover hum
+      localP.y = localP.y + bob * 0.72;
+    }
   }
 
   localP = rotY(rotX(rotZ(localP, bankRoll), pitch), yaw) * scale;

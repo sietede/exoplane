@@ -34,7 +34,7 @@ const ANIM_MODE_LABELS = {
   [ANIM_MODE.WIND_STREAK]:     'Wind Streak',
   [ANIM_MODE.GRAV_FLOAT]:      'Anti-Grav Float',
   [ANIM_MODE.EMBER_FALL]:      'Helical Ember Fall',
-  [ANIM_MODE.LEVIATHAN_GLIDE]: 'Pelagic Glide (Stateful)',
+  [ANIM_MODE.ASTRAL_DRIFT]:    'Orbital Halo Drift (Stateful)',
 };
 
 const CATEGORY_LABELS = {
@@ -142,38 +142,83 @@ function buildEffectDioramaMesh(effectId) {
     return { animMode: ANIM_MODE.SURFACE_PULSE, data: m.build() };
   }
 
-  if (effectId === 'leviathan-corridor') {
-    // Sweeping aerial migration ribbon arc with twin glowing sky-whale silhouettes
+  if (effectId === 'astral-migration') {
+    // Sweeping crystalline procession lane beneath a hovering Astral Spindle with counter-rotating halos
     const segs = 14;
     let prevL = -1, prevR = -1;
     for (let i = 0; i <= segs; i++) {
       const t = i / segs;
       const z = (t - 0.5) * 6.4;
-      const y = 1.25 + Math.sin(t * Math.PI) * 0.95;
-      const x = Math.sin(t * Math.PI * 1.5) * 0.65;
-      const w = 0.25 + Math.sin(t * Math.PI) * 0.85;
-      const glow = 0.28 + Math.sin(t * Math.PI) * 0.72;
-      const iL = m.addVertex(x - w, y, z, 0, 1, 0, glow, 0.35 + t * 0.45);
-      const iR = m.addVertex(x + w, y, z, 0, 1, 0, glow, 0.35 + t * 0.45);
+      const y = 0.55 + Math.sin(t * Math.PI) * 0.45;
+      const x = Math.sin(t * Math.PI * 1.5) * 0.55;
+      const w = 0.24 + Math.sin(t * Math.PI) * 0.80;
+      const glow = 0.32 + Math.sin(t * Math.PI) * 0.68;
+      const iL = m.addVertex(x - w, y, z, 0, 1, 0, glow, 0.08);
+      const iR = m.addVertex(x + w, y, z, 0, 1, 0, glow, 0.08);
       if (i > 0) m.addQuad(prevL, iL, iR, prevR);
       prevL = iL;
       prevR = iR;
     }
-    // Lead & escort streamlined silhouettes above the migration lane
-    const whales = [
-      { ox:  0.15, oy: 2.35, oz:  0.6, s: 1.0 },
-      { ox: -1.15, oy: 1.85, oz: -1.2, s: 0.65 },
+
+    // Centered hero Astral Spindle (on Y axis so detached halos counter-rotate cleanly around it)
+    const cy = 2.45;
+    m.addLathe([
+      { y: cy - 1.35, r: 0.03, glow: 0.96, anim: 0.08 },
+      { y: cy - 0.45, r: 0.38, glow: 0.32, anim: 0.08 },
+      { y: cy,        r: 0.52, glow: 1.00, anim: 0.08 },
+      { y: cy + 0.45, r: 0.38, glow: 0.32, anim: 0.08 },
+      { y: cy + 1.40, r: 0.03, glow: 0.98, anim: 0.08 },
+    ], 6);
+
+    // Two tilted counter-rotating faceted orbital halos around the hero spindle
+    const addMiniRing = (majR, minR, rSegs, tiltX, tiltZ, aw) => {
+      const cx = Math.cos(tiltX), sx = Math.sin(tiltX);
+      const cz = Math.cos(tiltZ), sz = Math.sin(tiltZ);
+      const cross = [[1, 0], [0, 1.2], [-1, 0], [0, -1.2]];
+      const starts = [];
+      for (let i = 0; i < rSegs; i++) {
+        const a = (i / rSegs) * Math.PI * 2;
+        const ca = Math.cos(a), sa = Math.sin(a);
+        const start = m.verts.length / 8;
+        starts.push(start);
+        const isNode = i % 3 === 0;
+        const boost = isNode ? 1.6 : 1.0;
+        for (let c = 0; c < 4; c++) {
+          const rr = majR + cross[c][0] * minR * boost;
+          const ly = cross[c][1] * minR * boost;
+          const lx = ca * rr, lz = sa * rr;
+          const y1 = ly * cx - lz * sx;
+          const z1 = ly * sx + lz * cx;
+          const x2 = lx * cz - y1 * sz;
+          const y2 = lx * sz + y1 * cz;
+          m.addVertex(x2, cy + y2, z1, ca * cross[c][0], cross[c][1], sa * cross[c][0], isNode ? 1.0 : 0.65, aw);
+        }
+      }
+      for (let i = 0; i < rSegs; i++) {
+        const a0 = starts[i], b0 = starts[(i + 1) % rSegs];
+        for (let c = 0; c < 4; c++) {
+          const cn = (c + 1) % 4;
+          m.addQuad(a0 + c, b0 + c, b0 + cn, a0 + cn);
+        }
+      }
+    };
+    addMiniRing(1.12, 0.08, 16,  0.42, -0.18, 0.45);
+    addMiniRing(1.75, 0.09, 20, -0.28,  0.34, 0.75);
+
+    // Flanking miniature procession escort monoliths (breathing prism diamonds)
+    const escorts = [
+      { ox: -1.85, oy: 1.75, oz: -1.35, rx: 0.26, ry: 0.72 },
+      { ox:  1.75, oy: 2.05, oz: -1.55, rx: 0.22, ry: 0.62 },
+      { ox:  0.00, oy: cy + 1.82, oz: 0.00, rx: 0.18, ry: 0.30 },
     ];
-    for (const w of whales) {
-      const nose = m.addVertex(w.ox, w.oy, w.oz + 1.5 * w.s, 0, 1, 0, 0.85, 0.25);
-      const tail = m.addVertex(w.ox, w.oy, w.oz - 1.8 * w.s, 0, 1, 0, 1.00, 0.95);
-      const finL = m.addVertex(w.ox - 1.55 * w.s, w.oy + 0.08, w.oz - 0.35 * w.s, -0.2, 0.95, 0, 0.96, 0.85);
-      const finR = m.addVertex(w.ox + 1.55 * w.s, w.oy + 0.08, w.oz - 0.35 * w.s,  0.2, 0.95, 0, 0.96, 0.85);
-      const top  = m.addVertex(w.ox, w.oy + 0.38 * w.s, w.oz + 0.1 * w.s, 0, 1, 0, 0.50, 0.20);
-      m.addTri(nose, finL, top); m.addTri(nose, top, finR);
-      m.addTri(top, finL, tail); m.addTri(top, tail, finR);
+    for (const e of escorts) {
+      m.addLathe([
+        { y: e.oy - e.ry, r: 0.02, ox: e.ox, oz: e.oz, glow: 0.98, anim: 0.94 },
+        { y: e.oy,        r: e.rx, ox: e.ox, oz: e.oz, glow: 0.72, anim: 0.94 },
+        { y: e.oy + e.ry, r: 0.02, ox: e.ox, oz: e.oz, glow: 1.00, anim: 0.94 },
+      ], 5);
     }
-    return { animMode: ANIM_MODE.LEVIATHAN_GLIDE, data: m.build() };
+    return { animMode: ANIM_MODE.ASTRAL_DRIFT, data: m.build() };
   }
 
   if (effectId === 'grav-shear') {

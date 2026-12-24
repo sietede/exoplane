@@ -205,13 +205,13 @@ export class ProceduralAudio {
       this._triggerChime(baseFreq, a0.chordRatios);
     }
 
-    // Regional effect one-shot cues (Leviathan whale song, Voltaic thunder/crackle)
+    // Regional effect one-shot cues (Astral Spindle alien choir harmonics, Voltaic thunder/crackle)
     if (effectAudio && !this.muted) {
-      if ((effectAudio.whaleCallRate || 0) > 0.15) {
-        this._whaleTimer = (this._whaleTimer ?? 1.5) - dt * effectAudio.whaleCallRate;
-        if (this._whaleTimer <= 0) {
-          this._whaleTimer = 6.5 + Math.random() * 7.0;
-          this._triggerWhaleCall(baseFreq * 1.5, effectAudio.whaleCallRate);
+      if ((effectAudio.choirResonanceRate || 0) > 0.15) {
+        this._choirTimer = (this._choirTimer ?? 1.8) - dt * effectAudio.choirResonanceRate;
+        if (this._choirTimer <= 0) {
+          this._choirTimer = 6.5 + Math.random() * 6.5;
+          this._triggerAlienChoir(baseFreq * 2.0, effectAudio.choirResonanceRate);
         }
       }
       if ((effectAudio.lightningFlash || 0) > 0.45 && (this._thunderCooldown ?? 0) <= 0) {
@@ -253,36 +253,52 @@ export class ProceduralAudio {
     osc.stop(now + 2.9);
   }
 
-  _triggerWhaleCall(baseFreq, intensity) {
+  _triggerAlienChoir(baseFreq, intensity) {
+    // Haunting 3-voice suspended alien glass/brass harmonic cluster (non-oceanic)
     const ctx = this.ctx;
     const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    osc.type = 'sine';
-    const f0 = Math.max(75, Math.min(180, baseFreq * (1.2 + Math.random() * 0.5)));
-    osc.frequency.setValueAtTime(f0, now);
-    osc.frequency.exponentialRampToValueAtTime(f0 * 1.48, now + 1.3);
-    osc.frequency.exponentialRampToValueAtTime(f0 * 0.82, now + 4.4);
+    const root = Math.max(145, Math.min(320, baseFreq * (1.15 + Math.random() * 0.45)));
+    const chordRatios = Math.random() > 0.5 ? [1.0, 1.498, 2.245] : [1.0, 1.414, 2.121];
 
     const filt = ctx.createBiquadFilter();
-    filt.type = 'lowpass';
-    filt.frequency.value = 420;
+    filt.type = 'bandpass';
+    filt.frequency.setValueAtTime(root * 2.1, now);
+    filt.frequency.exponentialRampToValueAtTime(root * 2.9, now + 2.6);
+    filt.frequency.exponentialRampToValueAtTime(root * 1.8, now + 5.2);
+    filt.Q.value = 1.6;
 
     const env = ctx.createGain();
-    const peak = Math.min(0.09, 0.045 + intensity * 0.04);
+    const peak = Math.min(0.072, 0.032 + intensity * 0.035);
     env.gain.setValueAtTime(0.0001, now);
-    env.gain.exponentialRampToValueAtTime(peak, now + 0.9);
-    env.gain.exponentialRampToValueAtTime(0.0001, now + 4.6);
+    env.gain.exponentialRampToValueAtTime(peak, now + 1.45);
+    env.gain.exponentialRampToValueAtTime(0.0001, now + 5.3);
 
-    osc.connect(filt);
     filt.connect(env);
     env.connect(this.caveFilter);
-    osc.onended = () => {
-      osc.disconnect();
+
+    const oscs = chordRatios.map((r, idx) => {
+      const osc = ctx.createOscillator();
+      osc.type = idx === 0 ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(root * r, now);
+      osc.detune.setValueAtTime((idx - 1) * 7, now);
+      osc.detune.linearRampToValueAtTime((idx - 1) * -6, now + 5.2);
+      const vg = ctx.createGain();
+      vg.gain.value = idx === 0 ? 0.50 : (idx === 1 ? 0.34 : 0.22);
+      osc.connect(vg);
+      vg.connect(filt);
+      osc.start(now);
+      osc.stop(now + 5.4);
+      return { osc, vg };
+    });
+
+    oscs[0].osc.onended = () => {
+      for (const item of oscs) {
+        item.osc.disconnect();
+        item.vg.disconnect();
+      }
       filt.disconnect();
       env.disconnect();
     };
-    osc.start(now);
-    osc.stop(now + 4.7);
   }
 
   _triggerThunder(intensity) {

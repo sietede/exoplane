@@ -17,7 +17,7 @@ export const ANIM_MODE = {
   WIND_STREAK: 11,
   GRAV_FLOAT: 12,
   EMBER_FALL: 13,
-  LEVIATHAN_GLIDE: 14,
+  ASTRAL_DRIFT: 14,
 };
 
 export class MeshBuilder {

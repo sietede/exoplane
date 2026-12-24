@@ -1396,11 +1396,17 @@ class AlienWorldApp {
     this.caveEnclosureSmooth += (targetCave - this.caveEnclosureSmooth) * Math.min(1.0, dt * 3.5);
     this.audio.update(dt, this.flight.speed, biomeBlend, this.caveEnclosureSmooth, wy, effectState.audio);
 
-    // 3. Update hybrid stateful SDF-aware creatures & sparse deterministic structures
+    // 3. Compute effective horizon fog range, then update hybrid stateful creatures & sparse deterministic structures
     const preset = QUALITY_PRESETS[this.qualityKey];
     const viewPreset = VIEW_DISTANCES[this.viewDistanceKey];
+    const forwardReachMeters = (viewPreset.loadRadiusChunks + viewPreset.leadChunks) * CHUNK_WORLD_SIZE;
+    const effRangeScale = 1.0 + (effectState.fogRangeScale - 1.0) * (1.0 - this.caveEnclosureSmooth * 0.7);
+    const fogStart = viewPreset.fogStart * effRangeScale;
+    const fogEnd = viewPreset.fogEnd * Math.max(0.62, effRangeScale);
+    const fogDensity = atm.fogDensity * 1.15;
+
     if (!paused || this.statefulPool.entities.length === 0) {
-      this.statefulPool.update(paused ? 0 : dt, this.time, wx, wy, wz, this.worldSeed, forward);
+      this.statefulPool.update(paused ? 0 : dt, this.time, wx, wy, wz, this.worldSeed, forward, fogEnd);
     }
     this._structTimer -= dt;
     if (this._structTimer <= 0) {
@@ -1426,13 +1432,6 @@ class AlienWorldApp {
     const shadowViewProj = buildSnappedShadowMatrix(
       camLocal, celState.shadowDir, 165.0, this.shadowSize, [originX, originY, originZ], CHUNK_WORLD_SIZE
     );
-
-    // Sky-matched horizon dissolve tailored to chosen View Distance & active weather visibility
-    const forwardReachMeters = (viewPreset.loadRadiusChunks + viewPreset.leadChunks) * CHUNK_WORLD_SIZE;
-    const effRangeScale = 1.0 + (effectState.fogRangeScale - 1.0) * (1.0 - this.caveEnclosureSmooth * 0.7);
-    const fogStart = viewPreset.fogStart * effRangeScale;
-    const fogEnd = viewPreset.fogEnd * Math.max(0.62, effRangeScale);
-    const fogDensity = atm.fogDensity * 1.15;
 
     // 5. Upload GlobalUniforms (432 bytes) & CelestialUniforms
     const gf = this._globalF32;

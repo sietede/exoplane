@@ -98,7 +98,7 @@ class ObjectCatalogApp {
       this.elBackendBadge.textContent = 'Unavailable';
     }
 
-    // Support direct hash links like objects.html#aetherLeviathan or objects.html#ichor-bloom
+    // Support direct hash links like objects.html#astralSpindle or objects.html#ichor-bloom
     const hashId = decodeURIComponent((window.location.hash || '').replace(/^#/, ''));
     const initial = this.catalog.items.find((i) => i.id === hashId) || this.catalog.items[0];
     if (initial) {
@@ -420,7 +420,7 @@ class ObjectCatalogApp {
 
     const audioParts = [];
     if (au.stormWindGain > 0.01) audioParts.push('Storm wind');
-    if (au.whaleCallRate > 0.1) audioParts.push('Leviathan calls');
+    if (au.choirResonanceRate > 0.1) audioParts.push('Alien choir harmonics');
     if (au.crackleRate > 0.1) audioParts.push('Static & thunder');
     if (au.oozePulse > 0.1) audioParts.push('Organic sub-pulse');
     if (au.harmonicShimmer > 0.1) audioParts.push('Harmonic shimmer');

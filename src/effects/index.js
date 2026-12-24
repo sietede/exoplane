@@ -4,7 +4,7 @@
 
 import dustMaelstrom from './dust-maelstrom.js';
 import ichorBloom from './ichor-bloom.js';
-import leviathanCorridor from './leviathan-corridor.js';
+import astralMigration from './astral-migration.js';
 import gravShear from './grav-shear.js';
 import voltaicSquall from './voltaic-squall.js';
 import cinderfallDrift from './cinderfall-drift.js';
@@ -19,7 +19,7 @@ import { fnv1a32, pcg32, hash2i, hash3i, hashToFloat01, fbm2D } from '../seed.js
 export const REGISTERED_EFFECTS = [
   dustMaelstrom,
   ichorBloom,
-  leviathanCorridor,
+  astralMigration,
   gravShear,
   voltaicSquall,
   cinderfallDrift,
@@ -392,7 +392,7 @@ export function evaluateActiveEffects(effectBlend, baseAtm, time, daylight = 1.0
     droneDetune: 0.0,
     subRumble: 0.0,
     crackleRate: 0.0,
-    whaleCallRate: 0.0,
+    choirResonanceRate: 0.0,
     oozePulse: 0.0,
     harmonicShimmer: 0.0,
     lightningFlash: 0.0,
@@ -451,7 +451,7 @@ export function evaluateActiveEffects(effectBlend, baseAtm, time, daylight = 1.0
     audio.droneDetune += eff.audio.droneDetune * w;
     audio.subRumble += eff.audio.subRumble * w;
     audio.crackleRate += eff.audio.crackleRate * w;
-    audio.whaleCallRate += eff.audio.whaleCallRate * w;
+    audio.choirResonanceRate += (eff.audio.choirResonanceRate || 0) * w;
     audio.oozePulse += eff.audio.oozePulse * w;
     audio.harmonicShimmer += eff.audio.harmonicShimmer * w;
   }

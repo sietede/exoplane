@@ -10,7 +10,7 @@ import crystalMoth from './crystal-moth.js';
 import sporeMote from './spore-mote.js';
 import tideGlider from './tide-glider.js';
 import reefSwimmer from './reef-swimmer.js';
-import aetherLeviathan from './aether-leviathan.js';
+import astralSpindle from './astral-spindle.js';
 import arcWisp from './arc-wisp.js';
 import ashDrifter from './ash-drifter.js';
 import dustWisp from './dust-wisp.js';
@@ -27,7 +27,7 @@ export const REGISTERED_ENTITIES = [
   sporeMote,
   tideGlider,
   reefSwimmer,
-  aetherLeviathan,
+  astralSpindle,
   arcWisp,
   ashDrifter,
   dustWisp,
@@ -52,8 +52,10 @@ export class StatefulEntityPool {
     this.meshRegistry = meshRegistry;
     this.maxCount = maxCount;
     this.entities = [];
-    this.spawnRadius = 205.0;
-    this.despawnRadius = 225.0;
+    this.fogEnd = 340.0;
+    this.spawnMinRadius = 315.0;
+    this.spawnRadius = 348.0;
+    this.despawnRadius = 382.0;
     this._initialized = false;
   }
 
@@ -69,22 +71,34 @@ export class StatefulEntityPool {
     this._initialized = false;
   }
 
+  _updateHorizonRadii(fogEnd) {
+    const effFog = Math.max(180.0, fogEnd || 340.0);
+    this.fogEnd = effFog;
+    // Live-spawn ring sits deep in the sky-matched horizon mist (94%..102% of fogEnd)
+    // where applyAerialFog dissolves objects 98%..100% into the sky backdrop.
+    this.spawnMinRadius = effFog * 0.94;
+    this.spawnRadius = effFog * 1.02;
+    this.despawnRadius = effFog * 1.12;
+  }
+
   _spawnOne(playerX, playerY, playerZ, seed, forwardDir = null, initial = false) {
     let ang;
     let dist;
     if (initial) {
-      // Initial world populate: spread gently across mid-to-far range, never right in your face
+      // Initial world populate on load/teleport: spread across mid-to-far sky already at full scale
       ang = Math.random() * Math.PI * 2;
-      dist = 58.0 + Math.random() * (this.spawnRadius - 68.0);
+      const minD = Math.min(82.0, this.fogEnd * 0.30);
+      const maxD = this.fogEnd * 0.88;
+      dist = minD + Math.random() * Math.max(20.0, maxD - minD);
     } else {
-      // Live flight recycling: ALWAYS spawn far out in the mist ring (165..205 m), biased ahead of flight
-      if (forwardDir && Math.random() < 0.72) {
+      // Live flight recycling: ALWAYS spawn inside the distant horizon fog band, biased ahead of flight
+      if (forwardDir && Math.random() < 0.78) {
         const baseAng = Math.atan2(forwardDir[2], forwardDir[0]);
-        ang = baseAng + (Math.random() - 0.5) * 1.9;
+        ang = baseAng + (Math.random() - 0.5) * 2.05;
       } else {
         ang = Math.random() * Math.PI * 2;
       }
-      dist = 165.0 + Math.random() * (this.spawnRadius - 165.0);
+      dist = this.spawnMinRadius + Math.random() * (this.spawnRadius - this.spawnMinRadius);
     }
 
     const wx = playerX + Math.cos(ang) * dist;
@@ -105,18 +119,18 @@ export class StatefulEntityPool {
     ];
     for (let i = 0; i < effSlots.length; i++) {
       const [ei, ew] = effSlots[i];
-      if (ei < 0 || ew < 0.22) continue;
+      if (ei < 0 || ew < 0.20) continue;
       const eff = REGISTERED_EFFECTS[ei];
       for (const c of (eff.statefulEntities || [])) {
-        // Cap colossal Leviathans to avoid crowding the sky while guaranteeing majestic pods
-        if (c.id === 'aetherLeviathan') {
-          let levCount = 0;
+        // Cap colossal Astral Spindles so processions feel majestic without overcrowding the horizon
+        if (c.id === 'astralSpindle') {
+          let spindleCount = 0;
           for (const existing of this.entities) {
-            if (existing.plugin.id === 'aetherLeviathan') levCount++;
+            if (existing.plugin.id === 'astralSpindle') spindleCount++;
           }
-          if (levCount >= 4) continue;
+          if (spindleCount >= 6) continue;
         }
-        choices.push({ spec: c, weight: (c.weight ?? 1.0) * ew * 2.6, fromEffect: true });
+        choices.push({ spec: c, weight: (c.weight ?? 1.0) * ew * 2.8, fromEffect: true });
       }
     }
     if (choices.length === 0) return null;
@@ -136,27 +150,36 @@ export class StatefulEntityPool {
     const handle = this.meshRegistry.get(spec.id);
     if (!plugin || !handle || !plugin.updateStateful) return null;
 
-    const { height } = evalMacroHeight(wx, wz, seed);
+    // For initial spawns of colossal migrators, keep them gracefully distant so none start right in front of the nose
+    let spawnX = wx;
+    let spawnZ = wz;
+    if (initial && plugin.id === 'astralSpindle' && dist < this.fogEnd * 0.44) {
+      const pushDist = this.fogEnd * (0.44 + Math.random() * 0.42);
+      spawnX = playerX + Math.cos(ang) * pushDist;
+      spawnZ = playerZ + Math.sin(ang) * pushDist;
+    }
+
+    const { height } = evalMacroHeight(spawnX, spawnZ, seed);
     let wy;
     if (plugin.habitat === 'water') {
       if (height > SEA_LEVEL - 2.6) return null;
       const maxDepth = Math.min(6.5, (SEA_LEVEL - height) * 0.65);
       wy = SEA_LEVEL - (1.4 + Math.random() * Math.max(0.6, maxDepth - 1.4));
-      if (evalDensity(wx, wy, wz, seed) < 2.2) {
+      if (evalDensity(spawnX, wy, spawnZ, seed) < 2.2) {
         wy = SEA_LEVEL - 1.5;
-        if (evalDensity(wx, wy, wz, seed) < 2.0) return null;
+        if (evalDensity(spawnX, wy, spawnZ, seed) < 2.0) return null;
       }
     } else {
       const floorY = Math.max(height, SEA_LEVEL);
-      const isColossal = plugin.id === 'aetherLeviathan';
+      const isColossal = plugin.id === 'astralSpindle';
       wy = isColossal
-        ? floorY + 28.0 + Math.random() * 28.0
+        ? floorY + 32.0 + Math.random() * 30.0
         : floorY + 10.0 + Math.random() * 24.0;
-      const minClear = isColossal ? 10.0 : 4.5;
-      for (let tries = 0; tries < 6 && evalDensity(wx, wy, wz, seed) < minClear; tries++) {
+      const minClear = isColossal ? 12.0 : 4.5;
+      for (let tries = 0; tries < 6 && evalDensity(spawnX, wy, spawnZ, seed) < minClear; tries++) {
         wy += 8.0;
       }
-      if (evalDensity(wx, wy, wz, seed) < minClear) return null;
+      if (evalDensity(spawnX, wy, spawnZ, seed) < minClear) return null;
     }
 
     const mixT = Math.random();
@@ -170,13 +193,15 @@ export class StatefulEntityPool {
       plugin,
       meshId: handle.meshId,
       animMode: plugin.statefulAnimMode,
-      wx, wy, wz,
+      wx: spawnX,
+      wy,
+      wz: spawnZ,
       vx: 0, vy: 0, vz: 0,
       yaw: Math.random() * Math.PI * 2,
       pitch: 0,
       scale: 1.0,
       baseScale: 1.0,
-      age: initial ? 3.0 : 0.0,
+      age: initial ? 5.0 : 0.0,
       speed: 5.0,
       phase: Math.random() * Math.PI * 2,
       orbitRadius: 0,
@@ -191,13 +216,16 @@ export class StatefulEntityPool {
       });
     }
     ent.baseScale = ent.scale;
+    // Live spawns begin deep inside opaque horizon fog so they glide into view at full scale
     if (!initial) {
-      ent.scale = 0.001;
+      ent.scale = ent.baseScale * 0.01;
     }
     return ent;
   }
 
-  update(dt, time, playerX, playerY, playerZ, seed, forwardDir = null) {
+  update(dt, time, playerX, playerY, playerZ, seed, forwardDir = null, fogEnd = 340.0) {
+    this._updateHorizonRadii(fogEnd);
+
     const env = {
       time,
       evalDensity: (x, y, z) => evalDensity(x, y, z, seed),
@@ -214,6 +242,7 @@ export class StatefulEntityPool {
     }
 
     const despawnSq = this.despawnRadius * this.despawnRadius;
+    const edgeFadeStart = this.fogEnd * 1.02;
     for (let i = this.entities.length - 1; i >= 0; i--) {
       const e = this.entities[i];
       e.age += dt;
@@ -222,7 +251,7 @@ export class StatefulEntityPool {
       const dz = e.wz - playerZ;
       const dSq = dx * dx + dz * dz;
       if (dSq > despawnSq) {
-        // Recycle slot far out in the outer mist ring (never near camera!)
+        // Recycle slot far out in the horizon fog band (never visible in clear air!)
         const replacement = this._spawnOne(playerX, playerY, playerZ, seed, forwardDir, false);
         if (replacement) {
           this.entities[i] = replacement;
@@ -230,15 +259,15 @@ export class StatefulEntityPool {
           this.entities.splice(i, 1);
         }
       } else {
-        // Smooth spawn-in & outer-edge distance fade eliminates pop-in/out
+        // Gentle safety ramp completes while still veiled in horizon fog; full scale across all clear sky
         const dist = Math.sqrt(dSq);
-        const ageFade = smoothstep01(0.0, 2.0, e.age);
-        const edgeFade = 1.0 - smoothstep01(this.despawnRadius - 35.0, this.despawnRadius, dist);
+        const ageFade = smoothstep01(0.0, 1.2, e.age);
+        const edgeFade = 1.0 - smoothstep01(edgeFadeStart, this.despawnRadius, dist);
         e.scale = Math.max(0.001, e.baseScale * ageFade * edgeFade);
       }
     }
 
-    // Gently top up pool strictly in outer ring if quality preset increased
+    // Gently top up pool strictly in the horizon mist ring if quality preset increased or a slot was skipped
     let spawned = 0;
     while (this.entities.length < this.maxCount && spawned < 2) {
       const ent = this._spawnOne(playerX, playerY, playerZ, seed, forwardDir, false);
