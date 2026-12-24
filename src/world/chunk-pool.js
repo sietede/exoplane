@@ -28,7 +28,7 @@ function chunkKey(cx, cy, cz) {
 }
 
 export class ChunkPool {
-  constructor(device, qualityPreset, viewDistPreset, biomeGpuBuffer, ruleGpuBuffer, biomeCount, ruleCount) {
+  constructor(device, qualityPreset, viewDistPreset, biomeGpuBuffer, ruleGpuBuffer, biomeCount, ruleCount, effectGpuBuffer, effectCount) {
     this.device = device;
     this.qualityPreset = qualityPreset;
     this.viewDistPreset = viewDistPreset;
@@ -36,6 +36,8 @@ export class ChunkPool {
     this.ruleGpuBuffer = ruleGpuBuffer;
     this.biomeCount = biomeCount;
     this.ruleCount = ruleCount;
+    this.effectGpuBuffer = effectGpuBuffer;
+    this.effectCount = effectCount;
 
     this.maxSlots = viewDistPreset.maxSlots;
     this.loadRadius = viewDistPreset.loadRadiusChunks;
@@ -165,7 +167,7 @@ export class ChunkPool {
   _createPipelines() {
     const dev = this.device;
 
-    // Pass 0 & 1: 2D Column Cache + 3D Density Compute
+    // Pass 0 & 1: 2D Column Cache + 3D Density Compute (4 storage buffers)
     const densityMod = dev.createShaderModule({ label: 'chunk-density', code: CHUNK_DENSITY_WGSL });
     const densityBGL = dev.createBindGroupLayout({
       entries: [
@@ -173,6 +175,7 @@ export class ChunkPool {
         { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
         { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
         { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
       ],
     });
     const densityPL = dev.createPipelineLayout({ bindGroupLayouts: [densityBGL] });
@@ -193,6 +196,7 @@ export class ChunkPool {
         { binding: 1, resource: { buffer: this.biomeGpuBuffer } },
         { binding: 2, resource: { buffer: this.densityScratchBuffer } },
         { binding: 3, resource: { buffer: this.columnCacheBuffer } },
+        { binding: 4, resource: { buffer: this.effectGpuBuffer } },
       ],
     });
 
@@ -235,7 +239,7 @@ export class ChunkPool {
       ],
     });
 
-    // Pass 4: GPU Prop & Ambient Life Scattering (5 storage buffers)
+    // Pass 4: GPU Prop & Ambient Life Scattering (6 storage buffers — within WebGPU's 8-per-stage default limit)
     const scatterMod = dev.createShaderModule({ label: 'chunk-scatter', code: CHUNK_SCATTER_WGSL });
     const scatterBGL = dev.createBindGroupLayout({
       entries: [
@@ -245,6 +249,7 @@ export class ChunkPool {
         { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
         { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
         { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
       ],
     });
     this.scatterPipeline = dev.createComputePipeline({
@@ -261,6 +266,7 @@ export class ChunkPool {
         { binding: 3, resource: { buffer: this.vertexPoolBuffer } },
         { binding: 4, resource: { buffer: this.slotCountersBuffer } },
         { binding: 5, resource: { buffer: this.slotInstancesBuffer } },
+        { binding: 6, resource: { buffer: this.effectGpuBuffer } },
       ],
     });
   }
@@ -519,7 +525,7 @@ export class ChunkPool {
       this._buildParamsU32[base + 4] = seed >>> 0;
       this._buildParamsU32[base + 5] = this.biomeCount >>> 0;
       this._buildParamsU32[base + 6] = this.ruleCount >>> 0;
-      this._buildParamsU32[base + 7] = 0;
+      this._buildParamsU32[base + 7] = this.effectCount >>> 0;
       this._buildParamsF32[base + 8] = this.scatterDensityScale;
     }
     this.device.queue.writeBuffer(

@@ -1,35 +1,47 @@
 // Dynamic Object Catalog & Rarity/Property Aggregator for Exoplane.
-// Discovers every prop, entity/creature, and structure directly from the live registries
-// and correlates them with REGISTERED_BIOMES so newly added objects appear automatically.
+// Discovers every prop, entity/creature, structure, and biome-independent regional effect
+// directly from the live registries so newly added objects & effects appear automatically.
 
-import { STRUCTURE_CELL_SIZE } from '../config.js';
-import { MeshRegistry, ANIM_MODE } from '../world/mesh-handle.js';
+import {
+  STRUCTURE_CELL_SIZE,
+  EFFECT_CELL_SIZE_MIN,
+  EFFECT_CELL_SIZE_MAX,
+  EFFECT_CELL_OCCUPANCY,
+} from '../config.js';
+import { MeshRegistry, MeshBuilder, ANIM_MODE } from '../world/mesh-handle.js';
 import { registerAllProps } from '../props/index.js';
 import { registerAllEntities, REGISTERED_ENTITIES } from '../entities/index.js';
 import { registerAllStructures } from '../structures/index.js';
 import { REGISTERED_BIOMES } from '../biomes/index.js';
+import { REGISTERED_EFFECTS, computeEffectWorldStats } from '../effects/index.js';
 
 const ANIM_MODE_NAMES = Object.fromEntries(
   Object.entries(ANIM_MODE).map(([name, val]) => [val, name])
 );
 
 const ANIM_MODE_LABELS = {
-  [ANIM_MODE.STATIC]:         'Static',
-  [ANIM_MODE.WIND_SWAY]:      'Wind Sway',
-  [ANIM_MODE.CEILING_SWAY]:   'Ceiling Sway',
-  [ANIM_MODE.HOVER_PULSE]:    'Hover Pulse (Ambient)',
-  [ANIM_MODE.ORBIT_FLAP]:     'Orbit Flap (Ambient)',
-  [ANIM_MODE.SPORE_DRIFT]:    'Spore Drift',
-  [ANIM_MODE.STATEFUL_WING]:  'Wing Flap (Stateful)',
-  [ANIM_MODE.STATEFUL_FLOAT]: 'Pulse Float (Stateful)',
-  [ANIM_MODE.SWIM_ORBIT]:     'Swim Orbit (Ambient)',
-  [ANIM_MODE.STATEFUL_SWIM]:  'Swim Undulate (Stateful)',
+  [ANIM_MODE.STATIC]:          'Static',
+  [ANIM_MODE.WIND_SWAY]:       'Wind Sway',
+  [ANIM_MODE.CEILING_SWAY]:    'Ceiling Sway',
+  [ANIM_MODE.HOVER_PULSE]:     'Hover Pulse (Ambient)',
+  [ANIM_MODE.ORBIT_FLAP]:      'Orbit Flap (Ambient)',
+  [ANIM_MODE.SPORE_DRIFT]:     'Spore Drift',
+  [ANIM_MODE.STATEFUL_WING]:   'Wing Flap (Stateful)',
+  [ANIM_MODE.STATEFUL_FLOAT]:  'Pulse Float (Stateful)',
+  [ANIM_MODE.SWIM_ORBIT]:      'Swim Orbit (Ambient)',
+  [ANIM_MODE.STATEFUL_SWIM]:   'Swim Undulate (Stateful)',
+  [ANIM_MODE.SURFACE_PULSE]:   'Organic Pulse',
+  [ANIM_MODE.WIND_STREAK]:     'Wind Streak',
+  [ANIM_MODE.GRAV_FLOAT]:      'Anti-Grav Float',
+  [ANIM_MODE.EMBER_FALL]:      'Helical Ember Fall',
+  [ANIM_MODE.LEVIATHAN_GLIDE]: 'Pelagic Glide (Stateful)',
 };
 
 const CATEGORY_LABELS = {
   prop:      'Prop / Flora',
   entity:    'Creature / Entity',
   structure: 'Structure / Landmark',
+  effect:    'Regional Effect',
 };
 
 const PLACEMENT_LABELS = {
@@ -39,6 +51,14 @@ const PLACEMENT_LABELS = {
   shore:     'Coastal Shore',
   air:       'Airborne',
   water:     'Underwater',
+};
+
+const SURFACE_MODE_LABELS = {
+  0: 'Terrain Unchanged',
+  1: 'Wind-Blown Matte Dust Coat',
+  2: 'Glossy Animated Oozing Ichor & Veins',
+  3: 'Ionized Glowing Crevice Seams',
+  4: 'Pale Matte Volcanic Ash & Ember Cracks',
 };
 
 // Known structure cell spawn chance from src/structures/index.js (hashToFloat01(hExist) <= 0.17)
@@ -68,9 +88,170 @@ export function rgb01ToLinearCss(rgb) {
   return `rgb(${toByte(rgb[0])}, ${toByte(rgb[1])}, ${toByte(rgb[2])})`;
 }
 
-// Exact analytical Rendezvous Hashing coverage probability for each biome:
-// Each biome i draws score = U_i * r_i with U_i ~ Uniform(0, 1).
-// P(biome i wins) = (1 / r_i) * integral_0^{r_i} prod_{j != i} min(1, t / r_j) dt
+// Sculpted viewer-only 3D diorama meshes representing each biome-independent regional effect
+function buildEffectDioramaMesh(effectId) {
+  const m = new MeshBuilder();
+
+  if (effectId === 'dust-maelstrom') {
+    // Swirling tiered sandstorm vortex rising from a wind-carved dune base
+    m.addLathe([
+      { y: 0.00, r: 2.30, glow: 0.04, anim: 0.00 },
+      { y: 0.35, r: 1.95, glow: 0.08, anim: 0.05 },
+      { y: 0.72, r: 1.15, glow: 0.16, anim: 0.15 },
+      { y: 1.35, r: 0.58, ox:  0.14, oz:  0.08, glow: 0.36, anim: 0.38 },
+      { y: 2.10, r: 0.96, ox: -0.18, oz:  0.12, glow: 0.62, anim: 0.68 },
+      { y: 2.95, r: 1.62, ox:  0.16, oz: -0.14, glow: 0.86, anim: 0.92 },
+      { y: 3.55, r: 2.15, ox: -0.06, oz:  0.06, glow: 1.00, anim: 1.00 },
+      { y: 3.72, r: 1.40, glow: 0.72, anim: 1.00 },
+    ], 14);
+    // Orbiting wind-streak ribbons around the storm funnel
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2;
+      const y = 1.1 + i * 0.62;
+      const r = 1.25 + i * 0.28;
+      const ca = Math.cos(a), sa = Math.sin(a);
+      m.addPrism(ca * r, y, sa * r, 0.10, 0.55, 0.10, 4, -sa * 0.85, ca * 0.85, 0.95, 0.45, 0.9);
+    }
+    return { animMode: ANIM_MODE.WIND_SWAY, data: m.build() };
+  }
+
+  if (effectId === 'ichor-bloom') {
+    // Organic oozing terrain dome smothered in pulsing bulbous alien slime blisters
+    m.addLathe([
+      { y: 0.00, r: 2.35, glow: 0.10, anim: 0.00 },
+      { y: 0.32, r: 2.10, glow: 0.28, anim: 0.12 },
+      { y: 0.72, r: 1.48, glow: 0.52, anim: 0.25 },
+      { y: 1.02, r: 0.72, glow: 0.80, anim: 0.35 },
+      { y: 1.15, r: 0.08, glow: 0.95, anim: 0.40 },
+    ], 14);
+    const pods = [
+      { ox:  0.00, oz:  0.00, oy: 0.90, h: 1.18, r: 0.72 },
+      { ox:  0.96, oz:  0.46, oy: 0.48, h: 0.86, r: 0.52 },
+      { ox: -0.92, oz:  0.54, oy: 0.46, h: 0.78, r: 0.48 },
+      { ox: -0.32, oz: -1.04, oy: 0.42, h: 0.92, r: 0.54 },
+      { ox:  0.74, oz: -0.82, oy: 0.36, h: 0.64, r: 0.38 },
+    ];
+    for (const p of pods) {
+      m.addLathe([
+        { y: p.oy,             r: p.r * 0.85, ox: p.ox, oz: p.oz, glow: 0.16, anim: 0.15 },
+        { y: p.oy + p.h * 0.55, r: p.r * 1.06, ox: p.ox, oz: p.oz, glow: 0.68, anim: 0.80 },
+        { y: p.oy + p.h * 0.90, r: p.r * 0.62, ox: p.ox, oz: p.oz, glow: 1.00, anim: 1.00 },
+        { y: p.oy + p.h,       r: 0.05,       ox: p.ox, oz: p.oz, glow: 1.00, anim: 1.00 },
+      ], 9);
+    }
+    return { animMode: ANIM_MODE.SURFACE_PULSE, data: m.build() };
+  }
+
+  if (effectId === 'leviathan-corridor') {
+    // Sweeping aerial migration ribbon arc with twin glowing sky-whale silhouettes
+    const segs = 14;
+    let prevL = -1, prevR = -1;
+    for (let i = 0; i <= segs; i++) {
+      const t = i / segs;
+      const z = (t - 0.5) * 6.4;
+      const y = 1.25 + Math.sin(t * Math.PI) * 0.95;
+      const x = Math.sin(t * Math.PI * 1.5) * 0.65;
+      const w = 0.25 + Math.sin(t * Math.PI) * 0.85;
+      const glow = 0.28 + Math.sin(t * Math.PI) * 0.72;
+      const iL = m.addVertex(x - w, y, z, 0, 1, 0, glow, 0.35 + t * 0.45);
+      const iR = m.addVertex(x + w, y, z, 0, 1, 0, glow, 0.35 + t * 0.45);
+      if (i > 0) m.addQuad(prevL, iL, iR, prevR);
+      prevL = iL;
+      prevR = iR;
+    }
+    // Lead & escort streamlined silhouettes above the migration lane
+    const whales = [
+      { ox:  0.15, oy: 2.35, oz:  0.6, s: 1.0 },
+      { ox: -1.15, oy: 1.85, oz: -1.2, s: 0.65 },
+    ];
+    for (const w of whales) {
+      const nose = m.addVertex(w.ox, w.oy, w.oz + 1.5 * w.s, 0, 1, 0, 0.85, 0.25);
+      const tail = m.addVertex(w.ox, w.oy, w.oz - 1.8 * w.s, 0, 1, 0, 1.00, 0.95);
+      const finL = m.addVertex(w.ox - 1.55 * w.s, w.oy + 0.08, w.oz - 0.35 * w.s, -0.2, 0.95, 0, 0.96, 0.85);
+      const finR = m.addVertex(w.ox + 1.55 * w.s, w.oy + 0.08, w.oz - 0.35 * w.s,  0.2, 0.95, 0, 0.96, 0.85);
+      const top  = m.addVertex(w.ox, w.oy + 0.38 * w.s, w.oz + 0.1 * w.s, 0, 1, 0, 0.50, 0.20);
+      m.addTri(nose, finL, top); m.addTri(nose, top, finR);
+      m.addTri(top, finL, tail); m.addTri(top, tail, finR);
+    }
+    return { animMode: ANIM_MODE.LEVIATHAN_GLIDE, data: m.build() };
+  }
+
+  if (effectId === 'grav-shear') {
+    // Cracked terrain plinth with a cluster of detached levitating monolith shards
+    m.addLathe([
+      { y: 0.00, r: 1.95, glow: 0.06, anim: 0.0 },
+      { y: 0.34, r: 1.65, glow: 0.22, anim: 0.0 },
+      { y: 0.56, r: 1.10, glow: 0.92, anim: 0.0 },
+      { y: 0.42, r: 0.20, glow: 1.00, anim: 0.0 },
+    ], 8);
+    const shards = [
+      { ox:  0.00, oy: 1.75, oz:  0.00, r: 0.68, h: 1.25 },
+      { ox:  1.15, oy: 2.35, oz:  0.55, r: 0.36, h: 0.82 },
+      { ox: -1.10, oy: 1.45, oz:  0.65, r: 0.40, h: 0.78 },
+      { ox: -0.62, oy: 2.75, oz: -0.95, r: 0.34, h: 0.72 },
+      { ox:  0.88, oy: 1.25, oz: -0.88, r: 0.30, h: 0.64 },
+    ];
+    for (const s of shards) {
+      m.addLathe([
+        { y: s.oy - s.h * 0.55, r: 0.03,       ox: s.ox, oz: s.oz, glow: 0.90, anim: 1.0 },
+        { y: s.oy - s.h * 0.12, r: s.r,        ox: s.ox, oz: s.oz, glow: 0.22, anim: 1.0 },
+        { y: s.oy + s.h * 0.06, r: s.r * 0.95, ox: s.ox, oz: s.oz, glow: 1.00, anim: 1.0 },
+        { y: s.oy + s.h * 0.55, r: 0.04,       ox: s.ox, oz: s.oz, glow: 0.78, anim: 1.0 },
+      ], 6);
+    }
+    return { animMode: ANIM_MODE.GRAV_FLOAT, data: m.build() };
+  }
+
+  if (effectId === 'voltaic-squall') {
+    // Charged cloud anvil hovering over a crackling lightning bolt & fulgurite spire
+    const puffs = [
+      { ox:  0.00, oy: 2.85, oz:  0.00, r: 1.35, h: 0.95 },
+      { ox:  1.05, oy: 2.68, oz:  0.32, r: 0.92, h: 0.70 },
+      { ox: -1.02, oy: 2.72, oz: -0.24, r: 0.96, h: 0.72 },
+      { ox:  0.18, oy: 2.64, oz: -0.88, r: 0.84, h: 0.65 },
+    ];
+    for (const p of puffs) {
+      m.addLathe([
+        { y: p.oy - p.h * 0.35, r: p.r * 0.55, ox: p.ox, oz: p.oz, glow: 0.82, anim: 0.25 },
+        { y: p.oy,              r: p.r,        ox: p.ox, oz: p.oz, glow: 0.28, anim: 0.35 },
+        { y: p.oy + p.h * 0.52, r: p.r * 0.68, ox: p.ox, oz: p.oz, glow: 0.16, anim: 0.40 },
+        { y: p.oy + p.h * 0.72, r: 0.08,       ox: p.ox, oz: p.oz, glow: 0.12, anim: 0.40 },
+      ], 9);
+    }
+    // Jagged electric discharge column + ground fulgurite spire
+    m.addPrism( 0.00, 0.00,  0.00, 0.26, 1.35, 0.26, 5,  0.22, -0.10, 1.0, 0.25, 0.0);
+    m.addPrism( 0.22, 1.20, -0.10, 0.13, 0.85, 0.13, 4, -0.45,  0.18, 1.0, 1.00, 0.4);
+    m.addPrism(-0.23, 1.95,  0.08, 0.11, 0.75, 0.11, 4,  0.28, -0.06, 1.0, 1.00, 0.5);
+    return { animMode: ANIM_MODE.SURFACE_PULSE, data: m.build() };
+  }
+
+  // cinderfall-drift: Layered volcanic ash caldera with glowing ember core & drifting ember crystals
+  m.addLathe([
+    { y: 0.00, r: 2.35, glow: 0.02, anim: 0.0 },
+    { y: 0.55, r: 1.72, glow: 0.06, anim: 0.0 },
+    { y: 1.15, r: 1.08, glow: 0.22, anim: 0.0 },
+    { y: 1.52, r: 0.76, glow: 0.92, anim: 0.0 },
+    { y: 1.24, r: 0.34, glow: 1.00, anim: 0.0 },
+  ], 10);
+  const embers = [
+    [ 0.55, 2.15,  0.38],
+    [-0.78, 2.65,  0.42],
+    [ 0.15, 3.10, -0.62],
+    [-0.42, 1.92, -0.78],
+    [ 1.02, 2.48, -0.25],
+    [-0.95, 2.05, -0.18],
+  ];
+  for (const [ex, ey, ez] of embers) {
+    m.addLathe([
+      { y: ey - 0.18, r: 0.02, ox: ex, oz: ez, glow: 1.0, anim: 1.0 },
+      { y: ey,        r: 0.15, ox: ex, oz: ez, glow: 1.0, anim: 1.0 },
+      { y: ey + 0.18, r: 0.02, ox: ex, oz: ez, glow: 1.0, anim: 1.0 },
+    ], 5);
+  }
+  return { animMode: ANIM_MODE.EMBER_FALL, data: m.build() };
+}
+
+// Exact analytical Rendezvous Hashing coverage probability for each biome
 function computeBiomeWorldShares(biomes) {
   const shares = new Map();
   if (biomes.length === 0) return shares;
@@ -79,7 +260,7 @@ function computeBiomeWorldShares(biomes) {
     return shares;
   }
 
-  const steps = 240; // Simpson's rule (even step count)
+  const steps = 240;
   let total = 0;
   for (let i = 0; i < biomes.length; i++) {
     const ri = Math.max(1e-6, biomes[i].rarity ?? 1.0);
@@ -120,8 +301,6 @@ function analyzeGeometry(cpuData) {
   let minGlow = Infinity, maxGlow = -Infinity;
   let minAnim = Infinity, maxAnim = -Infinity;
 
-  // Also compute bounds for the visible above-foundation portion (y >= -1.5)
-  // so tall landmarks with deep underwater/buried foundations frame cleanly by default.
   let visMinX = Infinity, visMaxX = -Infinity;
   let visMinY = Infinity, visMaxY = -Infinity;
   let visMinZ = Infinity, visMaxZ = -Infinity;
@@ -209,26 +388,37 @@ function analyzeGeometry(cpuData) {
   };
 }
 
-function classifyRarity(category, worldCoverage, rules) {
+function classifyRarity(category, worldCoverage, rules, hasOnlyEffects) {
+  if (category === 'effect') {
+    if (worldCoverage >= 0.08) return { tier: 'Regional Anomaly', code: 'anomaly', score: worldCoverage };
+    return { tier: 'Rare Anomaly', code: 'rare', score: worldCoverage };
+  }
+
   if (rules.length === 0) {
     return { tier: 'Unplaced', code: 'unplaced', score: 0 };
   }
 
+  if (hasOnlyEffects) {
+    return {
+      tier: worldCoverage >= 0.06 ? 'Regional Anomaly' : 'Rare Anomaly',
+      code: 'anomaly',
+      score: worldCoverage,
+    };
+  }
+
   if (category === 'structure') {
-    // Structures spawn on a sparse 220m POI grid (34% per cell)
     const weightedRate = rules.reduce((acc, r) => {
-      return acc + r.biomeWorldShare * STRUCTURE_CELL_SPAWN_CHANCE * (r.biomeUniformShare ?? 0.5);
+      return acc + r.sourceWorldShare * STRUCTURE_CELL_SPAWN_CHANCE * (r.biomeUniformShare ?? 0.5);
     }, 0);
     if (weightedRate >= 0.08) return { tier: 'Rare Landmark', code: 'rare', score: weightedRate };
     return { tier: 'Very Rare Landmark', code: 'very-rare', score: weightedRate };
   }
 
-  // Props & Entities: combine biome world coverage and spawn density/presence
   const maxDensity = rules.reduce((m, r) => Math.max(m, r.density ?? 0), 0);
   const effectiveScore = rules.reduce((acc, r) => {
-    if (r.kind === 'prop') return acc + r.biomeWorldShare * (r.density ?? 0);
-    if (r.kind === 'ambient') return acc + r.biomeWorldShare * (r.density ?? 0) * 1.4;
-    if (r.kind === 'stateful') return acc + r.biomeWorldShare * (r.biomeWeightShare ?? 0.3) * 0.18;
+    if (r.kind === 'prop') return acc + r.sourceWorldShare * (r.density ?? 0);
+    if (r.kind === 'ambient') return acc + r.sourceWorldShare * (r.density ?? 0) * 1.4;
+    if (r.kind === 'stateful') return acc + r.sourceWorldShare * (r.biomeWeightShare ?? 0.3) * 0.18;
     return acc;
   }, 0);
 
@@ -258,8 +448,9 @@ export function buildObjectCatalog() {
 
   const entityPluginMap = new Map(REGISTERED_ENTITIES.map((e) => [e.id, e]));
   const biomeWorldShares = computeBiomeWorldShares(REGISTERED_BIOMES);
+  const effectStatsMap = computeEffectWorldStats(REGISTERED_EFFECTS);
 
-  // Collect all spawn rules across every registered biome
+  // Collect all spawn rules across every registered biome AND regional effect
   const rulesByObjectId = new Map();
   const pushRule = (id, rule) => {
     if (!rulesByObjectId.has(id)) rulesByObjectId.set(id, []);
@@ -280,9 +471,12 @@ export function buildObjectCatalog() {
     const propCount = (biome.props || []).length;
     for (const p of (biome.props || [])) {
       pushRule(p.id, {
+        sourceType: 'biome',
         kind: 'prop',
         kindLabel: PLACEMENT_LABELS[p.placement] || p.placement || 'Ground Surface',
         biome: biomeMeta,
+        source: biomeMeta,
+        sourceWorldShare: biomeWorldShare,
         biomeWorldShare,
         placement: p.placement || 'ground',
         density: p.density ?? 0.2,
@@ -300,9 +494,12 @@ export function buildObjectCatalog() {
       const ent = entityPluginMap.get(a.id);
       const habitat = a.habitat ?? ent?.habitat ?? 'air';
       pushRule(a.id, {
+        sourceType: 'biome',
         kind: 'ambient',
         kindLabel: habitat === 'water' ? 'Ambient Underwater' : 'Ambient Airborne',
         biome: biomeMeta,
+        source: biomeMeta,
+        sourceWorldShare: biomeWorldShare,
         biomeWorldShare,
         habitat,
         density: a.density ?? 0.05,
@@ -324,9 +521,12 @@ export function buildObjectCatalog() {
       const habitat = ent?.habitat ?? 'air';
       const weight = s.weight ?? 1.0;
       pushRule(s.id, {
+        sourceType: 'biome',
         kind: 'stateful',
         kindLabel: habitat === 'water' ? 'Stateful AI Swimmer' : 'Stateful AI Flier',
         biome: biomeMeta,
+        source: biomeMeta,
+        sourceWorldShare: biomeWorldShare,
         biomeWorldShare,
         habitat,
         weight,
@@ -342,9 +542,12 @@ export function buildObjectCatalog() {
     for (const st of structList) {
       const weight = st.weight ?? 1.0;
       pushRule(st.id, {
+        sourceType: 'biome',
         kind: 'structure',
         kindLabel: 'POI Landmark',
         biome: biomeMeta,
+        source: biomeMeta,
+        sourceWorldShare: biomeWorldShare,
         biomeWorldShare,
         placement: 'ground',
         weight,
@@ -361,24 +564,103 @@ export function buildObjectCatalog() {
     }
   }
 
-  // Build unified catalog entries in deterministic registration order
-  const items = meshRegistry.list.map((handle) => {
+  // Collect biome-independent Regional Effect spawn rules
+  for (const eff of REGISTERED_EFFECTS) {
+    const stats = effectStatsMap.get(eff.id);
+    const worldShare = stats ? stats.worldShare : 0.05;
+    const effMeta = {
+      id: eff.id,
+      name: eff.name,
+      shortKind: eff.shortKind,
+      accentColor: eff.accentColor,
+      rarity: eff.rarity,
+      worldShare,
+    };
+
+    for (const p of (eff.props || [])) {
+      pushRule(p.id, {
+        sourceType: 'effect',
+        kind: 'prop',
+        kindLabel: `Effect · ${PLACEMENT_LABELS[p.placement] || p.placement || 'Ground'}`,
+        effect: effMeta,
+        source: effMeta,
+        sourceWorldShare: worldShare,
+        placement: p.placement || 'ground',
+        density: p.density ?? 0.2,
+        scaleMin: p.scaleMin ?? 0.8,
+        scaleMax: p.scaleMax ?? 2.0,
+        colorA: p.colorA ?? [0.4, 0.85, 0.8],
+        colorB: p.colorB ?? [0.6, 0.9, 1.0],
+        glow: p.glow ?? 1.2,
+      });
+    }
+
+    for (const a of (eff.ambientEntities || [])) {
+      const ent = entityPluginMap.get(a.id);
+      const habitat = a.habitat ?? ent?.habitat ?? 'air';
+      pushRule(a.id, {
+        sourceType: 'effect',
+        kind: 'ambient',
+        kindLabel: 'Effect · Ambient Airborne',
+        effect: effMeta,
+        source: effMeta,
+        sourceWorldShare: worldShare,
+        habitat,
+        density: a.density ?? 0.1,
+        scaleMin: a.scaleMin ?? 0.5,
+        scaleMax: a.scaleMax ?? 1.5,
+        speed: a.speed ?? 0.8,
+        orbitRadius: a.orbitRadius ?? 8.0,
+        colorA: a.colorA ?? [0.4, 0.85, 0.9],
+        colorB: a.colorB ?? [0.8, 0.5, 1.0],
+        glow: a.glow ?? 1.5,
+      });
+    }
+
+    for (const s of (eff.statefulEntities || [])) {
+      const ent = entityPluginMap.get(s.id);
+      const habitat = ent?.habitat ?? 'air';
+      pushRule(s.id, {
+        sourceType: 'effect',
+        kind: 'stateful',
+        kindLabel: 'Effect · Stateful AI',
+        effect: effMeta,
+        source: effMeta,
+        sourceWorldShare: worldShare,
+        habitat,
+        weight: s.weight ?? 1.0,
+        biomeWeightShare: 1.0,
+        colorA: s.colorA ?? [0.3, 0.9, 0.9],
+        colorB: s.colorB ?? [0.8, 0.4, 1.0],
+        glow: s.glow ?? 2.0,
+      });
+    }
+  }
+
+  // Build standard mesh catalog items (props, creatures, structures)
+  const meshItems = meshRegistry.list.map((handle) => {
     const category = categoryById.get(handle.id) || 'prop';
     const entPlugin = entityPluginMap.get(handle.id) || null;
     const rules = rulesByObjectId.get(handle.id) || [];
     const geometry = analyzeGeometry(handle.cpuData);
 
-    // Distinct biomes where this object spawns
     const uniqueBiomesMap = new Map();
+    const uniqueEffectsMap = new Map();
     for (const r of rules) {
-      if (!uniqueBiomesMap.has(r.biome.id)) {
+      if (r.sourceType === 'biome' && r.biome && !uniqueBiomesMap.has(r.biome.id)) {
         uniqueBiomesMap.set(r.biome.id, r.biome);
+      } else if (r.sourceType === 'effect' && r.effect && !uniqueEffectsMap.has(r.effect.id)) {
+        uniqueEffectsMap.set(r.effect.id, r.effect);
       }
     }
     const biomes = Array.from(uniqueBiomesMap.values());
-    const worldCoverage = biomes.reduce((sum, b) => sum + b.worldShare, 0);
+    const effects = Array.from(uniqueEffectsMap.values());
+    const biomeCov = biomes.reduce((sum, b) => sum + b.worldShare, 0);
+    const effectCov = effects.reduce((acc, e) => 1.0 - (1.0 - acc) * (1.0 - e.worldShare), 0.0);
+    // Combine independent biome and regional-effect coverage cleanly
+    const worldCoverage = 1.0 - (1.0 - Math.min(1.0, biomeCov)) * (1.0 - effectCov);
+    const hasOnlyEffects = biomes.length === 0 && effects.length > 0;
 
-    // Distinct placements/habitats
     const placementsSet = new Set();
     for (const r of rules) {
       if (r.placement) placementsSet.add(PLACEMENT_LABELS[r.placement] || r.placement);
@@ -388,7 +670,6 @@ export function buildObjectCatalog() {
       placementsSet.add(PLACEMENT_LABELS[entPlugin.habitat] || entPlugin.habitat);
     }
 
-    // Scale & glow ranges across all biome rules
     const scalesMin = rules.map((r) => r.scaleMin).filter((v) => typeof v === 'number');
     const scalesMax = rules.map((r) => r.scaleMax).filter((v) => typeof v === 'number');
     const glows = rules.map((r) => r.glow).filter((v) => typeof v === 'number');
@@ -400,9 +681,7 @@ export function buildObjectCatalog() {
       ? [Math.min(...glows), Math.max(...glows)]
       : [1.5, 1.5];
 
-    // Pick a default preview palette (from the highest-coverage biome rule, or a neutral alien teal if unplaced)
     const primaryRule = rules[0] || null;
-    // Structures use spec.colorB in src/structures/index.js; props & entities mix colorA..colorB
     const defaultColorA = primaryRule
       ? (category === 'structure' ? primaryRule.colorB : primaryRule.colorA)
       : [0.22, 0.86, 0.82];
@@ -411,7 +690,6 @@ export function buildObjectCatalog() {
       : [0.55, 0.92, 1.00];
     const defaultGlow = primaryRule ? primaryRule.glow : 1.5;
 
-    // Preview swatch color
     const swatchRgb = category === 'structure'
       ? defaultColorB
       : [
@@ -420,10 +698,7 @@ export function buildObjectCatalog() {
           defaultColorA[2] * 0.45 + defaultColorB[2] * 0.55,
         ];
 
-    // Compute rarity summary
-    const rarity = classifyRarity(category, worldCoverage, rules);
-
-    // Choose in-place animation mode for the square preview window so orbiting critters stay centered
+    const rarity = classifyRarity(category, worldCoverage, rules, hasOnlyEffects);
     const previewAnimMode = entPlugin?.statefulAnimMode ?? handle.animMode;
 
     return {
@@ -444,6 +719,8 @@ export function buildObjectCatalog() {
       habitat: entPlugin?.habitat || (rules[0]?.habitat ?? rules[0]?.placement ?? null),
       placements: Array.from(placementsSet),
       biomes,
+      effects,
+      hasOnlyEffects,
       totalBiomes: REGISTERED_BIOMES.length,
       worldCoverage,
       rarity,
@@ -454,9 +731,100 @@ export function buildObjectCatalog() {
       defaultColorB,
       defaultGlow,
       swatchHex: rgb01ToHex(swatchRgb),
-      isCeilingMounted: handle.animMode === ANIM_MODE.CEILING_SWAY || rules.every((r) => r.placement === 'ceiling') && rules.length > 0,
+      isCeilingMounted: handle.animMode === ANIM_MODE.CEILING_SWAY || (rules.every((r) => r.placement === 'ceiling') && rules.length > 0),
     };
   });
+
+  // Register viewer-only sculpted 3D preview dioramas for each of the 6 biome-independent Regional Effects
+  const effectItems = REGISTERED_EFFECTS.map((eff) => {
+    const diorama = buildEffectDioramaMesh(eff.id);
+    const previewMeshId = `effect:${eff.id}`;
+    const handle = meshRegistry.register(previewMeshId, diorama.animMode, () => diorama.data);
+    const geometry = analyzeGeometry(handle.cpuData);
+    const stats = effectStatsMap.get(eff.id);
+    const worldCoverage = stats ? stats.worldShare : 0.05;
+    const rarity = classifyRarity('effect', worldCoverage, [], true);
+
+    // Collect every object ID spawned by this regional effect
+    const spawned = [];
+    for (const p of (eff.props || [])) {
+      spawned.push({
+        id: p.id,
+        name: formatObjectName(p.id),
+        role: PLACEMENT_LABELS[p.placement] || p.placement || 'Ground Prop',
+        colorA: p.colorA,
+        colorB: p.colorB,
+        glow: p.glow ?? 1.5,
+      });
+    }
+    for (const a of (eff.ambientEntities || [])) {
+      spawned.push({
+        id: a.id,
+        name: formatObjectName(a.id),
+        role: 'Ambient Phenomenon',
+        colorA: a.colorA,
+        colorB: a.colorB,
+        glow: a.glow ?? 1.8,
+      });
+    }
+    for (const s of (eff.statefulEntities || [])) {
+      spawned.push({
+        id: s.id,
+        name: formatObjectName(s.id),
+        role: 'Stateful AI Creature',
+        colorA: s.colorA,
+        colorB: s.colorB,
+        glow: s.glow ?? 2.0,
+      });
+    }
+
+    const colorA = eff.surface.mode > 0 ? eff.surface.colorA : eff.atmosphere.fogColor;
+    const colorB = eff.surface.emissiveStrength > 0.05 ? eff.surface.emissiveColor : eff.atmosphere.skyHorizon;
+
+    return {
+      id: eff.id,
+      meshId: handle.meshId,
+      name: eff.name,
+      category: 'effect',
+      categoryLabel: `Regional Effect · ${eff.shortKind}`,
+      handle,
+      geometry,
+      animMode: handle.animMode,
+      animModeName: ANIM_MODE_NAMES[handle.animMode] || `MODE_${handle.animMode}`,
+      animModeLabel: ANIM_MODE_LABELS[handle.animMode] || `Mode ${handle.animMode}`,
+      statefulAnimMode: null,
+      statefulAnimModeLabel: null,
+      previewAnimMode: handle.animMode,
+      hasStatefulAI: (eff.statefulEntities || []).length > 0,
+      habitat: 'biome-independent',
+      placements: ['Biome-Independent', eff.shortKind],
+      biomes: [],
+      effects: [],
+      hasOnlyEffects: true,
+      totalBiomes: REGISTERED_BIOMES.length,
+      worldCoverage,
+      rarity,
+      rules: [],
+      scaleRange: [eff.spatial.scaleMin, eff.spatial.scaleMax],
+      glowRange: [1.8, 1.8],
+      defaultColorA: colorA,
+      defaultColorB: colorB,
+      defaultGlow: 1.85,
+      swatchHex: eff.accentColor,
+      isCeilingMounted: false,
+      effectSpec: eff,
+      effectStats: stats,
+      surfaceModeLabel: SURFACE_MODE_LABELS[eff.surface.mode] || 'Custom',
+      spawnedObjects: spawned,
+      effectGridMeta: {
+        cellMin: EFFECT_CELL_SIZE_MIN,
+        cellMax: EFFECT_CELL_SIZE_MAX,
+        occupancy: EFFECT_CELL_OCCUPANCY,
+      },
+    };
+  });
+
+  const items = [...meshItems, ...effectItems];
 
   return {
     meshRegistry,
@@ -465,11 +833,16 @@ export function buildObjectCatalog() {
       ...b,
       worldShare: biomeWorldShares.get(b.id) ?? 0,
     })),
+    effects: REGISTERED_EFFECTS.map((e) => ({
+      ...e,
+      stats: effectStatsMap.get(e.id),
+    })),
     counts: {
       all: items.length,
       prop: items.filter((i) => i.category === 'prop').length,
       entity: items.filter((i) => i.category === 'entity').length,
       structure: items.filter((i) => i.category === 'structure').length,
+      effect: items.filter((i) => i.category === 'effect').length,
     },
   };
 }

@@ -14,7 +14,7 @@
       <a class="back-link" href="./index.html" id="back-to-planet">← Exoplane</a>
       <div class="topbar-title-group">
         <h1 class="topbar-title">Object Catalog</h1>
-        <span class="topbar-subtitle">Live registry inspector for props, creatures &amp; structures</span>
+        <span class="topbar-subtitle">Live registry inspector for props, creatures, structures &amp; regional effects</span>
       </div>
     </div>
     <div class="topbar-counts" id="topbar-counts">Loading catalog…</div>
@@ -27,7 +27,7 @@
           id="object-search"
           class="search-input"
           type="search"
-          placeholder="Filter by name, ID, biome…"
+          placeholder="Filter by name, ID, biome, effect…"
           autocomplete="off"
           spellcheck="false"
         />
@@ -46,6 +46,10 @@
           </button>
           <button type="button" class="filter-tab" data-category="structure" role="tab" aria-selected="false">
             <span>Landmarks</span>
+            <span class="filter-tab-count">0</span>
+          </button>
+          <button type="button" class="filter-tab" data-category="effect" role="tab" aria-selected="false">
+            <span>Effects</span>
             <span class="filter-tab-count">0</span>
           </button>
         </div>

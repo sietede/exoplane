@@ -503,7 +503,7 @@ export class FlightController {
     this.vel[2] = this.vel[2] * dampH + nhz * targetSpeed * (1.0 - dampH);
   }
 
-  update(dt, seed) {
+  update(dt, seed, effectForces = null) {
     // Gentle scenic idle drift when paused on start screen
     if (!this.active) {
       this.yaw += dt * 0.055;
@@ -547,6 +547,20 @@ export class FlightController {
       this.vel[0] = this.vel[0] * damp + ax * targetSpeed * (1.0 - damp) * (accel / 3.4);
       this.vel[1] = this.vel[1] * damp + ay * targetSpeed * (1.0 - damp) * (accel / 3.4);
       this.vel[2] = this.vel[2] * damp + az * targetSpeed * (1.0 - damp) * (accel / 3.4);
+    }
+
+    // Gentle biome-independent regional weather/anomaly aerodynamic forces (damped comfortably in Autopilot)
+    if (effectForces) {
+      const autoScale = this.autoFlight ? 0.45 : 1.0;
+      const t = this._autoTime;
+      const gust = 0.72 + 0.28 * Math.sin(t * 1.45) * Math.cos(t * 0.63);
+      const turb = (effectForces.turbulence || 0) * autoScale;
+      const wxForce = (effectForces.windX || 0) * gust * autoScale;
+      const wzForce = (effectForces.windZ || 0) * gust * autoScale;
+      const buoy = (effectForces.buoyancy || 0) * autoScale;
+      this.vel[0] += (wxForce + Math.sin(t * 2.7 + 0.4) * turb * 0.85) * dt;
+      this.vel[1] += (buoy + Math.sin(t * 3.1 + 1.2) * turb * 0.65) * dt;
+      this.vel[2] += (wzForce + Math.cos(t * 2.3 + 2.1) * turb * 0.85) * dt;
     }
 
     // Strict hard speed clamp (<= 30 m/s) across both manual and Autopilot modes

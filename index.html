@@ -69,6 +69,14 @@
       box-shadow: 0 0 10px currentColor; flex-shrink: 0;
     }
     #hud-biome-name { min-width: 0; }
+    .effect-row {
+      display: flex; align-items: center; gap: 6px; margin-top: 2px;
+      font-size: 11px; font-weight: 600; color: var(--text-main);
+    }
+    #hud-effect-dot {
+      width: 7px; height: 7px; border-radius: 2px; transform: rotate(45deg);
+      background: var(--accent); flex-shrink: 0;
+    }
     .hud-chevron {
       display: none; flex-shrink: 0; font-size: 10px; color: var(--text-dim);
       margin-left: 2px; transition: transform 0.15s ease;
@@ -374,6 +382,10 @@
           <span id="hud-biome-dot"></span>
           <span id="hud-biome-name">Scanning planet...</span>
           <span class="hud-chevron" aria-hidden="true">▾</span>
+        </div>
+        <div id="hud-effect-row" class="effect-row hidden">
+          <span id="hud-effect-dot"></span>
+          <span id="hud-effect-name"></span>
         </div>
         <div id="hud-seed" class="hud-sub">SEED —</div>
       </div>

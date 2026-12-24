@@ -21,6 +21,7 @@ struct ChunkDrawUniform {
 @group(0) @binding(2) var shadowMap: texture_depth_2d;
 @group(0) @binding(3) var shadowSampler: sampler_comparison;
 @group(0) @binding(4) var<uniform> cel: CelestialUniforms;
+@group(0) @binding(5) var<storage, read> effects: array<EffectGpuData>;
 
 @group(1) @binding(0) var<uniform> chunkDraw: ChunkDrawUniform;
 
@@ -39,6 +40,10 @@ struct VSOut {
   @location(5) creviceAndStrata: vec4<f32>,
   @location(6) topCoverAndFade: vec4<f32>,
   @location(7) emissiveColor: vec3<f32>,
+  @location(8) effWeights: vec4<f32>,        // x=dustW, y=ichorW, z=seamW, w=ashW
+  @location(9) effColorAAndRough: vec4<f32>, // rgb=surfaceColorA, w=targetRoughness
+  @location(10) effEmissiveAndStr: vec4<f32>,// rgb=effEmissive, w=effEmissiveStr
+  @location(11) effColorBAndOoze: vec4<f32>, // rgb=surfaceColorB, w=oozeSpeed
 };
 
 @vertex
@@ -84,6 +89,63 @@ fn vs_main(v: VSIn) -> VSOut {
   let emissiveRGB =
     B0.emissiveColor.rgb * w0 + B1.emissiveColor.rgb * w1 + B2.emissiveColor.rgb * w2 + B3.emissiveColor.rgb * w3;
 
+  // Unpack pre-baked biome-independent regional effects (top-2 packed in packedData.w)
+  var effWeights = vec4<f32>(0.0);
+  var effColA = vec3<f32>(0.0);
+  var effColB = vec3<f32>(0.0);
+  var effRoughSum: f32 = 0.0;
+  var effRoughW: f32 = 0.0;
+  var effOoze: f32 = 0.0;
+  var effEmCol = vec3<f32>(0.0);
+  var effEmStr: f32 = 0.0;
+  var surfTotalW: f32 = 0.0;
+
+  let effCount = u32(max(u.originChunk.w, 0));
+  let pEff = v.packedData.w;
+  if (effCount > 0u && pEff != 0u) {
+    var eSlots = array<vec2<u32>, 2>(
+      vec2<u32>(pEff & 0xFFu, (pEff >> 8u) & 0xFFu),
+      vec2<u32>((pEff >> 16u) & 0xFFu, (pEff >> 24u) & 0xFFu)
+    );
+    for (var s: u32 = 0u; s < 2u; s = s + 1u) {
+      let idP1 = eSlots[s].x;
+      let ew = f32(eSlots[s].y) * (1.0 / 255.0);
+      if (idP1 == 0u || ew <= 0.002) { continue; }
+      let eIdx = min(idP1 - 1u, effCount - 1u);
+      let E = effects[eIdx];
+      let mode = u32(E.shape.z + 0.5);
+      let sW = ew * E.shape.w;
+      if (mode == 0u || sW <= 0.002) { continue; }
+
+      if (mode == 1u) { effWeights.x = min(1.0, effWeights.x + sW); }
+      else if (mode == 2u) { effWeights.y = min(1.0, effWeights.y + sW); }
+      else if (mode == 3u) { effWeights.z = min(1.0, effWeights.z + sW); }
+      else if (mode == 4u) { effWeights.w = min(1.0, effWeights.w + sW); }
+
+      effColA = effColA + E.surfaceColorA.rgb * sW;
+      effColB = effColB + E.surfaceColorB.rgb * sW;
+      effOoze = effOoze + E.surfaceColorB.w * sW;
+      surfTotalW = surfTotalW + sW;
+      if (E.surfaceColorA.w >= 0.0) {
+        effRoughSum = effRoughSum + E.surfaceColorA.w * sW;
+        effRoughW = effRoughW + sW;
+      }
+      if (E.emissive.w > 0.001) {
+        effEmCol = effEmCol + E.emissive.rgb * (sW * E.emissive.w);
+        effEmStr = effEmStr + sW * E.emissive.w;
+      }
+    }
+  }
+  if (surfTotalW > 0.001) {
+    effColA = effColA / surfTotalW;
+    effColB = effColB / surfTotalW;
+    effOoze = effOoze / surfTotalW;
+  }
+  let effRough = select(-1.0, effRoughSum / effRoughW, effRoughW > 0.001);
+  if (effEmStr > 0.001) {
+    effEmCol = effEmCol / effEmStr;
+  }
+
   // Wrapped periodic material coords keep rock detail razor-sharp even millions of km away
   let wrapChunk = vec3<f32>(
     f32(chunkDraw.worldChunk.x & 63),
@@ -104,6 +166,10 @@ fn vs_main(v: VSIn) -> VSOut {
   out.creviceAndStrata = vec4<f32>(creviceRGB, strataScale);
   out.topCoverAndFade = vec4<f32>(topCoverRGB, chunkFade);
   out.emissiveColor = emissiveRGB;
+  out.effWeights = effWeights;
+  out.effColorAAndRough = vec4<f32>(effColA, effRough);
+  out.effEmissiveAndStr = vec4<f32>(effEmCol, effEmStr);
+  out.effColorBAndOoze = vec4<f32>(effColB, effOoze);
   return out;
 }
 
@@ -163,6 +229,11 @@ fn shadeTerrain(in: VSOut, relPos: vec3<f32>, toCam: vec3<f32>, dist: f32) -> ve
   let topCoverColor = in.topCoverAndFade.rgb;
   let emissiveColor = in.emissiveColor;
 
+  let dustW  = in.effWeights.x;
+  let ichorW = in.effWeights.y;
+  let seamW  = in.effWeights.z;
+  let ashW   = in.effWeights.w;
+
   // Single-pass analytical 3D gradient bump mapping + strata relief (replaces 17 finite-diff noise3D taps with 2-4!)
   let bumpFade = 1.0 - smoothstep(55.0, 240.0, dist);
   let warpG = noise3DGrad(matPos.x * 0.028, matPos.y * 0.018, matPos.z * 0.028, 5197u);
@@ -201,6 +272,13 @@ fn shadeTerrain(in: VSOut, relPos: vec3<f32>, toCam: vec3<f32>, dist: f32) -> ve
       h0 = h0 + gritG.x * gw;
       rawG = rawG + vec3<f32>(gritG.y, gritG.z, gritG.w) * (2.35 * gw);
     }
+
+    // Animated oozing membrane ripples inside Xenomycelial Ichor Bloom
+    if (ichorW > 0.02) {
+      let oozeY = matPos.y + u.cameraLocal.w * max(0.18, in.effColorBAndOoze.w);
+      let oozeG = noise3DGrad(matPos.x * 0.42, oozeY * 0.32, matPos.z * 0.42, 8317u);
+      rawG = mix(rawG, vec3<f32>(oozeG.y * 0.42, oozeG.z * 0.32, oozeG.w * 0.42) * 1.15, ichorW * 0.72);
+    }
   }
   let bumpGrad = rawG - nrm * dot(rawG, nrm);
   let bumpN = normalize(nrm - bumpGrad * (0.42 * bumpFade));
@@ -221,7 +299,55 @@ fn shadeTerrain(in: VSOut, relPos: vec3<f32>, toCam: vec3<f32>, dist: f32) -> ve
   // Wet tidal shoreline band (dark glossy wet rock from SEA_LEVEL up to +2.4 m)
   let wetT = 1.0 - smoothstep(SEA_LEVEL - 0.4, SEA_LEVEL + 2.4, worldY);
   albedo = albedo * mix(1.0, 0.56, wetT);
-  let effRoughness = mix(roughness, 0.16, wetT * 0.85);
+  var effRoughness = mix(roughness, 0.16, wetT * 0.85);
+
+  // ---- Biome-Independent Regional Surface Overlays ----
+  var effEmissive = vec3<f32>(0.0);
+  let aboveSea = smoothstep(SEA_LEVEL - 0.6, SEA_LEVEL + 1.4, worldY);
+  let exposed = (1.0 - cave * 0.82) * aboveSea;
+
+  // Mode 1: Matte wind-blown sandstorm dust coating exposed upward/windward rock
+  if (dustW > 0.01) {
+    let windAlign = max(0.0, dot(bumpN.xz, -u.effectWindAndFlash.xy));
+    let dustCover = clamp((smoothstep(0.18, 0.72, bumpN.y + macroVar * 0.22) * 0.78 + windAlign * 0.32) * dustW * exposed, 0.0, 0.86);
+    albedo = mix(albedo, mix(in.effColorBAndOoze.rgb, in.effColorAAndRough.rgb, 0.55 + macroVar * 0.45), dustCover);
+    effRoughness = mix(effRoughness, 0.94, dustCover);
+  }
+
+  // Mode 2: Xenomycelial Ichor Bloom (ultra-glossy oozing alien goo + pulsing bioluminescent veins)
+  if (ichorW > 0.01) {
+    let oozeT = u.cameraLocal.w * max(0.18, in.effColorBAndOoze.w);
+    let patchN = noise3D(matPos.x * 0.09, matPos.y * 0.08, matPos.z * 0.09, 6421u);
+    let gooMask = smoothstep(0.08, 0.62, ichorW * 1.15 + patchN * 0.34) * smoothstep(SEA_LEVEL - 1.5, SEA_LEVEL + 0.5, worldY);
+    let veinRaw = abs(noise3D(matPos.x * 0.28, (matPos.y + oozeT * 0.65) * 0.24, matPos.z * 0.28, 3793u));
+    let vein = smoothstep(0.16, 0.015, veinRaw);
+    let pulse = 0.65 + 0.35 * sin(u.cameraLocal.w * 2.1 + matPos.x * 0.14 - matPos.z * 0.12 + matPos.y * 0.18);
+    let gooAlbedo = mix(in.effColorAAndRough.rgb, in.effColorBAndOoze.rgb, smoothstep(-0.35, 0.45, patchN));
+    albedo = mix(albedo, gooAlbedo, gooMask * 0.92);
+    effRoughness = mix(effRoughness, 0.10, gooMask * 0.95);
+    effEmissive = effEmissive + in.effEmissiveAndStr.rgb * (vein * gooMask * in.effEmissiveAndStr.w * 0.95 * pulse);
+  }
+
+  // Mode 3: Grav-Shear / Voltaic ionized crevice seams + optional rain-slick sheen
+  if (seamW > 0.01) {
+    let seamNoise = abs(noise3D(matPos.x * 0.22, matPos.y * 0.22, matPos.z * 0.22, 9277u));
+    let seamLine = smoothstep(0.12, 0.01, seamNoise) * (1.0 - cragCavity * 0.55);
+    let seamPulse = 0.72 + 0.28 * sin(u.cameraLocal.w * 3.4 + matPos.y * 0.25 + matPos.x * 0.12);
+    effEmissive = effEmissive + in.effEmissiveAndStr.rgb * (seamLine * seamW * in.effEmissiveAndStr.w * seamPulse);
+    if (in.effColorAAndRough.w >= 0.0) {
+      effRoughness = mix(effRoughness, in.effColorAAndRough.w, seamW * exposed * 0.72);
+    }
+  }
+
+  // Mode 4: Cinderfall volcanic ash blanket (pale matte dark-snow on upward faces + smoldering ember cracks)
+  if (ashW > 0.01) {
+    let ashCover = smoothstep(0.28, 0.76, bumpN.y + macroVar * 0.28) * ashW * exposed;
+    albedo = mix(albedo, mix(in.effColorBAndOoze.rgb, in.effColorAAndRough.rgb, 0.50 + 0.50 * cragCavity), ashCover * 0.88);
+    effRoughness = mix(effRoughness, 0.95, ashCover * 0.90);
+    let emberCrack = smoothstep(0.45, 0.06, cragCavity) * smoothstep(0.24, 0.68, noise3D(matPos.x * 0.34, matPos.y * 0.34, matPos.z * 0.34, 5119u));
+    let emberPulse = 0.70 + 0.30 * sin(u.cameraLocal.w * 2.6 + matPos.x * 0.20 + matPos.z * 0.18);
+    effEmissive = effEmissive + in.effEmissiveAndStr.rgb * (emberCrack * ashW * aboveSea * in.effEmissiveAndStr.w * 0.92 * emberPulse);
+  }
 
   // Dominant shadowed directional light (skip 9-tap PCF on back-facing or out-of-frustum terrain!)
   let sunDir = u.sunDir.xyz;
@@ -233,7 +359,7 @@ fn shadeTerrain(in: VSOut, relPos: vec3<f32>, toCam: vec3<f32>, dist: f32) -> ve
   let sunVis = shadow * caveSunMask;
   var directLight = u.sunTint.rgb * (ndl * 2.45 * sunVis);
 
-  // Specular mineral glints on crystalline / wet cliff facets
+  // Specular mineral glints on crystalline / wet / ichor-coated cliff facets
   let halfVec = normalize(sunDir - viewDir);
   let specPow = mix(96.0, 18.0, effRoughness);
   let specAmt = pow(max(1e-5, dot(bumpN, halfVec)), specPow) * (1.0 - effRoughness * 0.82) * 0.85;
@@ -269,6 +395,13 @@ fn shadeTerrain(in: VSOut, relPos: vec3<f32>, toCam: vec3<f32>, dist: f32) -> ve
     }
   }
 
+  // Momentary Voltaic Squall sheet-lightning illumination across upward/exposed terrain
+  let flash = u.effectWindAndFlash.w;
+  if (flash > 0.01) {
+    let flashNdl = max(0.15, bumpN.y * 0.7 + 0.3);
+    directLight = directLight + vec3<f32>(0.68, 0.78, 1.35) * (flash * flashNdl * caveSunMask * 1.45);
+  }
+
   // Hemisphere Sky + Ground Bounce Light (natural shadows outdoors, moody dark interiors in caves)
   let ao = in.relPosAndAo.w;
   let hemiT = bumpN.y * 0.5 + 0.5;
@@ -276,19 +409,21 @@ fn shadeTerrain(in: VSOut, relPos: vec3<f32>, toCam: vec3<f32>, dist: f32) -> ve
   let caveDim = mix(1.0, 0.14, cave);
   let ambientLight = skyAmbient * (0.68 * ao * (0.45 + 0.55 * cragCavity) * caveDim);
 
-  // Subtle atmospheric silhouette rim scatter
-  let fresnel = pow(max(1e-5, 1.0 - max(0.0, dot(bumpN, -viewDir))), 3.8);
-  let rimLight = u.skyHorizon.rgb * fresnel * 0.20 * ao * caveDim;
+  // Subtle atmospheric silhouette rim scatter (boosted slightly for glossy ichor sheen)
+  let fresnel = pow(max(1e-5, 1.0 - max(0.0, dot(bumpN, -viewDir))), 3.4);
+  let rimBoost = 0.20 + ichorW * 0.28;
+  let rimTint = mix(u.skyHorizon.rgb, in.effEmissiveAndStr.rgb * 0.65 + u.skyHorizon.rgb * 0.35, ichorW * 0.55);
+  let rimLight = rimTint * fresnel * rimBoost * ao * caveDim;
 
   // Subtle crystalline bioluminescent mineral flecks strictly inside deep subterranean caves
   let caveGate = smoothstep(0.45, 0.90, cave);
-  var emissive = vec3<f32>(0.0);
+  var emissive = effEmissive;
   if (caveGate > 0.005) {
     let nFleck = max(0.0, noise3D(matPos.x * 0.42, matPos.y * 0.42, matPos.z * 0.42, 7717u));
     let fleck = pow(nFleck, 4.5);
     let patchMask = smoothstep(0.10, 0.55, noise3D(matPos.x * 0.055, matPos.y * 0.065, matPos.z * 0.055, 3191u));
     let pulse = 0.84 + 0.16 * sin(u.cameraLocal.w * 1.2 + matPos.x * 0.06 + matPos.z * 0.06);
-    emissive = emissiveColor * (fleck * patchMask * caveGate * emissiveStr * 1.35 * pulse);
+    emissive = emissive + emissiveColor * (fleck * patchMask * caveGate * emissiveStr * 1.35 * pulse);
   }
 
   // Animated sunlit underwater caustics + bioluminescent coral-shelf shimmer on submerged seafloor

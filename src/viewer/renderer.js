@@ -158,6 +158,33 @@ fn vs_mesh(v: MeshVSIn) -> MeshVSOut {
   } else if (animMode == 8u || animMode == 9u) {
     // SWIM_ORBIT / STATEFUL_SWIM
     localP.x = localP.x + sin(t * 5.8 - localP.z * 2.1) * 0.26 * aw;
+  } else if (animMode == 10u) {
+    // SURFACE_PULSE
+    let p1 = sin(t * 2.4);
+    localP.x = localP.x * (1.0 + p1 * 0.11 * aw);
+    localP.z = localP.z * (1.0 + p1 * 0.11 * aw);
+    localP.y = localP.y * (1.0 + p1 * 0.09 * aw);
+  } else if (animMode == 11u) {
+    // WIND_STREAK
+    localP.z = localP.z + sin(t * 6.5) * 0.22 * aw;
+    localP.x = localP.x + sin(t * 4.2 + localP.z * 1.4) * 0.08 * aw;
+  } else if (animMode == 12u) {
+    // GRAV_FLOAT
+    localP.y = localP.y + sin(t * 1.65) * 0.22 * aw;
+    let tilt = sin(t * 0.9) * 0.14;
+    let cx = localP.x * cos(tilt) - localP.y * sin(tilt);
+    let cy = localP.x * sin(tilt) + localP.y * cos(tilt);
+    localP.x = cx;
+    localP.y = cy;
+  } else if (animMode == 13u) {
+    // EMBER_FALL
+    localP.y = localP.y + sin(t * 2.1) * 0.18;
+    localP.x = localP.x + cos(t * 1.7) * 0.12;
+    localP.z = localP.z + sin(t * 1.4) * 0.12;
+  } else if (animMode == 14u) {
+    // LEVIATHAN_GLIDE
+    localP.y = localP.y + sin(t * 1.85 - localP.z * 0.38) * 0.56 * aw;
+    localP.x = localP.x + sin(t * 0.95 - localP.z * 0.22) * 0.20 * aw;
   }
 
   let rootShade = clamp(abs(v.pos.y) * 0.55 + 0.28, 0.22, 1.0);
@@ -396,6 +423,28 @@ void main() {
     p.z += cos(t * 1.1) * 0.12;
   } else if (uAnimMode == 8 || uAnimMode == 9) {
     p.x += sin(t * 5.8 - p.z * 2.1) * 0.26 * aw;
+  } else if (uAnimMode == 10) {
+    float p1 = sin(t * 2.4);
+    p.x *= (1.0 + p1 * 0.11 * aw);
+    p.z *= (1.0 + p1 * 0.11 * aw);
+    p.y *= (1.0 + p1 * 0.09 * aw);
+  } else if (uAnimMode == 11) {
+    p.z += sin(t * 6.5) * 0.22 * aw;
+    p.x += sin(t * 4.2 + p.z * 1.4) * 0.08 * aw;
+  } else if (uAnimMode == 12) {
+    p.y += sin(t * 1.65) * 0.22 * aw;
+    float tilt = sin(t * 0.9) * 0.14;
+    float cx = p.x * cos(tilt) - p.y * sin(tilt);
+    float cy = p.x * sin(tilt) + p.y * cos(tilt);
+    p.x = cx;
+    p.y = cy;
+  } else if (uAnimMode == 13) {
+    p.y += sin(t * 2.1) * 0.18;
+    p.x += cos(t * 1.7) * 0.12;
+    p.z += sin(t * 1.4) * 0.12;
+  } else if (uAnimMode == 14) {
+    p.y += sin(t * 1.85 - p.z * 0.38) * 0.56 * aw;
+    p.x += sin(t * 0.95 - p.z * 0.22) * 0.20 * aw;
   }
   float rootShade = clamp(abs(aPos.y) * 0.55 + 0.28, 0.22, 1.0);
   vWorldPos = p;
@@ -1127,7 +1176,8 @@ export class ObjectViewerRenderer {
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
     // 2. Object Mesh
-    const mesh = this.glMeshes.get(this.currentItem.id);
+    const meshKey = this.currentItem.handle?.id ?? this.currentItem.id;
+    const mesh = this.glMeshes.get(meshKey);
     if (mesh && mesh.indexCount > 0) {
       gl.enable(gl.DEPTH_TEST);
       gl.depthMask(true);

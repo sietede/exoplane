@@ -21,6 +21,9 @@ export const MAX_VISIBLE_PER_MESH = 6144;
 export const SEA_LEVEL = 0.0;           // global ocean surface altitude (m)
 export const BIOME_CELL_SIZE_MIN = 700.0;  // meters (mosaic worlds — rapid biome shifts)
 export const BIOME_CELL_SIZE_MAX = 1850.0; // meters (continental worlds — vast sweeping expanses)
+export const EFFECT_CELL_SIZE_MIN = 850.0; // meters (unaligned biome-independent anomaly cells)
+export const EFFECT_CELL_SIZE_MAX = 1900.0; // meters (continental-scale weather fronts & corridors)
+export const EFFECT_CELL_OCCUPANCY = 0.42; // ~34-40% world coverage with skewed per-cell radii
 export const STRUCTURE_CELL_SIZE = 220.0; // sparse deterministic POI grid spacing (m)
 export const PLAYER_RADIUS = 2.2; // meters (SDF collision sphere)
 

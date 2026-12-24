@@ -133,7 +133,7 @@ export class ProceduralAudio {
     }
   }
 
-  update(dt, speed, biomeBlend, caveEnclosure, worldY = 20.0) {
+  update(dt, speed, biomeBlend, caveEnclosure, worldY = 20.0, effectAudio = null) {
     if (!this.started || !this.ctx || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
 
@@ -155,20 +155,29 @@ export class ProceduralAudio {
       (a2.surfStrength ?? 0) * w2 +
       (a3.surfStrength ?? 0) * w3;
 
-    // Smoothly tune pad chord voices to current blended biome
+    const effDetune = effectAudio ? (effectAudio.droneDetune || 0) : 0;
+    const effShimmer = effectAudio ? (effectAudio.harmonicShimmer || 0) : 0;
+    const effStormGain = effectAudio ? (effectAudio.stormWindGain || 0) : 0;
+    const effStormCut = effectAudio ? (effectAudio.stormWindCutoff || 360) : 360;
+    const effSub = effectAudio ? (effectAudio.subRumble || 0) : 0;
+    const effOoze = effectAudio ? (effectAudio.oozePulse || 0) : 0;
+
+    // Smoothly tune pad chord voices to current blended biome + regional anomaly detune/shimmer
     for (let i = 0; i < this.padOscs.length; i++) {
       const r0 = a0.chordRatios[i] ?? 1.0;
       const r1 = a1.chordRatios[i] ?? 1.0;
       const r2 = a2.chordRatios[i] ?? 1.0;
       const r3 = a3.chordRatios[i] ?? 1.0;
-      const freq = baseFreq * (r0 * w0 + r1 * w1 + r2 * w2 + r3 * w3);
+      const freq = baseFreq * (r0 * w0 + r1 * w1 + r2 * w2 + r3 * w3) * (1.0 + effDetune);
       this.padOscs[i].frequency.setTargetAtTime(freq, now, 0.6);
     }
+    this.padFilter.frequency.setTargetAtTime(480 + effShimmer * 520 - effOoze * 160, now, 0.4);
 
-    // Soft whisper-quiet breeze (gentle air texture without loud rushing friction noise)
+    // Soft breeze + regional storm wind roar (damped inside caves)
     const spdNorm = Math.min(1.0, speed / 75.0);
-    const targetWindFreq = Math.min(480, windBaseCutoff * (0.42 + spdNorm * 0.55));
-    const targetWindGain = (0.010 + spdNorm * 0.026) * (1.0 - caveEnclosure * 0.6);
+    const windPulse = 0.85 + 0.15 * Math.sin(this.surfPhase * 1.15);
+    const targetWindFreq = Math.min(920, Math.max(windBaseCutoff * (0.42 + spdNorm * 0.55), effStormCut * windPulse));
+    const targetWindGain = (0.010 + spdNorm * 0.026 + effStormGain * windPulse) * (1.0 - caveEnclosure * 0.65);
     this.windFilter.frequency.setTargetAtTime(targetWindFreq, now, 0.18);
     this.windGain.gain.setTargetAtTime(targetWindGain, now, 0.18);
 
@@ -182,16 +191,41 @@ export class ProceduralAudio {
     this.surfFilter.frequency.setTargetAtTime(targetSurfFreq, now, 0.22);
     this.surfGain.gain.setTargetAtTime(targetSurfGain, now, 0.22);
 
-    // Cave acoustics: dampen highs and warm up sub-bass cavern resonance
+    // Cave acoustics + regional sub-bass rumble (storms, grav-shear, ichor organic pulse)
     const caveCutoff = 3400 - caveEnclosure * 2450;
     this.caveFilter.frequency.setTargetAtTime(Math.max(450, caveCutoff), now, 0.25);
-    this.caveHumGain.gain.setTargetAtTime(caveEnclosure * 0.12, now, 0.3);
+    const oozeMod = effOoze > 0.05 ? (0.6 + 0.4 * Math.sin(this.surfPhase * 2.1)) : 1.0;
+    const targetSub = Math.min(0.18, caveEnclosure * 0.12 + effSub * oozeMod * (1.0 - caveEnclosure * 0.3));
+    this.caveHumGain.gain.setTargetAtTime(targetSub, now, 0.3);
 
     // Occasional soft harmonic alien chimes
-    this.chimeTimer -= dt * (0.5 + chimeRate);
+    this.chimeTimer -= dt * (0.5 + chimeRate + effShimmer * 0.45);
     if (this.chimeTimer <= 0 && !this.muted) {
       this.chimeTimer = 2.8 + Math.random() * 5.2;
       this._triggerChime(baseFreq, a0.chordRatios);
+    }
+
+    // Regional effect one-shot cues (Leviathan whale song, Voltaic thunder/crackle)
+    if (effectAudio && !this.muted) {
+      if ((effectAudio.whaleCallRate || 0) > 0.15) {
+        this._whaleTimer = (this._whaleTimer ?? 1.5) - dt * effectAudio.whaleCallRate;
+        if (this._whaleTimer <= 0) {
+          this._whaleTimer = 6.5 + Math.random() * 7.0;
+          this._triggerWhaleCall(baseFreq * 1.5, effectAudio.whaleCallRate);
+        }
+      }
+      if ((effectAudio.lightningFlash || 0) > 0.45 && (this._thunderCooldown ?? 0) <= 0) {
+        this._thunderCooldown = 2.2;
+        this._triggerThunder(effectAudio.lightningFlash);
+      }
+      if (this._thunderCooldown > 0) this._thunderCooldown -= dt;
+      if ((effectAudio.crackleRate || 0) > 0.15) {
+        this._crackleTimer = (this._crackleTimer ?? 0.8) - dt * effectAudio.crackleRate;
+        if (this._crackleTimer <= 0) {
+          this._crackleTimer = 0.65 + Math.random() * 1.6;
+          this._triggerStaticCrackle(effectAudio.crackleRate);
+        }
+      }
     }
   }
 
@@ -217,5 +251,90 @@ export class ProceduralAudio {
     };
     osc.start(now);
     osc.stop(now + 2.9);
+  }
+
+  _triggerWhaleCall(baseFreq, intensity) {
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    osc.type = 'sine';
+    const f0 = Math.max(75, Math.min(180, baseFreq * (1.2 + Math.random() * 0.5)));
+    osc.frequency.setValueAtTime(f0, now);
+    osc.frequency.exponentialRampToValueAtTime(f0 * 1.48, now + 1.3);
+    osc.frequency.exponentialRampToValueAtTime(f0 * 0.82, now + 4.4);
+
+    const filt = ctx.createBiquadFilter();
+    filt.type = 'lowpass';
+    filt.frequency.value = 420;
+
+    const env = ctx.createGain();
+    const peak = Math.min(0.09, 0.045 + intensity * 0.04);
+    env.gain.setValueAtTime(0.0001, now);
+    env.gain.exponentialRampToValueAtTime(peak, now + 0.9);
+    env.gain.exponentialRampToValueAtTime(0.0001, now + 4.6);
+
+    osc.connect(filt);
+    filt.connect(env);
+    env.connect(this.caveFilter);
+    osc.onended = () => {
+      osc.disconnect();
+      filt.disconnect();
+      env.disconnect();
+    };
+    osc.start(now);
+    osc.stop(now + 4.7);
+  }
+
+  _triggerThunder(intensity) {
+    const ctx = this.ctx;
+    const now = ctx.currentTime + 0.18 + Math.random() * 0.35;
+    const osc = ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(62 + Math.random() * 18, now);
+    osc.frequency.exponentialRampToValueAtTime(28, now + 2.4);
+
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0.0001, now);
+    env.gain.exponentialRampToValueAtTime(Math.min(0.18, 0.12 * intensity), now + 0.14);
+    env.gain.exponentialRampToValueAtTime(0.0001, now + 2.6);
+
+    osc.connect(env);
+    env.connect(this.masterGain);
+    osc.onended = () => {
+      osc.disconnect();
+      env.disconnect();
+    };
+    osc.start(now);
+    osc.stop(now + 2.7);
+  }
+
+  _triggerStaticCrackle(intensity) {
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(1600 + Math.random() * 1800, now);
+    osc.frequency.exponentialRampToValueAtTime(420, now + 0.06);
+
+    const filt = ctx.createBiquadFilter();
+    filt.type = 'bandpass';
+    filt.frequency.value = 2100;
+    filt.Q.value = 3.2;
+
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0.0001, now);
+    env.gain.exponentialRampToValueAtTime(Math.min(0.032, 0.018 * intensity), now + 0.01);
+    env.gain.exponentialRampToValueAtTime(0.0001, now + 0.08);
+
+    osc.connect(filt);
+    filt.connect(env);
+    env.connect(this.caveFilter);
+    osc.onended = () => {
+      osc.disconnect();
+      filt.disconnect();
+      env.disconnect();
+    };
+    osc.start(now);
+    osc.stop(now + 0.09);
   }
 }

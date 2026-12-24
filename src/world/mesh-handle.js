@@ -13,6 +13,11 @@ export const ANIM_MODE = {
   STATEFUL_FLOAT: 7,
   SWIM_ORBIT: 8,
   STATEFUL_SWIM: 9,
+  SURFACE_PULSE: 10,
+  WIND_STREAK: 11,
+  GRAV_FLOAT: 12,
+  EMBER_FALL: 13,
+  LEVIATHAN_GLIDE: 14,
 };
 
 export class MeshBuilder {

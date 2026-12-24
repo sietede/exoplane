@@ -1,7 +1,7 @@
 // Exoplane Object Catalog Subpage Controller.
-// Automatically lists every prop, creature, and structure registered in the engine,
-// renders the selected object in a standalone square viewport, and displays its
-// rarity, geometry, animation, and per-biome spawn properties.
+// Automatically lists every prop, creature, structure, and biome-independent regional effect
+// registered in the engine, renders the selected item in a standalone square 3D viewport,
+// and displays its rarity, geometry/scale, animation, and spawn properties.
 
 import { buildObjectCatalog, rgb01ToHex, rgb01ToLinearCss } from './catalog.js';
 import { ObjectViewerRenderer } from './renderer.js';
@@ -22,6 +22,11 @@ function fmtNum(v, decimals = 2) {
 function fmtPct(v, decimals = 1) {
   if (typeof v !== 'number' || !Number.isFinite(v)) return '—';
   return `${(v * 100).toFixed(decimals)}%`;
+}
+
+function fmtMeters(m) {
+  if (typeof m !== 'number' || !Number.isFinite(m)) return '—';
+  return m >= 1000 ? `${(m / 1000).toFixed(2)} km` : `${Math.round(m)} m`;
 }
 
 function mixRgb(a, b, t) {
@@ -93,7 +98,7 @@ class ObjectCatalogApp {
       this.elBackendBadge.textContent = 'Unavailable';
     }
 
-    // Support direct hash links like objects.html#seaBeacon
+    // Support direct hash links like objects.html#aetherLeviathan or objects.html#ichor-bloom
     const hashId = decodeURIComponent((window.location.hash || '').replace(/^#/, ''));
     const initial = this.catalog.items.find((i) => i.id === hashId) || this.catalog.items[0];
     if (initial) {
@@ -103,7 +108,7 @@ class ObjectCatalogApp {
 
   _renderHeaderCounts() {
     const c = this.catalog.counts;
-    this.elCounts.textContent = `${c.all} objects · ${c.prop} props · ${c.entity} creatures · ${c.structure} structures`;
+    this.elCounts.textContent = `${c.all} items · ${c.prop} props · ${c.entity} creatures · ${c.structure} structures · ${c.effect} effects`;
     for (const tab of this.elTabs) {
       const cat = tab.dataset.category;
       const span = tab.querySelector('.filter-tab-count');
@@ -122,7 +127,10 @@ class ObjectCatalogApp {
     for (const tab of this.elTabs) {
       tab.addEventListener('click', () => {
         this.activeCategory = tab.dataset.category;
-        for (const t of this.elTabs) t.classList.toggle('active', t === tab);
+        for (const t of this.elTabs) {
+          t.classList.toggle('active', t === tab);
+          t.setAttribute('aria-selected', String(t === tab));
+        }
         this._renderList();
       });
     }
@@ -206,6 +214,8 @@ class ObjectCatalogApp {
     if (item.rarity.tier.toLowerCase().includes(q)) return true;
     if (item.placements.some((p) => p.toLowerCase().includes(q))) return true;
     if (item.biomes.some((b) => b.name.toLowerCase().includes(q) || b.id.toLowerCase().includes(q))) return true;
+    if (item.effects && item.effects.some((e) => e.name.toLowerCase().includes(q) || e.id.toLowerCase().includes(q))) return true;
+    if (item.effectSpec && item.effectSpec.description.toLowerCase().includes(q)) return true;
     return false;
   }
 
@@ -214,16 +224,17 @@ class ObjectCatalogApp {
     this.elList.innerHTML = '';
 
     if (this.filteredItems.length === 0) {
-      this.elList.innerHTML = `<div class="list-empty">No objects match "${escapeHtml(this.searchQuery)}".</div>`;
+      this.elList.innerHTML = `<div class="list-empty">No items match "${escapeHtml(this.searchQuery)}".</div>`;
       return;
     }
 
     const showGroupHeaders = this.activeCategory === 'all';
-    const order = ['prop', 'entity', 'structure'];
+    const order = ['prop', 'entity', 'structure', 'effect'];
     const labels = {
       prop: 'Props & Flora',
       entity: 'Creatures & Ambient Life',
       structure: 'Structures & Landmarks',
+      effect: 'Biome-Independent Effects',
     };
 
     const appendRow = (item) => {
@@ -231,16 +242,28 @@ class ObjectCatalogApp {
       btn.type = 'button';
       btn.className = 'object-row' + (item.id === this.selectedId ? ' active' : '');
       btn.dataset.objectId = item.id;
-      const biomeSummary = item.biomes.length > 0
-        ? `${item.biomes.length}/${item.totalBiomes} biomes`
-        : 'unplaced';
+
+      let metaSummary;
+      if (item.category === 'effect') {
+        metaSummary = `~${fmtPct(item.worldCoverage, 1)}`;
+      } else if (item.biomes.length > 0 && item.effects.length > 0) {
+        metaSummary = `${item.biomes.length}B + ${item.effects.length}E`;
+      } else if (item.biomes.length > 0) {
+        metaSummary = `${item.biomes.length}/${item.totalBiomes} biomes`;
+      } else if (item.effects.length > 0) {
+        metaSummary = `${item.effects.length} effect${item.effects.length === 1 ? '' : 's'}`;
+      } else {
+        metaSummary = 'unplaced';
+      }
+
+      const swatchCls = item.category === 'effect' ? 'object-swatch diamond' : 'object-swatch';
       btn.innerHTML = `
-        <span class="object-swatch" style="background:${escapeHtml(item.swatchHex)};"></span>
+        <span class="${swatchCls}" style="background:${escapeHtml(item.swatchHex)};"></span>
         <span class="object-row-text">
           <span class="object-row-name">${escapeHtml(item.name)}</span>
           <span class="object-row-id">${escapeHtml(item.id)}</span>
         </span>
-        <span class="object-row-meta">${escapeHtml(biomeSummary)}</span>
+        <span class="object-row-meta">${escapeHtml(metaSummary)}</span>
       `;
       btn.addEventListener('click', () => this.selectObject(item.id));
       this.elList.appendChild(btn);
@@ -267,26 +290,28 @@ class ObjectCatalogApp {
 
     this.selectedId = item.id;
     this.activeRuleIndex = 0;
-    this.colorMix = item.category === 'structure' ? 1.0 : 0.55;
+    this.colorMix = item.category === 'structure' ? 1.0 : (item.category === 'effect' ? 0.65 : 0.55);
     this.elMixSlider.value = String(this.colorMix);
 
     if (updateHash && window.location.hash !== `#${item.id}`) {
       history.replaceState(null, '', `#${encodeURIComponent(item.id)}`);
     }
 
-    // Update active state in list
     for (const row of this.elList.querySelectorAll('.object-row')) {
       row.classList.toggle('active', row.dataset.objectId === item.id);
     }
 
-    // Reset full-bounds toggle when switching objects
     this.renderer.showFullBounds = false;
     this.elBtnFullBounds.classList.remove('active');
     this.elBtnFullBounds.textContent = 'View: Surface';
     this.elBtnFullBounds.classList.toggle('hidden', !item.geometry.hasDeepFoundation);
 
     this.renderer.setObject(item, { resetCamera: true });
-    this._renderDetails(item);
+    if (item.category === 'effect') {
+      this._renderEffectDetails(item);
+    } else {
+      this._renderDetails(item);
+    }
     this._applyActiveAppearance();
   }
 
@@ -302,12 +327,7 @@ class ObjectCatalogApp {
     let rgb;
     let glow;
     if (rule) {
-      if (rule.kind === 'structure') {
-        // Structures render using spec.colorB in src/structures/index.js
-        rgb = mixRgb(rule.colorA, rule.colorB, this.colorMix);
-      } else {
-        rgb = mixRgb(rule.colorA, rule.colorB, this.colorMix);
-      }
+      rgb = mixRgb(rule.colorA, rule.colorB, this.colorMix);
       glow = rule.glow;
     } else {
       rgb = mixRgb(item.defaultColorA, item.defaultColorB, this.colorMix);
@@ -328,6 +348,164 @@ class ObjectCatalogApp {
     }
   }
 
+  _renderEffectDetails(item) {
+    const eff = item.effectSpec;
+    const st = item.effectStats;
+    const gm = item.effectGridMeta;
+
+    this.elTitle.textContent = item.name;
+    this.elIdTag.textContent = item.id;
+    this.elSub.innerHTML = `
+      <span>${escapeHtml(item.categoryLabel)}</span>
+      <span class="dot-sep">•</span>
+      <span>Biome-Independent Overlay</span>
+      <span class="dot-sep">•</span>
+      <span>3×3 Warped Anomaly Field</span>
+    `;
+
+    this.elRarityBadge.textContent = item.rarity.tier;
+    this.elRarityBadge.dataset.tier = item.rarity.code;
+    this.elDimsBadge.textContent = `${fmtMeters(st.minDiameterMeters)} – ${fmtMeters(st.maxDiameterMeters)} span`;
+
+    // Palette preview pill for the effect itself
+    this.elBiomePills.innerHTML = '';
+    const pill = document.createElement('button');
+    pill.type = 'button';
+    pill.className = 'biome-pill active';
+    pill.innerHTML = `
+      <span class="biome-dot diamond" style="background:${escapeHtml(eff.accentColor)};"></span>
+      <span>${escapeHtml(eff.name)} Palette</span>
+    `;
+    this.elBiomePills.appendChild(pill);
+    this.elMixRow.classList.remove('hidden');
+
+    // 1. Scale, Size Distribution & World Coverage
+    const crossSecMin = Math.round(st.avgWidthMeters / 30);
+    const crossSecMax = Math.round(st.avgDiameterMeters / 15);
+    const shapeDesc = st.aspectRatio > 1.5
+      ? `Elongated ${fmtNum(st.aspectRatio, 2)}:1 corridor`
+      : (st.aspectRatio > 1.1 ? `Warped ${fmtNum(st.aspectRatio, 2)}:1 front` : 'Organic warped blob');
+
+    this.elRarityGrid.innerHTML = `
+      <div class="kv-item">
+        <span class="kv-label">World Coverage</span>
+        <span class="kv-value">~${fmtPct(item.worldCoverage, 1)} of planet</span>
+        <span class="kv-sub">Rarity ${fmtNum(eff.rarity, 2)} · ${fmtPct(gm.occupancy, 0)} active cells</span>
+      </div>
+      <div class="kv-item">
+        <span class="kv-label">Diameter Range</span>
+        <span class="kv-value">${fmtMeters(st.minDiameterMeters)} – ${fmtMeters(st.maxDiameterMeters)}</span>
+        <span class="kv-sub">Avg ${fmtMeters(st.avgDiameterMeters)} · fuses across cells</span>
+      </div>
+      <div class="kv-item">
+        <span class="kv-label">Shape &amp; Scale</span>
+        <span class="kv-value">${escapeHtml(shapeDesc)}</span>
+        <span class="kv-sub">Cell grid ${Math.round(gm.cellMin)}–${Math.round(gm.cellMax)} m (unaligned)</span>
+      </div>
+      <div class="kv-item">
+        <span class="kv-label">Flight Crossing</span>
+        <span class="kv-value">~${crossSecMin}s – ${crossSecMax}s</span>
+        <span class="kv-sub">At 15–30 m/s flight speed</span>
+      </div>
+    `;
+
+    // 2. Surface, Atmosphere, Flight & Audio Modifiers
+    const atm = eff.atmosphere;
+    const fl = eff.flight;
+    const au = eff.audio;
+    const flightParts = [];
+    if (fl.windPush > 0.1) flightParts.push(`Wind ${fmtNum(fl.windPush, 1)} m/s²`);
+    if (fl.turbulence > 0.1) flightParts.push(`Turb ${fmtNum(fl.turbulence, 1)}`);
+    if (fl.buoyancy > 0.1) flightParts.push(`Updraft +${fmtNum(fl.buoyancy, 1)}`);
+
+    const audioParts = [];
+    if (au.stormWindGain > 0.01) audioParts.push('Storm wind');
+    if (au.whaleCallRate > 0.1) audioParts.push('Leviathan calls');
+    if (au.crackleRate > 0.1) audioParts.push('Static & thunder');
+    if (au.oozePulse > 0.1) audioParts.push('Organic sub-pulse');
+    if (au.harmonicShimmer > 0.1) audioParts.push('Harmonic shimmer');
+    if (audioParts.length === 0) audioParts.push('Ambient drone shift');
+
+    const skyTags = [];
+    if (atm.cloudCoverBoost > 0.25) skyTags.push(`Cloud cover +${fmtPct(atm.cloudCoverBoost, 0)}`);
+    if (atm.gravAurora > 0.2) skyTags.push('Sky aurora');
+    if (atm.lightningRate > 0.1) skyTags.push('Sheet lightning');
+    if (atm.dustHaze > 0.2) skyTags.push('Dust haze');
+    if (atm.ashHaze > 0.2) skyTags.push('Smoky ash');
+
+    this.elGeometryGrid.innerHTML = `
+      <div class="kv-item">
+        <span class="kv-label">Surface Shader</span>
+        <span class="kv-value">${escapeHtml(item.surfaceModeLabel)}</span>
+        <span class="kv-sub">${eff.floraSuppress > 0.05 ? `Suppresses ${fmtPct(eff.floraSuppress, 0)} native flora` : 'Preserves native biome flora'}</span>
+      </div>
+      <div class="kv-item">
+        <span class="kv-label">Fog &amp; Visibility</span>
+        <span class="kv-value">${fmtNum(atm.fogDensityMult, 2)}× density · ${fmtPct(atm.fogRangeScale, 0)} range</span>
+        <span class="kv-sub">${escapeHtml(skyTags.length > 0 ? skyTags.join(' · ') : 'Subtle tint overlay')}</span>
+      </div>
+      <div class="kv-item">
+        <span class="kv-label">Aerodynamics</span>
+        <span class="kv-value">${escapeHtml(flightParts.length > 0 ? flightParts.join(' · ') : 'Calm air')}</span>
+        <span class="kv-sub">Sheltered automatically inside caves</span>
+      </div>
+      <div class="kv-item">
+        <span class="kv-label">Soundscape</span>
+        <span class="kv-value">${escapeHtml(audioParts.join(' · '))}</span>
+        <span class="kv-sub">Procedural Web Audio synthesis</span>
+      </div>
+    `;
+
+    // 3. Description + Clickable Spawned Assets List
+    const spawned = item.spawnedObjects || [];
+    this.elRulesTitle.textContent = `Phenomenon Overview & Spawned Assets (${spawned.length})`;
+    this.elRulesList.innerHTML = '';
+
+    const descEl = document.createElement('div');
+    descEl.className = 'effect-desc-box';
+    descEl.textContent = eff.description;
+    this.elRulesList.appendChild(descEl);
+
+    if (spawned.length === 0) {
+      const note = document.createElement('div');
+      note.className = 'unplaced-note';
+      note.textContent = 'Pure atmospheric / terrain phenomenon (no additional meshes spawned).';
+      this.elRulesList.appendChild(note);
+      return;
+    }
+
+    for (const sp of spawned) {
+      const swatchHex = rgb01ToHex(mixRgb(sp.colorA, sp.colorB, 0.55));
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'asset-link-card';
+      card.title = `Inspect ${sp.name} in the Object Catalog`;
+      card.innerHTML = `
+        <span class="asset-link-left">
+          <span class="object-swatch" style="background:${escapeHtml(swatchHex)};"></span>
+          <span class="object-row-text">
+            <span class="object-row-name">${escapeHtml(sp.name)}</span>
+            <span class="object-row-id">${escapeHtml(sp.id)}</span>
+          </span>
+        </span>
+        <span class="asset-link-meta">${escapeHtml(sp.role)} →</span>
+      `;
+      card.addEventListener('click', () => {
+        if (this.activeCategory === 'effect') {
+          this.activeCategory = 'all';
+          for (const t of this.elTabs) {
+            const isAll = t.dataset.category === 'all';
+            t.classList.toggle('active', isAll);
+            t.setAttribute('aria-selected', String(isAll));
+          }
+          this._renderList();
+        }
+        this.selectObject(sp.id);
+      });
+      this.elRulesList.appendChild(card);
+    }
+  }
+
   _renderDetails(item) {
     // Header
     this.elTitle.textContent = item.name;
@@ -344,11 +522,10 @@ class ObjectCatalogApp {
     this.elRarityBadge.textContent = item.rarity.tier;
     this.elRarityBadge.dataset.tier = item.rarity.code;
 
-    // Viewport dimensions overlay
     const b = item.geometry.fullBounds;
     this.elDimsBadge.textContent = `${fmtNum(b.width, 1)} × ${fmtNum(b.height, 1)} × ${fmtNum(b.depth, 1)} m`;
 
-    // Biome tint pills
+    // Biome & Regional Effect tint pills
     this.elBiomePills.innerHTML = '';
     if (item.rules.length > 0) {
       item.rules.forEach((rule, idx) => {
@@ -356,12 +533,15 @@ class ObjectCatalogApp {
         btn.type = 'button';
         btn.className = 'biome-pill' + (idx === this.activeRuleIndex ? ' active' : '');
         btn.dataset.ruleIndex = String(idx);
-        const suffix = item.rules.filter((r) => r.biome.id === rule.biome.id).length > 1
+        const src = rule.source;
+        const dupCount = item.rules.filter((r) => r.source.id === src.id).length;
+        const suffix = dupCount > 1
           ? ` (${rule.kind === 'prop' ? rule.placement : rule.kind})`
           : '';
+        const dotCls = rule.sourceType === 'effect' ? 'biome-dot diamond' : 'biome-dot';
         btn.innerHTML = `
-          <span class="biome-dot" style="background:${escapeHtml(rule.biome.accentColor)};"></span>
-          <span>${escapeHtml(rule.biome.name)}${escapeHtml(suffix)}</span>
+          <span class="${dotCls}" style="background:${escapeHtml(src.accentColor)};"></span>
+          <span>${escapeHtml(src.name)}${escapeHtml(suffix)}</span>
         `;
         btn.addEventListener('click', () => {
           this.activeRuleIndex = idx;
@@ -373,7 +553,7 @@ class ObjectCatalogApp {
     } else {
       const span = document.createElement('span');
       span.className = 'kv-sub';
-      span.textContent = 'Default preview tint (not assigned to any biome yet)';
+      span.textContent = 'Default preview tint (not assigned yet)';
       this.elBiomePills.appendChild(span);
       this.elMixRow.classList.remove('hidden');
     }
@@ -388,7 +568,7 @@ class ObjectCatalogApp {
 
     let spawnRateLabel = 'Peak Density';
     let spawnRateVal = '—';
-    let spawnRateSub = 'Not spawned in any biome';
+    let spawnRateSub = 'Not spawned in any biome or effect';
 
     if (item.rules.length > 0) {
       if (item.category === 'structure') {
@@ -407,25 +587,31 @@ class ObjectCatalogApp {
           spawnRateVal = minD === maxD ? fmtNum(maxD, 3) : `${fmtNum(minD, 3)} – ${fmtNum(maxD, 3)}`;
           spawnRateSub = weights.length > 0
             ? `Also spawns as stateful creature (weight ${fmtNum(Math.max(...weights), 2)})`
-            : (item.category === 'prop' ? 'Clumped via 2D grove noise' : 'GPU chunk-scattered ambient');
+            : (item.hasOnlyEffects ? 'GPU effect-weighted chunk scatter' : (item.category === 'prop' ? 'Clumped via 2D grove noise' : 'GPU chunk-scattered ambient'));
         } else if (weights.length > 0) {
           spawnRateLabel = 'Stateful Weight';
           spawnRateVal = fmtNum(Math.max(...weights), 2);
-          spawnRateSub = 'CPU SDF-aware creature pool';
+          spawnRateSub = item.hasOnlyEffects ? 'Biome-independent regional AI spawn' : 'CPU SDF-aware creature pool';
         }
       }
     }
+
+    const hostSummary = item.hasOnlyEffects
+      ? `${item.effects.length} regional effect${item.effects.length === 1 ? '' : 's'} (any biome)`
+      : (item.effects.length > 0
+          ? `${item.biomes.length}/${item.totalBiomes} biomes + ${item.effects.length} effect${item.effects.length === 1 ? '' : 's'}`
+          : `${item.biomes.length} of ${item.totalBiomes} biomes`);
 
     this.elRarityGrid.innerHTML = `
       <div class="kv-item">
         <span class="kv-label">Rarity Tier</span>
         <span class="kv-value">${escapeHtml(item.rarity.tier)}</span>
-        <span class="kv-sub">${item.biomes.length} of ${item.totalBiomes} biomes</span>
+        <span class="kv-sub">${escapeHtml(hostSummary)}</span>
       </div>
       <div class="kv-item">
         <span class="kv-label">World Coverage</span>
-        <span class="kv-value">${item.biomes.length > 0 ? '~' + fmtPct(item.worldCoverage, 1) : '0%'}</span>
-        <span class="kv-sub">Sum of host biome shares</span>
+        <span class="kv-value">${item.rules.length > 0 ? '~' + fmtPct(item.worldCoverage, 1) : '0%'}</span>
+        <span class="kv-sub">${item.hasOnlyEffects ? 'Biome-independent anomaly coverage' : 'Combined host world coverage'}</span>
       </div>
       <div class="kv-item">
         <span class="kv-label">${escapeHtml(spawnRateLabel)}</span>
@@ -435,7 +621,7 @@ class ObjectCatalogApp {
       <div class="kv-item">
         <span class="kv-label">Scale &amp; Glow</span>
         <span class="kv-value">${escapeHtml(scaleText)} · glow ${escapeHtml(glowText)}</span>
-        <span class="kv-sub">Across ${item.rules.length} biome rule${item.rules.length === 1 ? '' : 's'}</span>
+        <span class="kv-sub">Across ${item.rules.length} spawn rule${item.rules.length === 1 ? '' : 's'}</span>
       </div>
     `;
 
@@ -482,16 +668,19 @@ class ObjectCatalogApp {
       </div>
     `;
 
-    // 3. Per-Biome Spawn Rules
-    this.elRulesTitle.textContent = `Biome Spawn Rules (${item.rules.length})`;
+    // 3. Per-Biome & Regional Effect Spawn Rules
+    const rulesHeader = item.effects.length > 0 && item.biomes.length > 0
+      ? `Biome & Effect Spawn Rules (${item.rules.length})`
+      : (item.hasOnlyEffects
+          ? `Regional Effect Spawn Rules (${item.rules.length})`
+          : `Biome Spawn Rules (${item.rules.length})`);
+    this.elRulesTitle.textContent = rulesHeader;
     this.elRulesList.innerHTML = '';
 
     if (item.rules.length === 0) {
       this.elRulesList.innerHTML = `
         <div class="unplaced-note">
-          This mesh is registered in the engine but not currently referenced by any biome in <code>src/biomes/</code>.
-          Add its ID (<code>${escapeHtml(item.id)}</code>) to a biome's <code>props</code>, <code>ambientEntities</code>,
-          <code>statefulEntities</code>, or <code>structures</code> array to spawn it in the world.
+          This mesh is registered in the engine but not currently referenced by any biome or regional effect.
         </div>
       `;
       return;
@@ -501,12 +690,16 @@ class ObjectCatalogApp {
       const card = document.createElement('div');
       card.className = 'rule-row' + (idx === this.activeRuleIndex ? ' active' : '');
       card.dataset.ruleIndex = String(idx);
-      card.title = 'Click to preview this biome palette in the 3D window';
+      card.title = 'Click to preview this palette in the 3D window';
 
+      const src = rule.source;
+      const isEff = rule.sourceType === 'effect';
       const metrics = [];
       metrics.push({
-        label: 'Biome Rarity',
-        val: `${fmtNum(rule.biome.rarity, 2)} (~${fmtPct(rule.biomeWorldShare, 1)})`,
+        label: isEff ? 'Effect Coverage' : 'Biome Rarity',
+        val: isEff
+          ? `~${fmtPct(rule.sourceWorldShare, 1)} (any biome)`
+          : `${fmtNum(src.rarity, 2)} (~${fmtPct(rule.sourceWorldShare, 1)})`,
       });
 
       if (rule.kind === 'prop') {
@@ -519,7 +712,7 @@ class ObjectCatalogApp {
         metrics.push({ label: 'Speed / Orbit', val: `${fmtNum(rule.speed, 2)} · ${fmtNum(rule.orbitRadius, 1)} m` });
         metrics.push({ label: 'Glow', val: fmtNum(rule.glow, 2) });
       } else if (rule.kind === 'stateful') {
-        metrics.push({ label: 'Spawn Weight', val: `${fmtNum(rule.weight, 2)} (${fmtPct(rule.biomeWeightShare, 0)} share)` });
+        metrics.push({ label: 'Spawn Weight', val: isEff ? `${fmtNum(rule.weight, 2)} (effect-boosted)` : `${fmtNum(rule.weight, 2)} (${fmtPct(rule.biomeWeightShare, 0)} share)` });
         metrics.push({ label: 'Habitat', val: rule.habitat });
         metrics.push({ label: 'Glow', val: fmtNum(rule.glow, 2) });
       } else if (rule.kind === 'structure') {
@@ -533,12 +726,13 @@ class ObjectCatalogApp {
       const hexB = rgb01ToHex(rule.colorB);
       const cssA = rgb01ToLinearCss(rule.colorA);
       const cssB = rgb01ToLinearCss(rule.colorB);
+      const dotCls = isEff ? 'biome-dot diamond' : 'biome-dot';
 
       card.innerHTML = `
         <div class="rule-top">
           <span class="rule-biome-name">
-            <span class="biome-dot" style="background:${escapeHtml(rule.biome.accentColor)};"></span>
-            ${escapeHtml(rule.biome.name)}
+            <span class="${dotCls}" style="background:${escapeHtml(src.accentColor)};"></span>
+            ${escapeHtml(src.name)}
           </span>
           <span class="rule-kind-tag">${escapeHtml(rule.kindLabel)}</span>
         </div>

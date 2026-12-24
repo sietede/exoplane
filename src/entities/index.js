@@ -10,8 +10,14 @@ import crystalMoth from './crystal-moth.js';
 import sporeMote from './spore-mote.js';
 import tideGlider from './tide-glider.js';
 import reefSwimmer from './reef-swimmer.js';
+import aetherLeviathan from './aether-leviathan.js';
+import arcWisp from './arc-wisp.js';
+import ashDrifter from './ash-drifter.js';
+import dustWisp from './dust-wisp.js';
+import cinderEmber from './cinder-ember.js';
 
 import { REGISTERED_BIOMES, evalBiomeBlend } from '../biomes/index.js';
+import { REGISTERED_EFFECTS, evalEffectBlend } from '../effects/index.js';
 import { evalDensity, evalDensityNormal, evalMacroHeight } from '../world/density.js';
 
 export const REGISTERED_ENTITIES = [
@@ -21,6 +27,11 @@ export const REGISTERED_ENTITIES = [
   sporeMote,
   tideGlider,
   reefSwimmer,
+  aetherLeviathan,
+  arcWisp,
+  ashDrifter,
+  dustWisp,
+  cinderEmber,
 ];
 
 const ENTITY_MAP = new Map(REGISTERED_ENTITIES.map((e) => [e.id, e]));
@@ -81,18 +92,45 @@ export class StatefulEntityPool {
 
     const blend = evalBiomeBlend(wx, wz, seed);
     const biome = REGISTERED_BIOMES[blend.b0];
-    const choices = biome.statefulEntities || [];
+    const effBlend = evalEffectBlend(wx, wz, seed);
+
+    // Combine biome creatures + biome-independent regional effect creatures at (wx, wz)
+    const choices = [];
+    for (const c of (biome.statefulEntities || [])) {
+      choices.push({ spec: c, weight: c.weight ?? 1.0, fromEffect: false });
+    }
+    const effSlots = [
+      [effBlend.e0, effBlend.w0],
+      [effBlend.e1, effBlend.w1],
+    ];
+    for (let i = 0; i < effSlots.length; i++) {
+      const [ei, ew] = effSlots[i];
+      if (ei < 0 || ew < 0.22) continue;
+      const eff = REGISTERED_EFFECTS[ei];
+      for (const c of (eff.statefulEntities || [])) {
+        // Cap colossal Leviathans to avoid crowding the sky while guaranteeing majestic pods
+        if (c.id === 'aetherLeviathan') {
+          let levCount = 0;
+          for (const existing of this.entities) {
+            if (existing.plugin.id === 'aetherLeviathan') levCount++;
+          }
+          if (levCount >= 4) continue;
+        }
+        choices.push({ spec: c, weight: (c.weight ?? 1.0) * ew * 2.6, fromEffect: true });
+      }
+    }
     if (choices.length === 0) return null;
 
-    // Weighted pick from biome's registered stateful creatures
+    // Weighted pick across biome + active regional effect creatures
     let totalW = 0;
-    for (const c of choices) totalW += c.weight ?? 1.0;
+    for (const c of choices) totalW += c.weight;
     let r = Math.random() * totalW;
-    let spec = choices[0];
+    let picked = choices[0];
     for (const c of choices) {
-      r -= c.weight ?? 1.0;
-      if (r <= 0) { spec = c; break; }
+      r -= c.weight;
+      if (r <= 0) { picked = c; break; }
     }
+    const spec = picked.spec;
 
     const plugin = ENTITY_MAP.get(spec.id);
     const handle = this.meshRegistry.get(spec.id);
@@ -110,11 +148,15 @@ export class StatefulEntityPool {
       }
     } else {
       const floorY = Math.max(height, SEA_LEVEL);
-      wy = floorY + 10.0 + Math.random() * 24.0;
-      for (let tries = 0; tries < 6 && evalDensity(wx, wy, wz, seed) < 4.5; tries++) {
+      const isColossal = plugin.id === 'aetherLeviathan';
+      wy = isColossal
+        ? floorY + 28.0 + Math.random() * 28.0
+        : floorY + 10.0 + Math.random() * 24.0;
+      const minClear = isColossal ? 10.0 : 4.5;
+      for (let tries = 0; tries < 6 && evalDensity(wx, wy, wz, seed) < minClear; tries++) {
         wy += 8.0;
       }
-      if (evalDensity(wx, wy, wz, seed) < 4.5) return null;
+      if (evalDensity(wx, wy, wz, seed) < minClear) return null;
     }
 
     const mixT = Math.random();
@@ -143,7 +185,10 @@ export class StatefulEntityPool {
     };
 
     if (plugin.initStateful) {
-      plugin.initStateful(ent, Math.random);
+      plugin.initStateful(ent, Math.random, {
+        effectDirX: effBlend.dirX,
+        effectDirZ: effBlend.dirZ,
+      });
     }
     ent.baseScale = ent.scale;
     if (!initial) {

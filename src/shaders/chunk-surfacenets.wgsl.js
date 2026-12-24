@@ -166,7 +166,7 @@ fn buildVertices(@builtin(global_invocation_id) gid: vec3<u32>) {
       packNormalOct(nrm),
       col.biomePack.x,
       (col.biomePack.y & 0xFFFFFFu) | (caveU8 << 24u),
-      0u
+      col.biomePack.z
     )
   );
 }

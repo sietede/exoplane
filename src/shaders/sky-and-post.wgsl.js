@@ -324,18 +324,41 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
   let atmTrans = smoothstep(-0.02, 0.24, dir.y) * mix(0.86, 0.98, nightVis);
   var sky = baseSky + spaceCol * atmTrans;
 
-  // Wispy high-altitude domain-warped alien cirrus clouds (in front of sky & moons)
-  if (dir.y > 0.04 && dir.y < 0.96) {
-    let baseUV = dir.xz / (dir.y + 0.22) * 1.45 + vec2<f32>(u.cameraLocal.w * 0.004, -u.cameraLocal.w * 0.002);
+  // Wispy high-altitude domain-warped alien cirrus + storm cloud decks (in front of sky & moons)
+  if (dir.y > 0.02 && dir.y < 0.98) {
+    let cloudBoost = u.effectSkyAndPost.x;
+    let flash = u.effectWindAndFlash.w;
+    let windDrift = u.effectWindAndFlash.xy * (0.004 + cloudBoost * 0.010);
+    let baseUV = dir.xz / (dir.y + 0.22) * 1.45 + vec2<f32>(u.cameraLocal.w * (0.004 + windDrift.x), -u.cameraLocal.w * (0.002 - windDrift.y));
     let w1 = fbm2D(baseUV.x * 0.65, baseUV.y * 0.65, u.worldParams.x ^ 0x1144u, 2);
     let cloudUV = baseUV + vec2<f32>(w1 * 0.55, -w1 * 0.35);
     let cn = fbm2D(cloudUV.x, cloudUV.y, u.worldParams.x ^ 0x3377u, 4);
-    let cloudMask = smoothstep(0.14, 0.56, cn) * smoothstep(0.04, 0.20, dir.y) * (1.0 - smoothstep(0.58, 0.96, dir.y));
-    let silverLining = pow(max(1e-5, maxSunDot), 4.0) * 0.55;
+    let lowThresh = mix(0.14, -0.22, cloudBoost);
+    let highThresh = mix(0.56, 0.34, cloudBoost);
+    let cloudMask = smoothstep(lowThresh, highThresh, cn) * smoothstep(0.02, 0.18, dir.y) * (1.0 - smoothstep(0.62, 0.98, dir.y));
+    let silverLining = pow(max(1e-5, maxSunDot), 4.0) * 0.55 * (1.0 - cloudBoost * 0.65);
     let dayCloud = mix(u.skyHorizon.rgb * 1.05, cloudKeyColor * 1.15, clamp(0.42 + silverLining, 0.0, 1.0));
+    let stormCloud = mix(u.skyZenith.rgb * 0.72, u.fogColor.rgb * 1.12, clamp(0.35 + cn * 0.5, 0.0, 1.0));
     let nightCloud = baseSky * 0.72 + u.sunTint.rgb * 0.025;
-    let cloudCol = mix(nightCloud, dayCloud, clamp(daylight + twilight * 0.75, 0.0, 1.0));
-    sky = mix(sky, cloudCol, cloudMask * mix(0.22, 0.26, daylight));
+    var cloudCol = mix(nightCloud, mix(dayCloud, stormCloud, cloudBoost * 0.80), clamp(daylight + twilight * 0.75, 0.0, 1.0));
+    // Sheet lightning briefly illuminates storm cloud undersides
+    if (flash > 0.01) {
+      cloudCol = cloudCol + vec3<f32>(0.76, 0.84, 1.45) * (flash * (0.45 + 0.55 * smoothstep(0.0, 0.4, cn)));
+    }
+    let cloudAlpha = cloudMask * mix(mix(0.22, 0.26, daylight), 0.76, cloudBoost);
+    sky = mix(sky, cloudCol, cloudAlpha);
+  }
+
+  // Ethereal vertical aurora curtains high in the sky during Grav-Shear Anomalies
+  let auroraStr = u.effectSkyAndPost.y;
+  if (auroraStr > 0.01 && dir.y > 0.05) {
+    let az = atan2(dir.z, dir.x);
+    let waveA = sin(az * 4.5 + u.cameraLocal.w * 0.28 + sin(az * 2.0 - u.cameraLocal.w * 0.17) * 1.4);
+    let ribbon = smoothstep(0.22, 0.92, waveA * 0.5 + 0.5);
+    let rays = 0.55 + 0.45 * sin(az * 28.0 + u.cameraLocal.w * 1.1 + dir.y * 6.0);
+    let altBand = smoothstep(0.05, 0.24, dir.y) * (1.0 - smoothstep(0.46, 0.88, dir.y));
+    let aurCol = mix(vec3<f32>(0.24, 0.95, 1.00), vec3<f32>(0.68, 0.42, 1.00), clamp(dir.y * 1.4, 0.0, 1.0));
+    sky = sky + aurCol * (ribbon * rays * altBand * auroraStr * (0.36 + 0.34 * nightVis));
   }
 
   return vec4<f32>(sky, 1.0);
@@ -458,12 +481,27 @@ fn acesFilm(x: vec3<f32>) -> vec3<f32> {
   return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
-// Pass C: Final Composite (HDR scene + bilinear half-res bloom & sun shafts + ACES + dithering)
+// Pass C: Final Composite (HDR scene + bilinear half-res bloom & sun shafts + weather haze + ACES + dithering)
 @fragment
 fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
   var hdr = textureSample(srcTex, linSampler, in.uv).rgb;
   let bloomAndShafts = textureSample(bloomTex, linSampler, in.uv).rgb;
   hdr = hdr + bloomAndShafts;
+
+  // Subtle regional weather atmosphere vignette & wind-blown dust veil (fades out inside caves)
+  let vigStr = u.effectTint.w * (1.0 - u.skyZenith.w * 0.72);
+  if (vigStr > 0.005) {
+    let centered = (in.uv - vec2<f32>(0.5)) * vec2<f32>(1.45, 1.35);
+    let edge = smoothstep(0.32, 1.08, length(centered));
+    let dustHaze = u.effectSkyAndPost.w;
+    let streak = 0.80 + 0.20 * sin(in.uv.y * 28.0 + u.cameraLocal.w * 4.5 + in.uv.x * 6.0);
+    let veilAmt = edge * vigStr * (0.28 + dustHaze * 0.24 * streak);
+    hdr = mix(hdr, u.effectTint.rgb * 0.42 + hdr * 0.52, clamp(veilAmt, 0.0, 0.36));
+  }
+  let flash = u.effectWindAndFlash.w * (1.0 - u.skyZenith.w * 0.85);
+  if (flash > 0.01) {
+    hdr = hdr + vec3<f32>(0.10, 0.13, 0.22) * flash;
+  }
 
   // Exposure + ACES Filmic Tonemapping
   hdr = hdr * u.ambientSky.w;

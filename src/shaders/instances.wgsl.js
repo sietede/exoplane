@@ -79,10 +79,10 @@ fn evalInstanceTransform(v: VSIn, instIdx: u32, forShadow: bool) -> InstTransfor
   let orbitR = f32((packedMeta >> 16u) & 0xFFu);
 
   if (forShadow) {
-    // Tiny glowing dust motes never cast opaque shadows
-    if (animMode == 5u) {
+    // Tiny glowing dust motes, sandstorm streaks, and falling embers never cast opaque shadows
+    if (animMode == 5u || animMode == 11u || animMode == 13u) {
       scale = 0.0;
-    } else if (animMode >= 3u) {
+    } else if (animMode >= 3u && animMode != 10u && animMode != 12u) {
       // Flying critters cast sleek proportional shadows nearby that diffuse smoothly when viewed from high altitude
       let highFade = 1.0 - smoothstep(75.0, 135.0, camDist);
       scale = scale * 0.60 * highFade;
@@ -124,7 +124,7 @@ fn evalInstanceTransform(v: VSIn, instIdx: u32, forShadow: bool) -> InstTransfor
     );
     pitch = 0.0;
   }
-  // Animation Mode 4: Looping wing-flapping sky-ray / crystal-moth (GPU-ambient)
+  // Animation Mode 4: Looping wing-flapping sky-ray / crystal-moth / arc-wisp (GPU-ambient)
   else if (animMode == 4u) {
     let spd = max(pitch, 0.4);
     let flapFreq = select(5.5, 16.0, inst.posScale.w < 1.15);
@@ -184,6 +184,67 @@ fn evalInstanceTransform(v: VSIn, instIdx: u32, forShadow: bool) -> InstTransfor
   // Animation Mode 9: CPU-stateful underwater swimmer (lateral body/fin undulation)
   else if (animMode == 9u) {
     localP.x = localP.x + sin(t * 5.8 - localP.z * 2.1 + phase) * 0.28 * aw;
+  }
+  // Animation Mode 10: Organic surface blister pulse (in-place breathing/throbbing swell)
+  else if (animMode == 10u) {
+    let p1 = sin(t * 2.2 + phase);
+    localP.x = localP.x * (1.0 + p1 * 0.11 * aw);
+    localP.z = localP.z * (1.0 + p1 * 0.11 * aw);
+    localP.y = localP.y * (1.0 + p1 * 0.09 * aw);
+  }
+  // Animation Mode 11: Fast directional sandstorm dust streak with smooth wrap-fade
+  else if (animMode == 11u) {
+    let spd = max(pitch, 1.2);
+    let span = max(orbitR, 14.0);
+    let windDir = normalize(vec2<f32>(u.effectWindAndFlash.x, u.effectWindAndFlash.y) + vec2<f32>(1e-4, 0.0));
+    let cyc = fract(t * 0.32 * spd + phase * 0.15915494);
+    let fadeEnv = sin(cyc * 3.14159265);
+    scale = scale * fadeEnv;
+    let travel = (cyc - 0.5) * span * 2.2;
+    let cross = sin(t * 1.4 + phase * 2.3) * 1.8;
+    worldOffset = vec3<f32>(
+      windDir.x * travel - windDir.y * cross,
+      sin(t * 2.1 + phase) * 1.15 - (cyc - 0.5) * 2.0,
+      windDir.y * travel + windDir.x * cross
+    );
+    yaw = atan2(windDir.x, windDir.y);
+    pitch = 0.08;
+    bankRoll = 0.0;
+  }
+  // Animation Mode 12: Anti-gravity hovering boulder bob + lazy 3D tumble
+  else if (animMode == 12u) {
+    let spd = max(pitch, 0.35);
+    worldOffset = vec3<f32>(
+      sin(t * 0.28 * spd + phase) * 1.4,
+      sin(t * 0.62 * spd + phase * 1.3) * 2.8 + cos(t * 0.31 * spd + phase) * 1.1,
+      cos(t * 0.24 * spd + phase * 1.7) * 1.4
+    );
+    yaw = yaw + t * 0.18 * spd;
+    pitch = sin(t * 0.22 * spd + phase) * 0.35;
+    bankRoll = cos(t * 0.19 * spd + phase * 1.4) * 0.30;
+  }
+  // Animation Mode 13: Helical downward drifting volcanic ash & glowing embers with smooth wrap-fade
+  else if (animMode == 13u) {
+    let spd = max(pitch, 0.5);
+    let rad = max(orbitR, 5.0);
+    let cyc = fract(t * 0.11 * spd + phase * 0.15915494);
+    let fadeEnv = sin(cyc * 3.14159265);
+    scale = scale * fadeEnv;
+    let ang = t * 0.9 * spd + phase;
+    worldOffset = vec3<f32>(
+      cos(ang) * rad * 0.42 + u.effectWindAndFlash.x * (cyc - 0.5) * 6.0,
+      (0.5 - cyc) * 16.0,
+      sin(ang) * rad * 0.42 + u.effectWindAndFlash.y * (cyc - 0.5) * 6.0
+    );
+    yaw = ang;
+    pitch = sin(t * 1.6 + phase) * 0.55;
+    bankRoll = cos(t * 1.3 + phase) * 0.45;
+  }
+  // Animation Mode 14: Colossal Aether Leviathan slow pelagic body wave & sweeping ribbon fins
+  else if (animMode == 14u) {
+    let wave = sin(t * 1.85 - localP.z * 0.38 + phase);
+    localP.y = localP.y + wave * 0.62 * aw;
+    localP.x = localP.x + sin(t * 0.95 - localP.z * 0.22 + phase) * 0.24 * aw;
   }
 
   localP = rotY(rotX(rotZ(localP, bankRoll), pitch), yaw) * scale;
@@ -288,7 +349,7 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
     }
   }
 
-  let baseLit = baseAlbedo * (directTerm + ambient) + u.sunTint.rgb * spec + rim;
+  let baseLit = baseAlbedo * (directTerm + ambient + vec3<f32>(0.55, 0.65, 1.15) * (u.effectWindAndFlash.w * 0.95)) + u.sunTint.rgb * spec + rim;
 
   // Saturated hue-preserving bioluminescent glow (shines vividly in shadows and at night!)
   let glowMask = pow(max(1e-5, in.glowInfo.x), 2.15);

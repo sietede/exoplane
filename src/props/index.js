@@ -193,13 +193,112 @@ function buildAbyssalVent() {
   return m.build();
 }
 
+function buildIchorBlister() {
+  const m = new MeshBuilder();
+  // Clustered glossy organic alien slime blisters with pulsing bioluminescent vesicles
+  const pods = [
+    { ox:  0.00, oz:  0.00, h: 1.05, r: 0.68 },
+    { ox:  0.54, oz:  0.26, h: 0.72, r: 0.46 },
+    { ox: -0.46, oz:  0.34, h: 0.60, r: 0.40 },
+    { ox: -0.18, oz: -0.48, h: 0.80, r: 0.50 },
+  ];
+  for (const p of pods) {
+    m.addLathe([
+      { y: -0.14,       r: p.r * 1.12, ox: p.ox, oz: p.oz, glow: 0.08, anim: 0.00 },
+      { y: p.h * 0.28,  r: p.r * 0.96, ox: p.ox, oz: p.oz, glow: 0.22, anim: 0.35 },
+      { y: p.h * 0.62,  r: p.r * 1.04, ox: p.ox, oz: p.oz, glow: 0.62, anim: 0.78 },
+      { y: p.h * 0.88,  r: p.r * 0.64, ox: p.ox, oz: p.oz, glow: 0.96, anim: 1.00 },
+      { y: p.h,         r: p.r * 0.06, ox: p.ox, oz: p.oz, glow: 1.00, anim: 1.00 },
+    ], 9);
+  }
+  return m.build();
+}
+
+function buildSlimeDrip() {
+  const m = new MeshBuilder();
+  // Glistening tapered ichor stalactites hanging downward (-Y) with swollen glowing droplets
+  const strands = [
+    { ox:  0.00, oz:  0.00, len: 2.35, r: 0.22 },
+    { ox:  0.28, oz:  0.16, len: 1.55, r: 0.14 },
+    { ox: -0.24, oz: -0.14, len: 1.25, r: 0.13 },
+  ];
+  for (const s of strands) {
+    m.addLathe([
+      { y:  0.16,        r: s.r * 1.25, ox: s.ox, oz: s.oz, glow: 0.10, anim: 0.00 },
+      { y: -s.len * 0.28, r: s.r * 0.55, ox: s.ox, oz: s.oz, glow: 0.24, anim: 0.25 },
+      { y: -s.len * 0.64, r: s.r * 0.30, ox: s.ox, oz: s.oz, glow: 0.52, anim: 0.65 },
+      { y: -s.len * 0.84, r: s.r * 0.22, ox: s.ox, oz: s.oz, glow: 0.80, anim: 0.90 },
+      { y: -s.len * 0.94, r: s.r * 0.72, ox: s.ox, oz: s.oz, glow: 1.00, anim: 1.00 },
+      { y: -s.len,        r: 0.02,       ox: s.ox, oz: s.oz, glow: 1.00, anim: 1.00 },
+    ], 7);
+  }
+  return m.build();
+}
+
+function buildFloatingShard() {
+  const m = new MeshBuilder();
+  // Faceted levitating fractured-rock monolith with luminous grav-shear core seam + orbiting pebble
+  m.addLathe([
+    { y: -1.15, r: 0.04, ox:  0.05, oz: -0.04, glow: 0.85, anim: 1.0 },
+    { y: -0.62, r: 0.56, ox:  0.04, oz: -0.02, glow: 0.28, anim: 1.0 },
+    { y: -0.12, r: 0.82, ox:  0.00, oz:  0.00, glow: 0.12, anim: 1.0 },
+    { y:  0.06, r: 0.78, ox:  0.00, oz:  0.00, glow: 0.96, anim: 1.0 }, // glowing grav-shear fissure seam
+    { y:  0.24, r: 0.86, ox: -0.02, oz:  0.03, glow: 0.14, anim: 1.0 },
+    { y:  0.76, r: 0.52, ox: -0.04, oz:  0.02, glow: 0.22, anim: 1.0 },
+    { y:  1.12, r: 0.05, ox: -0.05, oz:  0.04, glow: 0.65, anim: 1.0 },
+  ], 6);
+
+  // Detached smaller satellite rock fragment hovering beside it
+  m.addLathe([
+    { y:  0.42, r: 0.03, ox: 0.98, oz: 0.36, glow: 0.60, anim: 1.0 },
+    { y:  0.64, r: 0.24, ox: 0.98, oz: 0.36, glow: 0.18, anim: 1.0 },
+    { y:  0.86, r: 0.03, ox: 0.98, oz: 0.36, glow: 0.85, anim: 1.0 },
+  ], 5);
+  return m.build();
+}
+
+function buildAshCairn() {
+  const m = new MeshBuilder();
+  // Charred layered volcanic ash cone with glowing molten cinder throat & side vent
+  m.addLathe([
+    { y: -0.22, r: 0.95, glow: 0.00, anim: 0.0 },
+    { y:  0.34, r: 0.72, glow: 0.02, anim: 0.0 },
+    { y:  0.88, r: 0.46, glow: 0.12, anim: 0.0 },
+    { y:  1.32, r: 0.36, glow: 0.72, anim: 0.0 },
+    { y:  1.42, r: 0.28, glow: 1.00, anim: 0.0 },
+    { y:  1.04, r: 0.16, glow: 1.00, anim: 0.0 },
+  ], 8);
+  m.addLathe([
+    { y: -0.15, r: 0.48, ox: 0.62, oz: -0.24, glow: 0.00, anim: 0.0 },
+    { y:  0.42, r: 0.28, ox: 0.62, oz: -0.24, glow: 0.15, anim: 0.0 },
+    { y:  0.72, r: 0.20, ox: 0.62, oz: -0.24, glow: 0.95, anim: 0.0 },
+    { y:  0.54, r: 0.10, ox: 0.62, oz: -0.24, glow: 1.00, anim: 0.0 },
+  ], 6);
+  return m.build();
+}
+
+function buildVoltaicSpire() {
+  const m = new MeshBuilder();
+  // Jagged branched fulgurite lightning-rod spires with intensely ionized tips
+  m.addPrism( 0.00, -0.22,  0.00, 0.24, 3.15, 0.22, 5,  0.18, -0.10, 1.00, 0.06, 0.0);
+  m.addPrism( 0.16,  1.25, -0.08, 0.12, 1.45, 0.12, 4,  0.62,  0.26, 1.00, 0.55, 0.0);
+  m.addPrism(-0.14,  0.95,  0.12, 0.13, 1.55, 0.13, 4, -0.58,  0.34, 1.00, 0.50, 0.0);
+  m.addPrism(-0.28, -0.16, -0.22, 0.18, 1.75, 0.17, 5, -0.44, -0.36, 0.96, 0.05, 0.0);
+  return m.build();
+}
+
 export function registerAllProps(meshRegistry) {
-  meshRegistry.register('glowFungus',     ANIM_MODE.WIND_SWAY,    buildGlowFungus);
-  meshRegistry.register('alienFrond',     ANIM_MODE.WIND_SWAY,    buildAlienFrond);
-  meshRegistry.register('crystalCluster', ANIM_MODE.STATIC,       buildCrystalCluster);
-  meshRegistry.register('hangingTendril', ANIM_MODE.CEILING_SWAY, buildHangingTendril);
-  meshRegistry.register('sporeVent',      ANIM_MODE.STATIC,       buildSporeVent);
-  meshRegistry.register('giantKelp',      ANIM_MODE.WIND_SWAY,    buildGiantKelp);
-  meshRegistry.register('coralFan',       ANIM_MODE.STATIC,       buildCoralFan);
-  meshRegistry.register('abyssalVent',    ANIM_MODE.STATIC,       buildAbyssalVent);
+  meshRegistry.register('glowFungus',     ANIM_MODE.WIND_SWAY,     buildGlowFungus);
+  meshRegistry.register('alienFrond',     ANIM_MODE.WIND_SWAY,     buildAlienFrond);
+  meshRegistry.register('crystalCluster', ANIM_MODE.STATIC,        buildCrystalCluster);
+  meshRegistry.register('hangingTendril', ANIM_MODE.CEILING_SWAY,  buildHangingTendril);
+  meshRegistry.register('sporeVent',      ANIM_MODE.STATIC,        buildSporeVent);
+  meshRegistry.register('giantKelp',      ANIM_MODE.WIND_SWAY,     buildGiantKelp);
+  meshRegistry.register('coralFan',       ANIM_MODE.STATIC,        buildCoralFan);
+  meshRegistry.register('abyssalVent',    ANIM_MODE.STATIC,        buildAbyssalVent);
+  meshRegistry.register('ichorBlister',   ANIM_MODE.SURFACE_PULSE, buildIchorBlister);
+  meshRegistry.register('slimeDrip',      ANIM_MODE.CEILING_SWAY,  buildSlimeDrip);
+  meshRegistry.register('floatingShard',  ANIM_MODE.GRAV_FLOAT,    buildFloatingShard);
+  meshRegistry.register('ashCairn',       ANIM_MODE.STATIC,        buildAshCairn);
+  meshRegistry.register('voltaicSpire',   ANIM_MODE.STATIC,        buildVoltaicSpire);
 }

@@ -2,7 +2,16 @@
 // grounded 3D SDF density, and atmospheric fog helpers.
 // Exact mathematical mirror of src/seed.js, src/biomes/index.js, and src/world/density.js.
 
-import { MAX_SUNS, MAX_MOONS, SEA_LEVEL, BIOME_CELL_SIZE_MIN, BIOME_CELL_SIZE_MAX } from '../config.js';
+import {
+  MAX_SUNS,
+  MAX_MOONS,
+  SEA_LEVEL,
+  BIOME_CELL_SIZE_MIN,
+  BIOME_CELL_SIZE_MAX,
+  EFFECT_CELL_SIZE_MIN,
+  EFFECT_CELL_SIZE_MAX,
+  EFFECT_CELL_OCCUPANCY,
+} from '../config.js';
 
 const WGSL_SUN_SLOTS = Math.max(1, MAX_SUNS);
 const WGSL_MOON_SLOTS = Math.max(1, MAX_MOONS);
@@ -16,6 +25,9 @@ const CHUNK_WORLD_SIZE: f32 = 48.0;
 const SEA_LEVEL: f32 = ${SEA_LEVEL.toFixed(1)};
 const BIOME_CELL_SIZE_MIN: f32 = ${BIOME_CELL_SIZE_MIN.toFixed(1)};
 const BIOME_CELL_SIZE_MAX: f32 = ${BIOME_CELL_SIZE_MAX.toFixed(1)};
+const EFFECT_CELL_SIZE_MIN: f32 = ${EFFECT_CELL_SIZE_MIN.toFixed(1)};
+const EFFECT_CELL_SIZE_MAX: f32 = ${EFFECT_CELL_SIZE_MAX.toFixed(1)};
+const EFFECT_CELL_OCCUPANCY: f32 = ${EFFECT_CELL_OCCUPANCY.toFixed(4)};
 const MAX_VERTS_PER_SLOT: u32 = 9216u;
 const MAX_INDICES_PER_SLOT: u32 = 49152u;
 const MAX_INSTANCES_PER_SLOT: u32 = 512u;
@@ -51,18 +63,21 @@ struct GlobalUniforms {
   viewProj: mat4x4<f32>,
   invViewProj: mat4x4<f32>,
   shadowViewProj: mat4x4<f32>,
-  cameraLocal: vec4<f32>,   // xyz = pos relative to originChunk, w = time
-  originChunk: vec4<i32>,   // xyz = integer render origin chunk, w = unused
-  sunDir: vec4<f32>,        // xyz = normalized dir TO dominant light, w = lightIntensity
-  fogParams: vec4<f32>,     // x = fogStart, y = fogEnd, z = fogDensity, w = unused
-  screenParams: vec4<f32>,  // x = width, y = height, z = near, w = far
-  worldParams: vec4<u32>,   // x = worldSeed, y = biomeCount, z = ruleCount, w = volumetricsSteps
-  skyZenith: vec4<f32>,     // rgb, w = caveEnclosure (0..1)
-  skyHorizon: vec4<f32>,    // rgb, w = voxelLoadRadiusMeters
-  fogColor: vec4<f32>,      // rgb, w = shadowEnabled (0/1)
-  sunTint: vec4<f32>,       // rgb (effective primary light RGB), w = bloomStrength
-  ambientSky: vec4<f32>,    // rgb, w = exposure
-  ambientGround: vec4<f32>, // rgb, w = scatterDensityScale
+  cameraLocal: vec4<f32>,        // xyz = pos relative to originChunk, w = time
+  originChunk: vec4<i32>,        // xyz = integer render origin chunk, w = effectCount
+  sunDir: vec4<f32>,             // xyz = normalized dir TO dominant light, w = lightIntensity
+  fogParams: vec4<f32>,          // x = fogStart, y = fogEnd, z = fogDensity, w = unused
+  screenParams: vec4<f32>,       // x = width, y = height, z = near, w = far
+  worldParams: vec4<u32>,        // x = worldSeed, y = biomeCount, z = ruleCount, w = volumetricsSteps
+  skyZenith: vec4<f32>,          // rgb, w = caveEnclosure (0..1)
+  skyHorizon: vec4<f32>,         // rgb, w = voxelLoadRadiusMeters
+  fogColor: vec4<f32>,           // rgb, w = shadowEnabled (0/1)
+  sunTint: vec4<f32>,            // rgb (effective primary light RGB), w = bloomStrength
+  ambientSky: vec4<f32>,         // rgb, w = exposure
+  ambientGround: vec4<f32>,      // rgb, w = scatterDensityScale
+  effectWindAndFlash: vec4<f32>, // xy = world wind/drift dir, z = stormIntensity, w = lightningFlash
+  effectSkyAndPost: vec4<f32>,   // x = cloudCoverBoost, y = gravAurora, z = ashHaze, w = dustHaze
+  effectTint: vec4<f32>,         // rgb = atmospheric post tint, w = vignetteStrength
 };
 
 struct BiomeGpuData {
@@ -80,6 +95,15 @@ struct BiomeGpuData {
   fogColor: vec4<f32>,      // rgb
 };
 
+struct EffectGpuData {
+  meta0: vec4<u32>,         // x = idHash, y = propRuleStart, z = propRuleCount, w = ambStart | (ambCount << 16)
+  spatial: vec4<f32>,       // x = rarity, y = scaleMin, z = scaleMax, w = aspectRatio
+  shape: vec4<f32>,         // x = coreFrac, y = floraSuppress, z = surfaceMode, w = surfaceStrength
+  surfaceColorA: vec4<f32>, // rgb, w = targetRoughness (neg = keep biome)
+  surfaceColorB: vec4<f32>, // rgb, w = oozeSpeed
+  emissive: vec4<f32>,      // rgb, w = emissiveStrength
+};
+
 struct ScatterRuleGpu {
   ruleMeta: vec4<u32>,      // x = meshId, y = placementMode (0=ground,1=ceil,2=air), z = animMode, w = flags
   params: vec4<f32>,        // x = density, y = scaleMin, z = scaleMax, w = glow
@@ -89,11 +113,11 @@ struct ScatterRuleGpu {
 
 struct TerrainVertex {
   posAndAO: vec4<f32>,      // xyz = chunk-local pos (m), w = voxelAO
-  packedData: vec4<u32>,    // x = octNormal, y = b0|(b1<<8)|(b2<<16)|(b3<<24), z = w0|(w1<<8)|(w2<<16)|(cave<<24), w = 0u
+  packedData: vec4<u32>,    // x = octNormal, y = b0|(b1<<8)|(b2<<16)|(b3<<24), z = w0|(w1<<8)|(w2<<16)|(cave<<24), w = packedEffects
 };
 
 struct ColumnCacheEntry {
-  biomePack: vec4<u32>,     // x = packedBiomeIds, y = packedBiomeWeights (low 24b), z = 0u, w = 0u
+  biomePack: vec4<u32>,     // x = packedBiomeIds, y = packedBiomeWeights (low 24b), z = packedEffects, w = 0u
   tp0: vec4<f32>,           // baseHeight, hillAmp, hillFreq, ridgeWeight
   tp1: vec4<f32>,           // terraceStrength, spireStrength, overhangStrength, archStrength
   tp2: vec4<f32>,           // caveDensity, warpAmp, rawMacroH, 0.0
@@ -707,3 +731,153 @@ fn evalDensityFromColumn(x: f32, y: f32, z: f32, col: ColumnCacheEntry, seed: u3
   return DensitySample(d, cfu);
 }
 `;
+
+// WGSL Sparse Rotated & Domain-Warped 3x3 Anomaly Field Evaluator (exact mirror of src/effects/index.js).
+// Included by chunk-density.wgsl.js where `effects: array<EffectGpuData>` is bound.
+export const EFFECT_EVAL_WGSL = /* wgsl */ `
+fn pickCellEffect(cx: i32, cz: i32, seed: u32, effectCount: u32) -> u32 {
+  var bestIdx: u32 = 0u;
+  var bestScore: f32 = -1.0;
+  let pickSeed = seed ^ 0x91E3C42Du;
+  for (var i: u32 = 0u; i < effectCount; i = i + 1u) {
+    let idHash = effects[i].meta0.x;
+    let rarity = effects[i].spatial.x;
+    let h = hash3i(cx, cz, bitcast<i32>(idHash), pickSeed);
+    let score = hashToFloat01(h) * rarity;
+    if (score > bestScore) {
+      bestScore = score;
+      bestIdx = i;
+    }
+  }
+  return bestIdx;
+}
+
+fn evalEffectCellSize(seed: u32) -> f32 {
+  let h = pcg32(seed ^ 0xA10A77E1u);
+  return EFFECT_CELL_SIZE_MIN + hashToFloat01(h) * (EFFECT_CELL_SIZE_MAX - EFFECT_CELL_SIZE_MIN);
+}
+
+fn evalEffectRotAngle(seed: u32) -> f32 {
+  let h = pcg32(seed ^ 0x3C9D1F5Au);
+  return 0.48 + hashToFloat01(h) * 0.72;
+}
+
+// Evaluates top-2 biome-independent effects at (wx, wz) and packs into a single u32:
+// bits 0..7 = (e0 + 1) [0=none], bits 8..15 = w0_u8, bits 16..23 = (e1 + 1) [0=none], bits 24..31 = w1_u8
+fn evalEffectBlendPacked(wx: f32, wz: f32, seed: u32, effectCount: u32) -> u32 {
+  if (effectCount == 0u) {
+    return 0u;
+  }
+  let cellSize = evalEffectCellSize(seed);
+  let rotAng = evalEffectRotAngle(seed);
+  let cA = cos(rotAng);
+  let sA = sin(rotAng);
+
+  let rx = wx * cA - wz * sA + 1731.3;
+  let rz = wx * sA + wz * cA - 2419.7;
+
+  let warpFreq = 0.34 / cellSize;
+  let warpAmp = 0.34 * cellSize;
+  let px = rx + fbm2D(rx * warpFreq, rz * warpFreq, seed ^ 0x62C49A13u, 2) * warpAmp;
+  let pz = rz + fbm2D(rx * warpFreq - 27.4, rz * warpFreq + 41.9, seed ^ 0x4E81D37Bu, 2) * warpAmp;
+
+  let gx = i32(floor(px / cellSize));
+  let gz = i32(floor(pz / cellSize));
+
+  var ids = array<u32, 4>(0u, 0u, 0u, 0u);
+  var ws = array<f32, 4>(0.0, 0.0, 0.0, 0.0);
+  var used: u32 = 0u;
+
+  let occSeed = seed ^ 0x7A2F5B19u;
+  let xSeed = seed ^ 0x1B3D5F79u;
+  let zSeed = seed ^ 0x2C4E608Au;
+  let rSeed = seed ^ 0x5D7F91ABu;
+  let hSeed = seed ^ 0x8E10B3CDu;
+
+  for (var dz: i32 = -1; dz <= 1; dz = dz + 1) {
+    for (var dx: i32 = -1; dx <= 1; dx = dx + 1) {
+      let cx = gx + dx;
+      let cz = gz + dz;
+      let occ = hashToFloat01(hash2i(cx, cz, occSeed));
+      if (occ >= EFFECT_CELL_OCCUPANCY) { continue; }
+
+      let ei = pickCellEffect(cx, cz, seed, effectCount);
+      let eff = effects[ei];
+
+      let hX = hash2i(cx, cz, xSeed);
+      let hZ = hash2i(cx, cz, zSeed);
+      let hR = hash2i(cx, cz, rSeed);
+      let hH = hash2i(cx, cz, hSeed);
+
+      let sx = (f32(cx) + 0.20 + 0.60 * hashToFloat01(hX)) * cellSize;
+      let sz = (f32(cz) + 0.20 + 0.60 * hashToFloat01(hZ)) * cellSize;
+
+      let rT = pow(max(1e-5, hashToFloat01(hR)), 1.65);
+      let scaleMin = eff.spatial.y;
+      let scaleMax = min(1.15, eff.spatial.z);
+      let rad = mix(scaleMin, scaleMax, rT) * cellSize;
+
+      let headAng = hashToFloat01(hH) * 6.2831853;
+      let cH = cos(headAng);
+      let sH = sin(headAng);
+
+      let ddx = px - sx;
+      let ddz = pz - sz;
+      let along = ddx * cH + ddz * sH;
+      let across = (-ddx * sH + ddz * cH) * max(1.0, eff.spatial.w);
+      let dist = sqrt(along * along + across * across);
+      if (dist >= rad) { continue; }
+
+      let edgeW = max(rad * (1.0 - eff.shape.x), 1.0);
+      let t = clamp((rad - dist) / edgeW, 0.0, 1.0);
+      let wi = t * t * (3.0 - 2.0 * t);
+      if (wi <= 0.001) { continue; }
+
+      let idPlus1 = ei + 1u;
+      var found: i32 = -1;
+      for (var j: u32 = 0u; j < used; j = j + 1u) {
+        if (ids[j] == idPlus1) {
+          found = i32(j);
+          break;
+        }
+      }
+      if (found >= 0) {
+        ws[u32(found)] = 1.0 - (1.0 - ws[u32(found)]) * (1.0 - wi);
+      } else if (used < 4u) {
+        ids[used] = idPlus1;
+        ws[used] = wi;
+        used = used + 1u;
+      } else {
+        var minIdx: u32 = 0u;
+        for (var j: u32 = 1u; j < 4u; j = j + 1u) {
+          if (ws[j] < ws[minIdx]) { minIdx = j; }
+        }
+        if (wi > ws[minIdx]) {
+          ids[minIdx] = idPlus1;
+          ws[minIdx] = wi;
+        }
+      }
+    }
+  }
+
+  if (used == 0u) {
+    return 0u;
+  }
+
+  for (var i: u32 = 0u; i < 3u; i = i + 1u) {
+    for (var j: u32 = i + 1u; j < 4u; j = j + 1u) {
+      if (ws[j] > ws[i]) {
+        let ti = ids[i]; ids[i] = ids[j]; ids[j] = ti;
+        let tw = ws[i]; ws[i] = ws[j]; ws[j] = tw;
+      }
+    }
+  }
+
+  let e0 = ids[0] & 0xFFu;
+  let w0u = u32(clamp(ws[0], 0.0, 1.0) * 255.0 + 0.5) & 0xFFu;
+  let e1 = select(0u, ids[1] & 0xFFu, used > 1u);
+  let w1u = select(0u, u32(clamp(ws[1], 0.0, 1.0) * 255.0 + 0.5) & 0xFFu, used > 1u);
+  return e0 | (w0u << 8u) | (e1 << 16u) | (w1u << 24u);
+}
+`;
+
