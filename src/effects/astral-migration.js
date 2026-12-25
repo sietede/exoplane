@@ -6,10 +6,11 @@
 export default {
   id: 'astral-migration',
   name: 'Astral Spindle Migration',
-  shortKind: 'Alien Sky Procession',
+  shortKind: 'Moving Sky Procession',
+  dynamic: true,
   accentColor: '#ff7be5',
   description:
-    'A sweeping high-altitude procession corridor cutting across every biome, traveled by colossal hovering Astral Spindles—faceted crystalline monolith-beings ringed by counter-rotating detached halos and tri-radial prism-vanes, trailed by radiant opal motes and haunting chordal alien harmonics.',
+    'A slow-drifting high-altitude procession corridor cutting across every biome, traveled by colossal hovering Astral Spindles—faceted crystalline monolith-beings ringed by counter-rotating detached halos and tri-radial prism-vanes, trailed by radiant opal motes and haunting chordal alien harmonics.',
   rarity: 1.28,
 
   // Elongated migration ribbon (~1.6–3.4 km long × ~600–1,300 m wide)

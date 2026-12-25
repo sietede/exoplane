@@ -6,7 +6,7 @@
 // localized deep-cave mineral flecks, PCF 3x3 directional shadows, hemisphere bounce,
 // voxel AO, and sky-matched horizon dissolve.
 
-import { COMMON_WGSL } from './common.wgsl.js';
+import { COMMON_WGSL, EFFECT_EVAL_WGSL } from './common.wgsl.js';
 
 export const TERRAIN_WGSL = /* wgsl */ `
 ${COMMON_WGSL}
@@ -24,6 +24,8 @@ struct ChunkDrawUniform {
 @group(0) @binding(5) var<storage, read> effects: array<EffectGpuData>;
 
 @group(1) @binding(0) var<uniform> chunkDraw: ChunkDrawUniform;
+
+${EFFECT_EVAL_WGSL}
 
 struct VSIn {
   @location(0) posAndAO: vec4<f32>,
@@ -89,7 +91,7 @@ fn vs_main(v: VSIn) -> VSOut {
   let emissiveRGB =
     B0.emissiveColor.rgb * w0 + B1.emissiveColor.rgb * w1 + B2.emissiveColor.rgb * w2 + B3.emissiveColor.rgb * w3;
 
-  // Unpack pre-baked biome-independent regional effects (top-2 packed in packedData.w)
+  // Combine chunk-baked Fixed Regional Anomalies (packedData.w) + live Slow-Drifting Moving Fronts
   var effWeights = vec4<f32>(0.0);
   var effColA = vec3<f32>(0.0);
   var effColB = vec3<f32>(0.0);
@@ -100,14 +102,25 @@ fn vs_main(v: VSIn) -> VSOut {
   var effEmStr: f32 = 0.0;
   var surfTotalW: f32 = 0.0;
 
-  let effCount = u32(max(u.originChunk.w, 0));
-  let pEff = v.packedData.w;
-  if (effCount > 0u && pEff != 0u) {
-    var eSlots = array<vec2<u32>, 2>(
-      vec2<u32>(pEff & 0xFFu, (pEff >> 8u) & 0xFFu),
-      vec2<u32>((pEff >> 16u) & 0xFFu, (pEff >> 24u) & 0xFFu)
+  let effHeader = u32(max(u.originChunk.w, 0));
+  let effCount = effHeader & 0xFFFFu;
+  let hasMovingNearby = (effHeader >> 16u) != 0u;
+  let pStatic = v.packedData.w;
+  var pMoving: u32 = 0u;
+  if (effCount > 0u && hasMovingNearby) {
+    let wx = f32(chunkDraw.worldChunk.x) * CHUNK_WORLD_SIZE + v.posAndAO.x;
+    let wz = f32(chunkDraw.worldChunk.z) * CHUNK_WORLD_SIZE + v.posAndAO.z;
+    pMoving = evalMovingEffectBlendPacked(wx, wz, u.worldParams.x, u.cameraLocal.w, effCount);
+  }
+
+  if (effCount > 0u && (pStatic != 0u || pMoving != 0u)) {
+    var eSlots = array<vec2<u32>, 4>(
+      vec2<u32>(pStatic & 0xFFu, (pStatic >> 8u) & 0xFFu),
+      vec2<u32>((pStatic >> 16u) & 0xFFu, (pStatic >> 24u) & 0xFFu),
+      vec2<u32>(pMoving & 0xFFu, (pMoving >> 8u) & 0xFFu),
+      vec2<u32>((pMoving >> 16u) & 0xFFu, (pMoving >> 24u) & 0xFFu)
     );
-    for (var s: u32 = 0u; s < 2u; s = s + 1u) {
+    for (var s: u32 = 0u; s < 4u; s = s + 1u) {
       let idP1 = eSlots[s].x;
       let ew = f32(eSlots[s].y) * (1.0 / 255.0);
       if (idP1 == 0u || ew <= 0.002) { continue; }

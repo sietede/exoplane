@@ -44,12 +44,15 @@ export default {
 
   // Underwater coral/kelp visible through translucent shallows + coastal sea-stack flora
   props: [
-    { id: 'giantKelp',      placement: 'submerged', density: 0.36, scaleMin: 1.4, scaleMax: 3.4, colorA: [0.04, 0.42, 0.46], colorB: [0.14, 0.94, 0.86], glow: 1.45 },
-    { id: 'coralFan',       placement: 'submerged', density: 0.42, scaleMin: 1.0, scaleMax: 2.8, colorA: [0.10, 0.82, 0.98], colorB: [0.88, 0.26, 0.92], glow: 1.85 },
-    { id: 'abyssalVent',    placement: 'submerged', density: 0.12, scaleMin: 1.1, scaleMax: 2.5, colorA: [0.06, 0.14, 0.22], colorB: [0.16, 0.95, 1.00], glow: 1.95 },
-    { id: 'coralFan',       placement: 'shore',     density: 0.24, scaleMin: 0.8, scaleMax: 2.1, colorA: [0.08, 0.72, 0.86], colorB: [0.58, 0.32, 0.96], glow: 1.45 },
-    { id: 'alienFrond',     placement: 'shore',     density: 0.22, scaleMin: 1.0, scaleMax: 2.6, colorA: [0.04, 0.30, 0.34], colorB: [0.14, 0.78, 0.72], glow: 0.45 },
-    { id: 'hangingTendril', placement: 'ceiling',   density: 0.26, scaleMin: 1.2, scaleMax: 3.6, colorA: [0.12, 0.84, 1.00], colorB: [0.36, 0.96, 0.82], glow: 1.65 },
+    { id: 'giantKelp',      placement: 'submerged', density: 0.46, scaleMin: 1.4,  scaleMax: 3.4, colorA: [0.04, 0.42, 0.46], colorB: [0.14, 0.94, 0.86], glow: 1.45 },
+    { id: 'coralFan',       placement: 'submerged', density: 0.54, scaleMin: 1.0,  scaleMax: 2.8, colorA: [0.10, 0.82, 0.98], colorB: [0.88, 0.26, 0.92], glow: 1.85 },
+    { id: 'abyssalVent',    placement: 'submerged', density: 0.16, scaleMin: 1.1,  scaleMax: 2.5, colorA: [0.06, 0.14, 0.22], colorB: [0.16, 0.95, 1.00], glow: 1.95 },
+    { id: 'coralFan',       placement: 'shore',     density: 0.30, scaleMin: 0.8,  scaleMax: 2.1, colorA: [0.08, 0.72, 0.86], colorB: [0.58, 0.32, 0.96], glow: 1.45 },
+    { id: 'alienFrond',     placement: 'shore',     density: 0.28, scaleMin: 1.0,  scaleMax: 2.6, colorA: [0.04, 0.30, 0.34], colorB: [0.14, 0.78, 0.72], glow: 0.45 },
+    { id: 'hangingTendril', placement: 'ceiling',   density: 0.34, scaleMin: 1.2,  scaleMax: 3.6, colorA: [0.12, 0.84, 1.00], colorB: [0.36, 0.96, 0.82], glow: 1.65 },
+    // Rare storm-scarred / geothermal sea-stack formations independent of weather fronts
+    { id: 'voltaicSpire',   placement: 'shore',     density: 0.048, scaleMin: 1.0, scaleMax: 2.7, colorA: [0.12, 0.18, 0.34], colorB: [0.48, 0.90, 1.00], glow: 2.80 },
+    { id: 'ashCairn',       placement: 'shore',     density: 0.036, scaleMin: 0.85, scaleMax: 2.2, colorA: [0.12, 0.14, 0.18], colorB: [0.96, 0.40, 0.12], glow: 2.00 },
   ],
 
   // Surface sea-spray motes, wave-skimming gliders, and submerged glowing reef swimmers

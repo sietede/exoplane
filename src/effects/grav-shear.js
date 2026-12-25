@@ -5,7 +5,8 @@
 export default {
   id: 'grav-shear',
   name: 'Grav-Shear Anomaly',
-  shortKind: 'Gravitational Rift',
+  shortKind: 'Fixed Gravitational Rift',
+  dynamic: false,
   accentColor: '#8cf5ff',
   description:
     'A localized gravitational distortion rift where shattered chunks of rock tear loose from the terrain and float lazily in mid-air. Rock crevices crackle with pale cyan-silver shear veins, high-altitude aurora shimmers overhead, and gentle updrafts lift your flight.',

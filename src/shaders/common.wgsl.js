@@ -11,6 +11,10 @@ import {
   EFFECT_CELL_SIZE_MIN,
   EFFECT_CELL_SIZE_MAX,
   EFFECT_CELL_OCCUPANCY,
+  STATIC_EFFECT_OCCUPANCY,
+  MOVING_EFFECT_OCCUPANCY,
+  MOVING_DRIFT_SPEED_MIN,
+  MOVING_DRIFT_SPEED_MAX,
 } from '../config.js';
 
 const WGSL_SUN_SLOTS = Math.max(1, MAX_SUNS);
@@ -28,6 +32,10 @@ const BIOME_CELL_SIZE_MAX: f32 = ${BIOME_CELL_SIZE_MAX.toFixed(1)};
 const EFFECT_CELL_SIZE_MIN: f32 = ${EFFECT_CELL_SIZE_MIN.toFixed(1)};
 const EFFECT_CELL_SIZE_MAX: f32 = ${EFFECT_CELL_SIZE_MAX.toFixed(1)};
 const EFFECT_CELL_OCCUPANCY: f32 = ${EFFECT_CELL_OCCUPANCY.toFixed(4)};
+const STATIC_EFFECT_OCCUPANCY: f32 = ${STATIC_EFFECT_OCCUPANCY.toFixed(4)};
+const MOVING_EFFECT_OCCUPANCY: f32 = ${MOVING_EFFECT_OCCUPANCY.toFixed(4)};
+const MOVING_DRIFT_SPEED_MIN: f32 = ${MOVING_DRIFT_SPEED_MIN.toFixed(3)};
+const MOVING_DRIFT_SPEED_MAX: f32 = ${MOVING_DRIFT_SPEED_MAX.toFixed(3)};
 const MAX_VERTS_PER_SLOT: u32 = 9216u;
 const MAX_INDICES_PER_SLOT: u32 = 49152u;
 const MAX_INSTANCES_PER_SLOT: u32 = 512u;
@@ -812,14 +820,19 @@ fn evalDensityFromColumn(x: f32, y: f32, z: f32, col: ColumnCacheEntry, seed: u3
 }
 `;
 
-// WGSL Sparse Rotated & Domain-Warped 3x3 Anomaly Field Evaluator (exact mirror of src/effects/index.js).
-// Included by chunk-density.wgsl.js where `effects: array<EffectGpuData>` is bound.
+// WGSL Dual-Layer Anomaly/Front Field Evaluator (exact mirror of src/effects/index.js).
+// Supports both Fixed Regional Anomalies (chunk-baked) and Slow-Drifting Moving Fronts (live per-frame).
+// Included by chunk-density.wgsl.js and terrain.wgsl.js where `effects: array<EffectGpuData>` is bound.
 export const EFFECT_EVAL_WGSL = /* wgsl */ `
-fn pickCellEffect(cx: i32, cz: i32, seed: u32, effectCount: u32) -> u32 {
-  var bestIdx: u32 = 0u;
+const MOVING_LAYER_SEED_XOR: u32 = 0x51A9F03Du;
+
+fn pickCellEffectLayer(cx: i32, cz: i32, layerSeed: u32, effectCount: u32, wantDynamic: bool) -> u32 {
+  var bestIdx: u32 = 0xFFFFFFFFu;
   var bestScore: f32 = -1.0;
-  let pickSeed = seed ^ 0x91E3C42Du;
+  let pickSeed = layerSeed ^ 0x91E3C42Du;
   for (var i: u32 = 0u; i < effectCount; i = i + 1u) {
+    let isDyn = ((effects[i].meta0.z >> 16u) & 1u) != 0u;
+    if (isDyn != wantDynamic) { continue; }
     let idHash = effects[i].meta0.x;
     let rarity = effects[i].spatial.x;
     let h = hash3i(cx, cz, bitcast<i32>(idHash), pickSeed);
@@ -832,34 +845,49 @@ fn pickCellEffect(cx: i32, cz: i32, seed: u32, effectCount: u32) -> u32 {
   return bestIdx;
 }
 
-fn evalEffectCellSize(seed: u32) -> f32 {
-  let h = pcg32(seed ^ 0xA10A77E1u);
+fn evalEffectCellSize(layerSeed: u32) -> f32 {
+  let h = pcg32(layerSeed ^ 0xA10A77E1u);
   return EFFECT_CELL_SIZE_MIN + hashToFloat01(h) * (EFFECT_CELL_SIZE_MAX - EFFECT_CELL_SIZE_MIN);
 }
 
-fn evalEffectRotAngle(seed: u32) -> f32 {
-  let h = pcg32(seed ^ 0x3C9D1F5Au);
+fn evalEffectRotAngle(layerSeed: u32) -> f32 {
+  let h = pcg32(layerSeed ^ 0x3C9D1F5Au);
   return 0.48 + hashToFloat01(h) * 0.72;
 }
 
-// Evaluates top-2 biome-independent effects at (wx, wz) and packs into a single u32:
+// Evaluates top-2 effects in either the Fixed Anomaly layer (wantDynamic=false) or the
+// Slow-Drifting Moving Front layer (wantDynamic=true) and packs into a single u32:
 // bits 0..7 = (e0 + 1) [0=none], bits 8..15 = w0_u8, bits 16..23 = (e1 + 1) [0=none], bits 24..31 = w1_u8
-fn evalEffectBlendPacked(wx: f32, wz: f32, seed: u32, effectCount: u32) -> u32 {
+fn evalEffectLayerPacked(wx: f32, wz: f32, seed: u32, time: f32, effectCount: u32, wantDynamic: bool) -> u32 {
   if (effectCount == 0u) {
     return 0u;
   }
-  let cellSize = evalEffectCellSize(seed);
-  let rotAng = evalEffectRotAngle(seed);
+  let layerSeed = select(seed, seed ^ MOVING_LAYER_SEED_XOR, wantDynamic);
+  let cellSize = evalEffectCellSize(layerSeed);
+  let rotAng = evalEffectRotAngle(layerSeed);
   let cA = cos(rotAng);
   let sA = sin(rotAng);
 
-  let rx = wx * cA - wz * sA + 1731.3;
-  let rz = wx * sA + wz * cA - 2419.7;
+  var ax = wx;
+  var az = wz;
+  var driftAng: f32 = 0.0;
+  if (wantDynamic) {
+    driftAng = hashToFloat01(pcg32(seed ^ 0x4F2A91E7u)) * 6.2831853;
+    let driftSpd = MOVING_DRIFT_SPEED_MIN +
+      hashToFloat01(pcg32(seed ^ 0x8B5C31D9u)) * (MOVING_DRIFT_SPEED_MAX - MOVING_DRIFT_SPEED_MIN);
+    ax = wx - cos(driftAng) * driftSpd * time;
+    az = wz - sin(driftAng) * driftSpd * time;
+  }
+
+  let offX = select(1731.3, -3117.9, wantDynamic);
+  let offZ = select(-2419.7, 1943.5, wantDynamic);
+  let rx = ax * cA - az * sA + offX;
+  let rz = ax * sA + az * cA + offZ;
 
   let warpFreq = 0.34 / cellSize;
   let warpAmp = 0.34 * cellSize;
-  let px = rx + fbm2D(rx * warpFreq, rz * warpFreq, seed ^ 0x62C49A13u, 2) * warpAmp;
-  let pz = rz + fbm2D(rx * warpFreq - 27.4, rz * warpFreq + 41.9, seed ^ 0x4E81D37Bu, 2) * warpAmp;
+  let px = rx + fbm2D(rx * warpFreq, rz * warpFreq, layerSeed ^ 0x62C49A13u, 2) * warpAmp;
+  let pz = rz + fbm2D(rx * warpFreq - 27.4, rz * warpFreq + 41.9, layerSeed ^ 0x4E81D37Bu, 2) * warpAmp;
 
   let gx = i32(floor(px / cellSize));
   let gz = i32(floor(pz / cellSize));
@@ -868,20 +896,22 @@ fn evalEffectBlendPacked(wx: f32, wz: f32, seed: u32, effectCount: u32) -> u32 {
   var ws = array<f32, 4>(0.0, 0.0, 0.0, 0.0);
   var used: u32 = 0u;
 
-  let occSeed = seed ^ 0x7A2F5B19u;
-  let xSeed = seed ^ 0x1B3D5F79u;
-  let zSeed = seed ^ 0x2C4E608Au;
-  let rSeed = seed ^ 0x5D7F91ABu;
-  let hSeed = seed ^ 0x8E10B3CDu;
+  let occupancy = select(STATIC_EFFECT_OCCUPANCY, MOVING_EFFECT_OCCUPANCY, wantDynamic);
+  let occSeed = layerSeed ^ 0x7A2F5B19u;
+  let xSeed = layerSeed ^ 0x1B3D5F79u;
+  let zSeed = layerSeed ^ 0x2C4E608Au;
+  let rSeed = layerSeed ^ 0x5D7F91ABu;
+  let hSeed = layerSeed ^ 0x8E10B3CDu;
 
   for (var dz: i32 = -1; dz <= 1; dz = dz + 1) {
     for (var dx: i32 = -1; dx <= 1; dx = dx + 1) {
       let cx = gx + dx;
       let cz = gz + dz;
       let occ = hashToFloat01(hash2i(cx, cz, occSeed));
-      if (occ >= EFFECT_CELL_OCCUPANCY) { continue; }
+      if (occ >= occupancy) { continue; }
 
-      let ei = pickCellEffect(cx, cz, seed, effectCount);
+      let ei = pickCellEffectLayer(cx, cz, layerSeed, effectCount, wantDynamic);
+      if (ei >= effectCount) { continue; }
       let eff = effects[ei];
 
       let hX = hash2i(cx, cz, xSeed);
@@ -897,7 +927,11 @@ fn evalEffectBlendPacked(wx: f32, wz: f32, seed: u32, effectCount: u32) -> u32 {
       let scaleMax = min(1.15, eff.spatial.z);
       let rad = mix(scaleMin, scaleMax, rT) * cellSize;
 
-      let headAng = hashToFloat01(hH) * 6.2831853;
+      let headAng = select(
+        hashToFloat01(hH) * 6.2831853,
+        (driftAng + rotAng) + (hashToFloat01(hH) - 0.5) * 1.05,
+        wantDynamic
+      );
       let cH = cos(headAng);
       let sH = sin(headAng);
 
@@ -958,6 +992,14 @@ fn evalEffectBlendPacked(wx: f32, wz: f32, seed: u32, effectCount: u32) -> u32 {
   let e1 = select(0u, ids[1] & 0xFFu, used > 1u);
   let w1u = select(0u, u32(clamp(ws[1], 0.0, 1.0) * 255.0 + 0.5) & 0xFFu, used > 1u);
   return e0 | (w0u << 8u) | (e1 << 16u) | (w1u << 24u);
+}
+
+fn evalStaticEffectBlendPacked(wx: f32, wz: f32, seed: u32, effectCount: u32) -> u32 {
+  return evalEffectLayerPacked(wx, wz, seed, 0.0, effectCount, false);
+}
+
+fn evalMovingEffectBlendPacked(wx: f32, wz: f32, seed: u32, time: f32, effectCount: u32) -> u32 {
+  return evalEffectLayerPacked(wx, wz, seed, time, effectCount, true);
 }
 `;
 

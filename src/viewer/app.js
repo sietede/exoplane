@@ -355,12 +355,15 @@ class ObjectCatalogApp {
 
     this.elTitle.textContent = item.name;
     this.elIdTag.textContent = item.id;
+    const motionBadge = gm.isDynamic
+      ? `Continental Drift (${fmtNum(gm.driftSpeedMin, 1)}–${fmtNum(gm.driftSpeedMax, 1)} m/s)`
+      : 'Fixed Geographic Anomaly';
     this.elSub.innerHTML = `
       <span>${escapeHtml(item.categoryLabel)}</span>
       <span class="dot-sep">•</span>
       <span>Biome-Independent Overlay</span>
       <span class="dot-sep">•</span>
-      <span>3×3 Warped Anomaly Field</span>
+      <span>${escapeHtml(motionBadge)}</span>
     `;
 
     this.elRarityBadge.textContent = item.rarity.tier;
@@ -385,12 +388,19 @@ class ObjectCatalogApp {
     const shapeDesc = st.aspectRatio > 1.5
       ? `Elongated ${fmtNum(st.aspectRatio, 2)}:1 corridor`
       : (st.aspectRatio > 1.1 ? `Warped ${fmtNum(st.aspectRatio, 2)}:1 front` : 'Organic warped blob');
+    const motionTitle = gm.isDynamic ? 'Front Drift' : 'Flight Crossing';
+    const motionValue = gm.isDynamic
+      ? `${fmtNum(gm.driftSpeedMin, 1)} – ${fmtNum(gm.driftSpeedMax, 1)} m/s`
+      : `~${crossSecMin}s – ${crossSecMax}s`;
+    const motionSub = gm.isDynamic
+      ? `Slow drift · ~${crossSecMin}–${crossSecMax}s flight crossing`
+      : 'Fixed to terrain · 15–30 m/s crossing';
 
     this.elRarityGrid.innerHTML = `
       <div class="kv-item">
         <span class="kv-label">World Coverage</span>
         <span class="kv-value">~${fmtPct(item.worldCoverage, 1)} of planet</span>
-        <span class="kv-sub">Rarity ${fmtNum(eff.rarity, 2)} · ${fmtPct(gm.occupancy, 0)} active cells</span>
+        <span class="kv-sub">Rarity ${fmtNum(eff.rarity, 2)} · ${fmtPct(gm.occupancy, 0)} layer cells</span>
       </div>
       <div class="kv-item">
         <span class="kv-label">Diameter Range</span>
@@ -403,9 +413,9 @@ class ObjectCatalogApp {
         <span class="kv-sub">Cell grid ${Math.round(gm.cellMin)}–${Math.round(gm.cellMax)} m (unaligned)</span>
       </div>
       <div class="kv-item">
-        <span class="kv-label">Flight Crossing</span>
-        <span class="kv-value">~${crossSecMin}s – ${crossSecMax}s</span>
-        <span class="kv-sub">At 15–30 m/s flight speed</span>
+        <span class="kv-label">${escapeHtml(motionTitle)}</span>
+        <span class="kv-value">${escapeHtml(motionValue)}</span>
+        <span class="kv-sub">${escapeHtml(motionSub)}</span>
       </div>
     `;
 
@@ -433,11 +443,15 @@ class ObjectCatalogApp {
     if (atm.dustHaze > 0.2) skyTags.push('Dust haze');
     if (atm.ashHaze > 0.2) skyTags.push('Smoky ash');
 
+    const surfaceSub = eff.floraSuppress > 0.05
+      ? `Suppresses ${fmtPct(eff.floraSuppress, 0)} native flora`
+      : (gm.isDynamic ? 'Live dynamic overlay · clears after front passes' : 'Preserves native biome flora');
+
     this.elGeometryGrid.innerHTML = `
       <div class="kv-item">
         <span class="kv-label">Surface Shader</span>
         <span class="kv-value">${escapeHtml(item.surfaceModeLabel)}</span>
-        <span class="kv-sub">${eff.floraSuppress > 0.05 ? `Suppresses ${fmtPct(eff.floraSuppress, 0)} native flora` : 'Preserves native biome flora'}</span>
+        <span class="kv-sub">${escapeHtml(surfaceSub)}</span>
       </div>
       <div class="kv-item">
         <span class="kv-label">Fog &amp; Visibility</span>

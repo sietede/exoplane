@@ -5,10 +5,11 @@
 export default {
   id: 'dust-maelstrom',
   name: 'Ochre Dust Maelstrom',
-  shortKind: 'Weather Front',
+  shortKind: 'Moving Weather Front',
+  dynamic: true,
   accentColor: '#f2a94b',
   description:
-    'A towering wall of sunlit ochre particulate sweeping across any terrain. Visibility tightens into warm amber haze, dense sheets of wind-streaked grit whip horizontally past cliffs and arches, and exposed rock gathers a fine matte dust coat.',
+    'A towering wall of sunlit ochre particulate drifting slowly across any terrain. Visibility tightens into warm amber haze, dense sheets of wind-streaked grit whip horizontally past cliffs and arches, and exposed rock gathers a temporary matte dust coat as the front passes.',
   rarity: 1.05,
 
   // Large sweeping continental weather front (~1.4 km to ~3.8 km wide)
@@ -30,7 +31,7 @@ export default {
     emissiveStrength: 0.0,
   },
 
-  floraSuppress: 0.15,
+  floraSuppress: 0.0,
 
   atmosphere: {
     skyZenith: [0.48, 0.30, 0.14],

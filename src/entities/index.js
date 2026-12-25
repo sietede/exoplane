@@ -83,7 +83,7 @@ export class StatefulEntityPool {
     this.despawnRadius = effFog * 1.12;
   }
 
-  _spawnOne(playerX, playerY, playerZ, seed, forwardDir = null, initial = false) {
+  _spawnOne(playerX, playerY, playerZ, seed, forwardDir = null, initial = false, time = 0.0) {
     let ang;
     let dist;
     if (initial) {
@@ -108,7 +108,7 @@ export class StatefulEntityPool {
 
     const blend = evalBiomeBlend(wx, wz, seed);
     const biome = REGISTERED_BIOMES[blend.b0];
-    const effBlend = evalEffectBlend(wx, wz, seed);
+    const effBlend = evalEffectBlend(wx, wz, seed, time);
 
     // Combine biome creatures + biome-independent regional effect creatures at (wx, wz)
     const choices = [];
@@ -238,7 +238,7 @@ export class StatefulEntityPool {
     if (!this._initialized) {
       this._initialized = true;
       for (let i = 0; i < this.maxCount; i++) {
-        const ent = this._spawnOne(playerX, playerY, playerZ, seed, forwardDir, true);
+        const ent = this._spawnOne(playerX, playerY, playerZ, seed, forwardDir, true, time);
         if (ent) this.entities.push(ent);
       }
     }
@@ -254,7 +254,7 @@ export class StatefulEntityPool {
       const dSq = dx * dx + dz * dz;
       if (dSq > despawnSq) {
         // Recycle slot far out in the horizon fog band (never visible in clear air!)
-        const replacement = this._spawnOne(playerX, playerY, playerZ, seed, forwardDir, false);
+        const replacement = this._spawnOne(playerX, playerY, playerZ, seed, forwardDir, false, time);
         if (replacement) {
           this.entities[i] = replacement;
         } else {
@@ -272,7 +272,7 @@ export class StatefulEntityPool {
     // Gently top up pool strictly in the horizon mist ring if quality preset increased or a slot was skipped
     let spawned = 0;
     while (this.entities.length < this.maxCount && spawned < 2) {
-      const ent = this._spawnOne(playerX, playerY, playerZ, seed, forwardDir, false);
+      const ent = this._spawnOne(playerX, playerY, playerZ, seed, forwardDir, false, time);
       if (ent) this.entities.push(ent);
       spawned++;
     }

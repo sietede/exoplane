@@ -5,7 +5,8 @@
 export default {
   id: 'ichor-bloom',
   name: 'Xenomycelial Ichor Bloom',
-  shortKind: 'Surface Infestation',
+  shortKind: 'Fixed Surface Infestation',
+  dynamic: false,
   accentColor: '#a6ff3b',
   description:
     'An invasive, ultra-glossy alien ichor that colonizes any biome beneath it—smothering sandstone, crystal, and limestone alike in a wet, slowly oozing obsidian-emerald membrane laced with pulsing bioluminescent veins, bulbous blisters, and dripping ceiling slime.',

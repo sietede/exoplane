@@ -5,10 +5,11 @@
 export default {
   id: 'cinderfall-drift',
   name: 'Cinderfall Drift',
-  shortKind: 'Ash & Ember Fall',
+  shortKind: 'Moving Ash Plume',
+  dynamic: true,
   accentColor: '#ff6438',
   description:
-    'A haunting, smoky expanse where pale volcanic ash blankets upward-facing rock across every biome like dark snow while warm glowing embers spiral lazily downward. Smoldering cairns vent glowing cinders and armored Ash-Drifters ride the warm thermals.',
+    'A slow-drifting smoky ashfall plume that dusts upward-facing rock across any biome like dark snow while warm glowing embers spiral lazily downward and armored Ash-Drifters ride the warm thermals.',
   rarity: 0.98,
 
   // Sweeping ashfall plumes (~1.2 km to ~3.4 km wide)
@@ -30,7 +31,7 @@ export default {
     emissiveStrength: 1.45,
   },
 
-  floraSuppress: 0.45,
+  floraSuppress: 0.0,
 
   atmosphere: {
     skyZenith: [0.14, 0.12, 0.14],
@@ -71,18 +72,7 @@ export default {
     harmonicShimmer: 0.0,
   },
 
-  props: [
-    {
-      id: 'ashCairn',
-      placement: 'ground',
-      density: 0.22,
-      scaleMin: 0.90,
-      scaleMax: 2.50,
-      colorA: [0.18, 0.16, 0.18],
-      colorB: [1.00, 0.40, 0.10],
-      glow: 2.15,
-    },
-  ],
+  props: [],
 
   ambientEntities: [
     {

@@ -808,7 +808,9 @@ export function buildObjectCatalog() {
     const geometry = analyzeGeometry(handle.cpuData);
     const stats = effectStatsMap.get(eff.id);
     const worldCoverage = stats ? stats.worldShare : 0.05;
-    const rarity = classifyRarity('effect', worldCoverage, [], true);
+    const rarity = eff.dynamic
+      ? { tier: 'Moving Front', code: 'anomaly', score: worldCoverage }
+      : { tier: 'Fixed Anomaly', code: 'anomaly', score: worldCoverage };
 
     // Collect every object ID spawned by this regional effect
     const spawned = [];
@@ -826,7 +828,7 @@ export function buildObjectCatalog() {
       spawned.push({
         id: a.id,
         name: formatObjectName(a.id),
-        role: 'Ambient Phenomenon',
+        role: eff.dynamic ? 'Dynamic Front Ambient' : 'Ambient Phenomenon',
         colorA: a.colorA,
         colorB: a.colorB,
         glow: a.glow ?? 1.8,
@@ -842,6 +844,16 @@ export function buildObjectCatalog() {
         glow: s.glow ?? 2.0,
       });
     }
+    for (const d of (eff.dynamicPhenomena || [])) {
+      spawned.push({
+        id: d.id,
+        name: formatObjectName(d.id),
+        role: 'Dynamic Discharge',
+        colorA: d.colorA,
+        colorB: d.colorB,
+        glow: d.glow ?? 4.5,
+      });
+    }
 
     const colorA = eff.surface.mode > 0 ? eff.surface.colorA : eff.atmosphere.fogColor;
     const colorB = eff.surface.emissiveStrength > 0.05 ? eff.surface.emissiveColor : eff.atmosphere.skyHorizon;
@@ -851,7 +863,7 @@ export function buildObjectCatalog() {
       meshId: handle.meshId,
       name: eff.name,
       category: 'effect',
-      categoryLabel: `Regional Effect · ${eff.shortKind}`,
+      categoryLabel: `${eff.dynamic ? 'Moving Front' : 'Fixed Anomaly'} · ${eff.shortKind}`,
       handle,
       geometry,
       animMode: handle.animMode,
@@ -862,7 +874,7 @@ export function buildObjectCatalog() {
       previewAnimMode: handle.animMode,
       hasStatefulAI: (eff.statefulEntities || []).length > 0,
       habitat: 'biome-independent',
-      placements: ['Biome-Independent', eff.shortKind],
+      placements: ['Biome-Independent', eff.dynamic ? 'Drifting Front' : 'Fixed Anomaly', eff.shortKind],
       biomes: [],
       effects: [],
       hasOnlyEffects: true,
@@ -884,7 +896,10 @@ export function buildObjectCatalog() {
       effectGridMeta: {
         cellMin: EFFECT_CELL_SIZE_MIN,
         cellMax: EFFECT_CELL_SIZE_MAX,
-        occupancy: EFFECT_CELL_OCCUPANCY,
+        occupancy: stats ? stats.layerOccupancy : EFFECT_CELL_OCCUPANCY,
+        isDynamic: Boolean(eff.dynamic),
+        driftSpeedMin: stats ? stats.driftSpeedMin : 0,
+        driftSpeedMax: stats ? stats.driftSpeedMax : 0,
       },
     };
   });

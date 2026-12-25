@@ -43,10 +43,13 @@ export default {
 
   // References into src/props/, src/entities/, and src/structures/
   props: [
-    { id: 'glowFungus',     placement: 'ground',  density: 0.34, scaleMin: 0.8, scaleMax: 2.7, colorA: [0.08, 0.88, 0.82], colorB: [0.82, 0.18, 0.92], glow: 1.75 },
-    { id: 'alienFrond',     placement: 'ground',  density: 0.22, scaleMin: 1.0, scaleMax: 2.8, colorA: [0.05, 0.36, 0.36], colorB: [0.14, 0.72, 0.64], glow: 0.35 },
-    { id: 'sporeVent',      placement: 'ground',  density: 0.08, scaleMin: 1.0, scaleMax: 2.2, colorA: [0.12, 0.20, 0.28], colorB: [0.14, 0.88, 0.82], glow: 1.25 },
-    { id: 'hangingTendril', placement: 'ceiling', density: 0.32, scaleMin: 1.2, scaleMax: 4.0, colorA: [0.14, 0.86, 0.92], colorB: [0.64, 0.24, 0.96], glow: 1.65 },
+    { id: 'glowFungus',     placement: 'ground',  density: 0.44, scaleMin: 0.8,  scaleMax: 2.7, colorA: [0.08, 0.88, 0.82], colorB: [0.82, 0.18, 0.92], glow: 1.75 },
+    { id: 'alienFrond',     placement: 'ground',  density: 0.28, scaleMin: 1.0,  scaleMax: 2.8, colorA: [0.05, 0.36, 0.36], colorB: [0.14, 0.72, 0.64], glow: 0.35 },
+    { id: 'sporeVent',      placement: 'ground',  density: 0.11, scaleMin: 1.0,  scaleMax: 2.2, colorA: [0.12, 0.20, 0.28], colorB: [0.14, 0.88, 0.82], glow: 1.25 },
+    { id: 'hangingTendril', placement: 'ceiling', density: 0.42, scaleMin: 1.2,  scaleMax: 4.0, colorA: [0.14, 0.86, 0.92], colorB: [0.64, 0.24, 0.96], glow: 1.65 },
+    // Rare storm-scarred / geothermal geological formations independent of weather fronts
+    { id: 'voltaicSpire',   placement: 'ground',  density: 0.036, scaleMin: 1.0, scaleMax: 2.8, colorA: [0.14, 0.18, 0.34], colorB: [0.44, 0.88, 1.00], glow: 2.70 },
+    { id: 'ashCairn',       placement: 'ground',  density: 0.042, scaleMin: 0.85, scaleMax: 2.2, colorA: [0.14, 0.14, 0.18], colorB: [0.96, 0.42, 0.14], glow: 2.00 },
   ],
 
   ambientEntities: [

@@ -42,7 +42,7 @@ fn buildColumns(@builtin(global_invocation_id) gid: vec3<u32>) {
   let bl = evalBiomeBlend(wx, wz, seed, biomeCount);
   let tp = blendTerrain(bl);
   let rawMacroH = evalMacroHeightWithParams(wx, wz, tp, seed);
-  let effPack = evalEffectBlendPacked(wx, wz, seed, effectCount);
+  let effPack = evalStaticEffectBlendPacked(wx, wz, seed, effectCount);
 
   let colIdx = gid.x + gid.y * DENSITY_GRID;
   columnCache[colIdx] = ColumnCacheEntry(

@@ -1,4 +1,5 @@
-// Modular Regional Effect Registry, Sparse Rotated 3x3 Anomaly Field Evaluator,
+// Modular Regional Effect Registry, Dual-Layer Anomaly/Front Field Evaluator
+// (Fixed Ground Anomalies + Slow-Drifting Moving Weather/Migration Fronts),
 // GPU Buffer Packer, and Atmosphere / Flight / Audio / Lightning Blenders.
 // To add a new biome-independent effect: create src/effects/<name>.js and add it to REGISTERED_EFFECTS.
 
@@ -12,7 +13,10 @@ import cinderfallDrift from './cinderfall-drift.js';
 import {
   EFFECT_CELL_SIZE_MIN,
   EFFECT_CELL_SIZE_MAX,
-  EFFECT_CELL_OCCUPANCY,
+  STATIC_EFFECT_OCCUPANCY,
+  MOVING_EFFECT_OCCUPANCY,
+  MOVING_DRIFT_SPEED_MIN,
+  MOVING_DRIFT_SPEED_MAX,
 } from '../config.js';
 import { fnv1a32, pcg32, hash2i, hash3i, hashToFloat01, fbm2D } from '../seed.js';
 
@@ -26,6 +30,7 @@ export const REGISTERED_EFFECTS = [
 ].map((e, index) => ({
   ...e,
   index,
+  dynamic: Boolean(e.dynamic),
   idHash: fnv1a32(e.id),
   rarity: e.rarity ?? 1.0,
 }));
@@ -33,6 +38,8 @@ export const REGISTERED_EFFECTS = [
 export const EFFECT_GPU_STRIDE_FLOATS = 24; // 96 bytes (6 x vec4)
 const RULE_GPU_STRIDE_FLOATS = 16;          // 64 bytes (4 x vec4), matches src/biomes/index.js
 const PLACEMENT_MAP = { ground: 0, ceiling: 1, air: 2, submerged: 3, shore: 4 };
+
+const MOVING_LAYER_SEED_XOR = 0x51A9F03D;
 
 // Pack all registered effects + their variable-length prop/ambient rule slices for GPU storage buffers.
 // ruleOffset is the number of biome rules already preceding effect rules in the shared scatterRules buffer.
@@ -68,33 +75,37 @@ export function packEffectsForGpu(meshRegistry, ruleOffset = 0) {
     const propCount = (ruleOffset + rules.length) - propStart;
 
     const ambStart = ruleOffset + rules.length;
-    for (const a of (e.ambientEntities || [])) {
-      const handle = meshRegistry.get(a.id);
-      if (!handle) continue;
-      const isWater = a.habitat === 'water';
-      const tintFromBiomeRock = a.id === 'floatingShard';
-      rules.push({
-        meshId: handle.meshId,
-        placementMode: 2,
-        animMode: handle.animMode,
-        flags: (isWater ? 2 : 1) | (tintFromBiomeRock ? 4 : 0),
-        density: a.density ?? 0.08,
-        scaleMin: a.scaleMin ?? 0.5,
-        scaleMax: a.scaleMax ?? 1.5,
-        glow: a.glow ?? 1.5,
-        colorA: a.colorA ?? [1, 1, 1],
-        colorB: a.colorB ?? [1, 1, 1],
-        speed: a.speed ?? 0.8,
-        orbitRadius: a.orbitRadius ?? 8.0,
-      });
+    // Only static anomalies bake ambient entities into terrain chunks; moving fronts spawn ambient life dynamically.
+    if (!e.dynamic) {
+      for (const a of (e.ambientEntities || [])) {
+        const handle = meshRegistry.get(a.id);
+        if (!handle) continue;
+        const isWater = a.habitat === 'water';
+        const tintFromBiomeRock = a.id === 'floatingShard';
+        rules.push({
+          meshId: handle.meshId,
+          placementMode: 2,
+          animMode: handle.animMode,
+          flags: (isWater ? 2 : 1) | (tintFromBiomeRock ? 4 : 0),
+          density: a.density ?? 0.08,
+          scaleMin: a.scaleMin ?? 0.5,
+          scaleMax: a.scaleMax ?? 1.5,
+          glow: a.glow ?? 1.5,
+          colorA: a.colorA ?? [1, 1, 1],
+          colorB: a.colorB ?? [1, 1, 1],
+          speed: a.speed ?? 0.8,
+          orbitRadius: a.orbitRadius ?? 8.0,
+        });
+      }
     }
     const ambCount = (ruleOffset + rules.length) - ambStart;
 
     const o = i * EFFECT_GPU_STRIDE_FLOATS;
     // meta0: vec4<u32>
+    // z packs propCount (low 16 bits) | (isDynamic << 16)
     u32[o + 0] = e.idHash >>> 0;
     u32[o + 1] = propStart >>> 0;
-    u32[o + 2] = propCount >>> 0;
+    u32[o + 2] = ((propCount & 0xFFFF) | ((e.dynamic ? 1 : 0) << 16)) >>> 0;
     u32[o + 3] = ((ambStart & 0xFFFF) | ((ambCount & 0xFFFF) << 16)) >>> 0;
 
     // spatial: vec4<f32>
@@ -163,13 +174,31 @@ export function packEffectsForGpu(meshRegistry, ruleOffset = 0) {
   };
 }
 
-// Rendezvous Hashing effect pick for cell (cx, cz): exact CPU mirror of WGSL pickCellEffect()
-export function pickCellEffect(cx, cz, seed) {
-  let bestIdx = 0;
+// Deterministic per-seed planetary trade-wind drift vector for moving weather/migration fronts
+// (exact CPU mirror of WGSL evalMovingDriftVelocity)
+export function evalMovingDriftVelocity(seed) {
+  const s = seed >>> 0;
+  const angle = hashToFloat01(pcg32((s ^ 0x4F2A91E7) >>> 0)) * 6.2831853;
+  const speed =
+    MOVING_DRIFT_SPEED_MIN +
+    hashToFloat01(pcg32((s ^ 0x8B5C31D9) >>> 0)) * (MOVING_DRIFT_SPEED_MAX - MOVING_DRIFT_SPEED_MIN);
+  return {
+    vx: Math.cos(angle) * speed,
+    vz: Math.sin(angle) * speed,
+    speed,
+    angle,
+  };
+}
+
+// Rendezvous Hashing effect pick for cell (cx, cz) filtered by static vs moving layer
+// (exact CPU mirror of WGSL pickCellEffectLayer)
+export function pickCellEffect(cx, cz, layerSeed, wantDynamic = false) {
+  let bestIdx = -1;
   let bestScore = -1.0;
-  const pickSeed = ((seed >>> 0) ^ 0x91E3C42D) >>> 0;
+  const pickSeed = ((layerSeed >>> 0) ^ 0x91E3C42D) >>> 0;
   for (let i = 0; i < REGISTERED_EFFECTS.length; i++) {
     const eff = REGISTERED_EFFECTS[i];
+    if (eff.dynamic !== wantDynamic) continue;
     const h = hash3i(cx, cz, eff.idHash | 0, pickSeed);
     const score = hashToFloat01(h) * eff.rarity;
     if (score > bestScore) {
@@ -180,39 +209,51 @@ export function pickCellEffect(cx, cz, seed) {
   return bestIdx;
 }
 
-// Deterministic per-seed anomaly cell spacing (unaligned with biome cell size)
-export function evalEffectCellSize(seed) {
-  const h = pcg32(((seed >>> 0) ^ 0xA10A77E1) >>> 0);
+// Deterministic per-seed cell spacing (unaligned with biome cell size)
+export function evalEffectCellSize(layerSeed) {
+  const h = pcg32(((layerSeed >>> 0) ^ 0xA10A77E1) >>> 0);
   return EFFECT_CELL_SIZE_MIN + hashToFloat01(h) * (EFFECT_CELL_SIZE_MAX - EFFECT_CELL_SIZE_MIN);
 }
 
 // Deterministic per-seed coordinate frame rotation (~27..69 deg) to break all axis alignment with biomes
-export function evalEffectRotAngle(seed) {
-  const h = pcg32(((seed >>> 0) ^ 0x3C9D1F5A) >>> 0);
+export function evalEffectRotAngle(layerSeed) {
+  const h = pcg32(((layerSeed >>> 0) ^ 0x3C9D1F5A) >>> 0);
   return 0.48 + hashToFloat01(h) * 0.72;
 }
 
-// Sparse Rotated & Domain-Warped 3x3 Anomaly Field Evaluator (exact CPU mirror of WGSL evalEffectBlend).
-// Seam-free C1 compact-support blobs up to 1.15 * cellSize radius; adjacent same-effect cells fuse smoothly.
-export function evalEffectBlend(wx, wz, seed) {
+// Shared sparse rotated & domain-warped 3x3 field evaluator for either the Static Anomaly layer
+// or the Slow-Drifting Moving Front layer (exact CPU mirror of WGSL evalEffectLayerPacked).
+function evalEffectLayer(wx, wz, seed, time, wantDynamic) {
   if (REGISTERED_EFFECTS.length === 0) {
     return { e0: -1, w0: 0, e1: -1, w1: 0, dirX: 1, dirZ: 0, cellHash: 0 };
   }
 
-  const s = seed >>> 0;
-  const cellSize = evalEffectCellSize(s);
-  const rotAng = evalEffectRotAngle(s);
+  const baseSeed = seed >>> 0;
+  const layerSeed = wantDynamic ? ((baseSeed ^ MOVING_LAYER_SEED_XOR) >>> 0) : baseSeed;
+  const cellSize = evalEffectCellSize(layerSeed);
+  const rotAng = evalEffectRotAngle(layerSeed);
   const cA = Math.cos(rotAng);
   const sA = Math.sin(rotAng);
 
-  // Rotate and offset away from biome lattice
-  const rx = wx * cA - wz * sA + 1731.3;
-  const rz = wx * sA + wz * cA - 2419.7;
+  let ax = wx;
+  let az = wz;
+  let driftAngle = 0.0;
+  if (wantDynamic) {
+    const drift = evalMovingDriftVelocity(baseSeed);
+    ax = wx - drift.vx * time;
+    az = wz - drift.vz * time;
+    driftAngle = drift.angle;
+  }
+
+  const offX = wantDynamic ? -3117.9 : 1731.3;
+  const offZ = wantDynamic ? 1943.5 : -2419.7;
+  const rx = ax * cA - az * sA + offX;
+  const rz = ax * sA + az * cA + offZ;
 
   const warpFreq = 0.34 / cellSize;
   const warpAmp = 0.34 * cellSize;
-  const px = rx + fbm2D(rx * warpFreq, rz * warpFreq, (s ^ 0x62C49A13) >>> 0, 2) * warpAmp;
-  const pz = rz + fbm2D(rx * warpFreq - 27.4, rz * warpFreq + 41.9, (s ^ 0x4E81D37B) >>> 0, 2) * warpAmp;
+  const px = rx + fbm2D(rx * warpFreq, rz * warpFreq, (layerSeed ^ 0x62C49A13) >>> 0, 2) * warpAmp;
+  const pz = rz + fbm2D(rx * warpFreq - 27.4, rz * warpFreq + 41.9, (layerSeed ^ 0x4E81D37B) >>> 0, 2) * warpAmp;
 
   const gx = Math.floor(px / cellSize);
   const gz = Math.floor(pz / cellSize);
@@ -225,20 +266,22 @@ export function evalEffectBlend(wx, wz, seed) {
   const hashes = [0, 0, 0, 0];
   let used = 0;
 
-  const occSeed = (s ^ 0x7A2F5B19) >>> 0;
-  const xSeed = (s ^ 0x1B3D5F79) >>> 0;
-  const zSeed = (s ^ 0x2C4E608A) >>> 0;
-  const rSeed = (s ^ 0x5D7F91AB) >>> 0;
-  const hSeed = (s ^ 0x8E10B3CD) >>> 0;
+  const occupancy = wantDynamic ? MOVING_EFFECT_OCCUPANCY : STATIC_EFFECT_OCCUPANCY;
+  const occSeed = (layerSeed ^ 0x7A2F5B19) >>> 0;
+  const xSeed = (layerSeed ^ 0x1B3D5F79) >>> 0;
+  const zSeed = (layerSeed ^ 0x2C4E608A) >>> 0;
+  const rSeed = (layerSeed ^ 0x5D7F91AB) >>> 0;
+  const hSeed = (layerSeed ^ 0x8E10B3CD) >>> 0;
 
   for (let dz = -1; dz <= 1; dz++) {
     for (let dx = -1; dx <= 1; dx++) {
       const cx = gx + dx;
       const cz = gz + dz;
       const occ = hashToFloat01(hash2i(cx, cz, occSeed));
-      if (occ >= EFFECT_CELL_OCCUPANCY) continue;
+      if (occ >= occupancy) continue;
 
-      const ei = pickCellEffect(cx, cz, s);
+      const ei = pickCellEffect(cx, cz, layerSeed, wantDynamic);
+      if (ei < 0) continue;
       const eff = REGISTERED_EFFECTS[ei];
 
       const hX = hash2i(cx, cz, xSeed);
@@ -254,7 +297,9 @@ export function evalEffectBlend(wx, wz, seed) {
       const scaleMax = Math.min(1.15, eff.spatial.scaleMax);
       const rad = (scaleMin + (scaleMax - scaleMin) * rT) * cellSize;
 
-      const headAng = hashToFloat01(hH) * 6.2831853;
+      const headAng = wantDynamic
+        ? (driftAngle + rotAng) + (hashToFloat01(hH) - 0.5) * 1.05
+        : hashToFloat01(hH) * 6.2831853;
       const cH = Math.cos(headAng);
       const sH = Math.sin(headAng);
 
@@ -309,7 +354,6 @@ export function evalEffectBlend(wx, wz, seed) {
     }
   }
 
-  // Sort descending by weight
   for (let i = 0; i < used - 1; i++) {
     for (let j = i + 1; j < used; j++) {
       if (ws[j] > ws[i]) {
@@ -330,6 +374,47 @@ export function evalEffectBlend(wx, wz, seed) {
     dirX: used > 0 ? dirXs[0] : 1.0,
     dirZ: used > 0 ? dirZs[0] : 0.0,
     cellHash: used > 0 ? hashes[0] : 0,
+  };
+}
+
+export function evalStaticEffectBlend(wx, wz, seed) {
+  return evalEffectLayer(wx, wz, seed, 0.0, false);
+}
+
+export function evalMovingEffectBlend(wx, wz, seed, time = 0.0) {
+  return evalEffectLayer(wx, wz, seed, time, true);
+}
+
+// Combined Dual-Layer Evaluator: merges Fixed Regional Anomalies + Slow-Drifting Moving Fronts
+// so moving storms can sweep seamlessly over any biome OR over fixed anomalies like Ichor Bloom.
+export function evalEffectBlend(wx, wz, seed, time = 0.0) {
+  const st = evalEffectLayer(wx, wz, seed, 0.0, false);
+  const mv = evalEffectLayer(wx, wz, seed, time, true);
+
+  const items = [];
+  if (mv.e0 >= 0 && mv.w0 > 0.001) items.push({ id: mv.e0, w: mv.w0, dirX: mv.dirX, dirZ: mv.dirZ, hash: mv.cellHash, dynamic: true });
+  if (mv.e1 >= 0 && mv.w1 > 0.001) items.push({ id: mv.e1, w: mv.w1, dirX: mv.dirX, dirZ: mv.dirZ, hash: mv.cellHash, dynamic: true });
+  if (st.e0 >= 0 && st.w0 > 0.001) items.push({ id: st.e0, w: st.w0, dirX: st.dirX, dirZ: st.dirZ, hash: st.cellHash, dynamic: false });
+  if (st.e1 >= 0 && st.w1 > 0.001) items.push({ id: st.e1, w: st.w1, dirX: st.dirX, dirZ: st.dirZ, hash: st.cellHash, dynamic: false });
+
+  items.sort((a, b) => b.w - a.w);
+
+  // Prefer the dominant moving front's heading & lightning cellHash whenever a moving front is active
+  const hasMov = mv.e0 >= 0 && mv.w0 > 0.001;
+  return {
+    e0: items.length > 0 ? items[0].id : -1,
+    w0: items.length > 0 ? items[0].w : 0.0,
+    e1: items.length > 1 ? items[1].id : -1,
+    w1: items.length > 1 ? items[1].w : 0.0,
+    dirX: hasMov ? mv.dirX : (st.e0 >= 0 ? st.dirX : 1.0),
+    dirZ: hasMov ? mv.dirZ : (st.e0 >= 0 ? st.dirZ : 0.0),
+    cellHash: hasMov ? mv.cellHash : (st.e0 >= 0 ? st.cellHash : 0),
+    movingE0: mv.e0,
+    movingW0: mv.w0,
+    movingE1: mv.e1,
+    movingW1: mv.w1,
+    staticE0: st.e0,
+    staticW0: st.w0,
   };
 }
 
@@ -361,151 +446,181 @@ const EFFECT_BEACON_HEIGHTS = {
   'cinderfall-drift': [520.0, 190.0],
 };
 
-// Scan a 7x7 lattice of biome-independent effect cells around (wx, wz) to locate distant
-// sky-reaching storms & anomalies up to ~4.2 km away (view-aware selection, sorted farthest-to-nearest).
-export function gatherDistantEffects(wx, wz, seed, time, fwdX = 0.0, fwdZ = 0.0, maxRange = 4200.0) {
+// Scan 7x7 lattices of BOTH Fixed Regional Anomalies and Slow-Drifting Moving Fronts around (wx, wz)
+// to locate distant sky-reaching storms & anomalies up to ~4.2 km away (view-aware, sorted farthest-to-nearest).
+// Optional outMeta receives { anyMovingNearTerrain: boolean } for fast GPU terrain shader branching.
+export function gatherDistantEffects(
+  wx, wz, seed, time, fwdX = 0.0, fwdZ = 0.0, maxRange = 4200.0, terrainCheckRange = 650.0, outMeta = null
+) {
+  if (outMeta) outMeta.anyMovingNearTerrain = false;
   if (REGISTERED_EFFECTS.length === 0) return [];
 
-  const s = seed >>> 0;
-  const cellSize = evalEffectCellSize(s);
-  const rotAng = evalEffectRotAngle(s);
-  const cA = Math.cos(rotAng);
-  const sA = Math.sin(rotAng);
-
-  const rx = wx * cA - wz * sA + 1731.3;
-  const rz = wx * sA + wz * cA - 2419.7;
-
-  const warpFreq = 0.34 / cellSize;
-  const warpAmp = 0.34 * cellSize;
-  const wSeedX = (s ^ 0x62C49A13) >>> 0;
-  const wSeedZ = (s ^ 0x4E81D37B) >>> 0;
-  const px = rx + fbm2D(rx * warpFreq, rz * warpFreq, wSeedX, 2) * warpAmp;
-  const pz = rz + fbm2D(rx * warpFreq - 27.4, rz * warpFreq + 41.9, wSeedZ, 2) * warpAmp;
-
-  const gx = Math.floor(px / cellSize);
-  const gz = Math.floor(pz / cellSize);
+  const baseSeed = seed >>> 0;
+  const drift = evalMovingDriftVelocity(baseSeed);
 
   const fwdLen = Math.hypot(fwdX, fwdZ);
   const hasFwd = fwdLen > 1e-3;
   const nFwdX = hasFwd ? fwdX / fwdLen : 0.0;
   const nFwdZ = hasFwd ? fwdZ / fwdLen : 0.0;
 
-  const occSeed = (s ^ 0x7A2F5B19) >>> 0;
-  const xSeed = (s ^ 0x1B3D5F79) >>> 0;
-  const zSeed = (s ^ 0x2C4E608A) >>> 0;
-  const rSeed = (s ^ 0x5D7F91AB) >>> 0;
-  const hSeed = (s ^ 0x8E10B3CD) >>> 0;
-
   const candidates = [];
 
-  for (let dz = -3; dz <= 3; dz++) {
-    for (let dx = -3; dx <= 3; dx++) {
-      const cx = gx + dx;
-      const cz = gz + dz;
-      const occ = hashToFloat01(hash2i(cx, cz, occSeed));
-      if (occ >= EFFECT_CELL_OCCUPANCY) continue;
+  const scanLayer = (wantDynamic) => {
+    const layerSeed = wantDynamic ? ((baseSeed ^ MOVING_LAYER_SEED_XOR) >>> 0) : baseSeed;
+    const cellSize = evalEffectCellSize(layerSeed);
+    const rotAng = evalEffectRotAngle(layerSeed);
+    const cA = Math.cos(rotAng);
+    const sA = Math.sin(rotAng);
 
-      const ei = pickCellEffect(cx, cz, s);
-      const eff = REGISTERED_EFFECTS[ei];
+    const driftOffX = wantDynamic ? drift.vx * time : 0.0;
+    const driftOffZ = wantDynamic ? drift.vz * time : 0.0;
+    const ax = wx - driftOffX;
+    const az = wz - driftOffZ;
 
-      const hX = hash2i(cx, cz, xSeed);
-      const hZ = hash2i(cx, cz, zSeed);
-      const hR = hash2i(cx, cz, rSeed);
-      const hH = hash2i(cx, cz, hSeed);
+    const offX = wantDynamic ? -3117.9 : 1731.3;
+    const offZ = wantDynamic ? 1943.5 : -2419.7;
+    const rx = ax * cA - az * sA + offX;
+    const rz = ax * sA + az * cA + offZ;
 
-      const sx = (cx + 0.20 + 0.60 * hashToFloat01(hX)) * cellSize;
-      const sz = (cz + 0.20 + 0.60 * hashToFloat01(hZ)) * cellSize;
+    const warpFreq = 0.34 / cellSize;
+    const warpAmp = 0.34 * cellSize;
+    const wSeedX = (layerSeed ^ 0x62C49A13) >>> 0;
+    const wSeedZ = (layerSeed ^ 0x4E81D37B) >>> 0;
+    const px = rx + fbm2D(rx * warpFreq, rz * warpFreq, wSeedX, 2) * warpAmp;
+    const pz = rz + fbm2D(rx * warpFreq - 27.4, rz * warpFreq + 41.9, wSeedZ, 2) * warpAmp;
 
-      const rT = Math.pow(hashToFloat01(hR), 1.65);
-      const scaleMin = eff.spatial.scaleMin;
-      const scaleMax = Math.min(1.15, eff.spatial.scaleMax);
-      const rad = (scaleMin + (scaleMax - scaleMin) * rT) * cellSize;
-      const aspect = Math.max(1.0, eff.spatial.aspectRatio ?? 1.0);
-      const coreFrac = eff.spatial.coreFrac ?? 0.42;
+    const gx = Math.floor(px / cellSize);
+    const gz = Math.floor(pz / cellSize);
 
-      const headAng = hashToFloat01(hH) * 6.2831853;
-      const cH = Math.cos(headAng);
-      const sH = Math.sin(headAng);
+    const occupancy = wantDynamic ? MOVING_EFFECT_OCCUPANCY : STATIC_EFFECT_OCCUPANCY;
+    const occSeed = (layerSeed ^ 0x7A2F5B19) >>> 0;
+    const xSeed = (layerSeed ^ 0x1B3D5F79) >>> 0;
+    const zSeed = (layerSeed ^ 0x2C4E608A) >>> 0;
+    const rSeed = (layerSeed ^ 0x5D7F91AB) >>> 0;
+    const hSeed = (layerSeed ^ 0x8E10B3CD) >>> 0;
 
-      // Exact local cell weight at player position (matches evalEffectBlend for seamless entry fade)
-      const ddxP = px - sx;
-      const ddzP = pz - sz;
-      const alongP = ddxP * cH + ddzP * sH;
-      const acrossP = (-ddxP * sH + ddzP * cH) * aspect;
-      const distWarped = Math.hypot(alongP, acrossP);
-      let localCellW = 0.0;
-      if (distWarped < rad) {
-        const edgeW = Math.max(rad * (1.0 - coreFrac), 1.0);
-        const tW = Math.min(1.0, Math.max(0.0, (rad - distWarped) / edgeW));
-        localCellW = tW * tW * (3.0 - 2.0 * tW);
+    for (let dz = -3; dz <= 3; dz++) {
+      for (let dx = -3; dx <= 3; dx++) {
+        const cx = gx + dx;
+        const cz = gz + dz;
+        const occ = hashToFloat01(hash2i(cx, cz, occSeed));
+        if (occ >= occupancy) continue;
+
+        const ei = pickCellEffect(cx, cz, layerSeed, wantDynamic);
+        if (ei < 0) continue;
+        const eff = REGISTERED_EFFECTS[ei];
+
+        const hX = hash2i(cx, cz, xSeed);
+        const hZ = hash2i(cx, cz, zSeed);
+        const hR = hash2i(cx, cz, rSeed);
+        const hH = hash2i(cx, cz, hSeed);
+
+        const sx = (cx + 0.20 + 0.60 * hashToFloat01(hX)) * cellSize;
+        const sz = (cz + 0.20 + 0.60 * hashToFloat01(hZ)) * cellSize;
+
+        const rT = Math.pow(hashToFloat01(hR), 1.65);
+        const scaleMin = eff.spatial.scaleMin;
+        const scaleMax = Math.min(1.15, eff.spatial.scaleMax);
+        const rad = (scaleMin + (scaleMax - scaleMin) * rT) * cellSize;
+        const aspect = Math.max(1.0, eff.spatial.aspectRatio ?? 1.0);
+        const coreFrac = eff.spatial.coreFrac ?? 0.42;
+
+        const headAng = wantDynamic
+          ? (drift.angle + rotAng) + (hashToFloat01(hH) - 0.5) * 1.05
+          : hashToFloat01(hH) * 6.2831853;
+        const cH = Math.cos(headAng);
+        const sH = Math.sin(headAng);
+
+        // Exact local cell weight at player position (matches evalEffectLayer for seamless entry fade)
+        const ddxP = px - sx;
+        const ddzP = pz - sz;
+        const alongP = ddxP * cH + ddzP * sH;
+        const acrossP = (-ddxP * sH + ddzP * cH) * aspect;
+        const distWarped = Math.hypot(alongP, acrossP);
+        let localCellW = 0.0;
+        if (distWarped < rad) {
+          const edgeW = Math.max(rad * (1.0 - coreFrac), 1.0);
+          const tW = Math.min(1.0, Math.max(0.0, (rad - distWarped) / edgeW));
+          localCellW = tW * tW * (3.0 - 2.0 * tW);
+        }
+
+        // 4-step damped fixed-point warp inversion recovers world XZ center accurately
+        let rxEst = sx;
+        let rzEst = sz;
+        for (let it = 0; it < 4; it++) {
+          const wxOff = fbm2D(rxEst * warpFreq, rzEst * warpFreq, wSeedX, 2) * warpAmp;
+          const wzOff = fbm2D(rxEst * warpFreq - 27.4, rzEst * warpFreq + 41.9, wSeedZ, 2) * warpAmp;
+          rxEst = rxEst * 0.25 + (sx - wxOff) * 0.75;
+          rzEst = rzEst * 0.25 + (sz - wzOff) * 0.75;
+        }
+        const ux = rxEst - offX;
+        const uz = rzEst - offZ;
+        const centerWX = (ux * cA + uz * sA) + driftOffX;
+        const centerWZ = (-ux * sA + uz * cA) + driftOffZ;
+
+        const relX = centerWX - wx;
+        const relZ = centerWZ - wz;
+        const centerDist = Math.hypot(relX, relZ);
+
+        // Rotate cell heading back into world XZ space
+        const wDirX = cH * cA + sH * sA;
+        const wDirZ = -cH * sA + sH * cA;
+
+        // Exact elliptical boundary distance (respects aspectRatio for elongated corridors like Astral Migration)
+        const alongW = (-relX) * wDirX + (-relZ) * wDirZ;
+        const acrossW = ((-relX) * (-wDirZ) + (-relZ) * wDirX) * aspect;
+        const qEllip = Math.hypot(alongW, acrossW) / Math.max(rad, 1.0);
+        const edgeDist = qEllip <= 1.0 ? 0.0 : (1.0 - 1.0 / qEllip) * centerDist;
+
+        // Track whether ANY moving front with surface overlay touches rendered terrain (even behind camera)
+        if (wantDynamic && outMeta && eff.surface.mode > 0 && (localCellW > 0.001 || edgeDist < terrainCheckRange)) {
+          outMeta.anyMovingNearTerrain = true;
+        }
+
+        if (localCellW >= 0.94) continue;
+        if (edgeDist > maxRange) continue;
+
+        // Cull cells strictly behind the camera frustum (with generous angular margin) so slots never waste on rear cells
+        if (hasFwd && centerDist > rad * 1.15) {
+          const cosAng = (relX * nFwdX + relZ * nFwdZ) / centerDist;
+          const angMargin = Math.min(0.95, (rad * 1.15) / centerDist);
+          if (cosAng < -0.35 - angMargin) continue;
+        }
+
+        // Per-cell distant storm pulse (lightning flashes for Voltaic Squalls, harmonic shimmer for others)
+        let pulse = 0.0;
+        if (eff.id === 'voltaic-squall') {
+          const fA = evalVoltaicFlash(time, hR, 1.0);
+          const fB = evalVoltaicFlash(time * 1.37 + 11.3, (hR ^ 0x4C11A537) >>> 0, 0.78);
+          pulse = Math.min(1.0, Math.max(fA, fB));
+        } else {
+          pulse = 0.5 + 0.5 * Math.sin(time * 0.75 + hashToFloat01(hH) * 6.2831853);
+        }
+
+        const [baseH, extraH] = EFFECT_BEACON_HEIGHTS[eff.id] || [520.0, 180.0];
+        candidates.push({
+          effectIndex: ei,
+          isDynamic: wantDynamic,
+          relX,
+          relZ,
+          radius: rad,
+          dirX: wDirX,
+          dirZ: wDirZ,
+          localCellW,
+          pulse,
+          topHeight: baseH + extraH * rT,
+          coreFrac,
+          aspectRatio: aspect,
+          seedPhase: hashToFloat01(hR ^ hH) * 6.2831853,
+          centerDist,
+          edgeDist,
+        });
       }
-      if (localCellW >= 0.94) continue;
-
-      // 4-step damped fixed-point warp inversion recovers world XZ center accurately
-      let rxEst = sx;
-      let rzEst = sz;
-      for (let it = 0; it < 4; it++) {
-        const wxOff = fbm2D(rxEst * warpFreq, rzEst * warpFreq, wSeedX, 2) * warpAmp;
-        const wzOff = fbm2D(rxEst * warpFreq - 27.4, rzEst * warpFreq + 41.9, wSeedZ, 2) * warpAmp;
-        rxEst = rxEst * 0.25 + (sx - wxOff) * 0.75;
-        rzEst = rzEst * 0.25 + (sz - wzOff) * 0.75;
-      }
-      const ux = rxEst - 1731.3;
-      const uz = rzEst + 2419.7;
-      const centerWX = ux * cA + uz * sA;
-      const centerWZ = -ux * sA + uz * cA;
-
-      const relX = centerWX - wx;
-      const relZ = centerWZ - wz;
-      const centerDist = Math.hypot(relX, relZ);
-
-      // Rotate cell heading back into world XZ space
-      const wDirX = cH * cA + sH * sA;
-      const wDirZ = -cH * sA + sH * cA;
-
-      // Exact elliptical boundary distance (respects aspectRatio for elongated corridors like Astral Migration)
-      const alongW = (-relX) * wDirX + (-relZ) * wDirZ;
-      const acrossW = ((-relX) * (-wDirZ) + (-relZ) * wDirX) * aspect;
-      const qEllip = Math.hypot(alongW, acrossW) / Math.max(rad, 1.0);
-      const edgeDist = qEllip <= 1.0 ? 0.0 : (1.0 - 1.0 / qEllip) * centerDist;
-      if (edgeDist > maxRange) continue;
-
-      // Cull cells strictly behind the camera frustum (with generous angular margin) so slots never waste on rear cells
-      if (hasFwd && centerDist > rad * 1.15) {
-        const cosAng = (relX * nFwdX + relZ * nFwdZ) / centerDist;
-        const angMargin = Math.min(0.95, (rad * 1.15) / centerDist);
-        if (cosAng < -0.35 - angMargin) continue;
-      }
-
-      // Per-cell distant storm pulse (lightning flashes for Voltaic Squalls, harmonic shimmer for others)
-      let pulse = 0.0;
-      if (eff.id === 'voltaic-squall') {
-        const fA = evalVoltaicFlash(time, hR, 1.0);
-        const fB = evalVoltaicFlash(time * 1.37 + 11.3, (hR ^ 0x4C11A537) >>> 0, 0.78);
-        pulse = Math.min(1.0, Math.max(fA, fB));
-      } else {
-        pulse = 0.5 + 0.5 * Math.sin(time * 0.75 + hashToFloat01(hH) * 6.2831853);
-      }
-
-      const [baseH, extraH] = EFFECT_BEACON_HEIGHTS[eff.id] || [520.0, 180.0];
-      candidates.push({
-        effectIndex: ei,
-        relX,
-        relZ,
-        radius: rad,
-        dirX: wDirX,
-        dirZ: wDirZ,
-        localCellW,
-        pulse,
-        topHeight: baseH + extraH * rT,
-        coreFrac,
-        aspectRatio: aspect,
-        seedPhase: hashToFloat01(hR ^ hH) * 6.2831853,
-        centerDist,
-        edgeDist,
-      });
     }
-  }
+  };
+
+  scanLayer(false);
+  scanLayer(true);
 
   if (candidates.length === 0) return [];
 
@@ -516,7 +631,7 @@ export function gatherDistantEffects(wx, wz, seed, time, fwdX = 0.0, fwdZ = 0.0,
   return selected;
 }
 
-// Pack gathered distant effects into the 304-byte GPU uniform buffer (DistantEffectsUniforms)
+// Pack gathered distant effects into the 400-byte GPU uniform buffer (DistantEffectsUniforms)
 export function packDistantEffectsBuffer(items, daylight, nightVis, baseFogEnd, f32) {
   const count = Math.min(MAX_DISTANT_EFFECTS, items.length);
   f32[0] = count;
@@ -704,68 +819,74 @@ export function evaluateActiveEffects(effectBlend, baseAtm, time, daylight = 1.0
 }
 
 // Compute analytical Rendezvous Hashing win probability + expected world coverage for each effect
-// (used by the Object Catalog viewer to report accurate rarity & world coverage).
+// within its own layer (Fixed Regional Anomalies vs Slow-Drifting Moving Fronts).
 export function computeEffectWorldStats(effects = REGISTERED_EFFECTS) {
   const stats = new Map();
   if (effects.length === 0) return stats;
 
-  // Step 1: exact Rendezvous Hashing win share among active cells
-  const winShares = new Map();
-  if (effects.length === 1) {
-    winShares.set(effects[0].id, 1.0);
-  } else {
-    const steps = 240;
-    let total = 0;
-    for (let i = 0; i < effects.length; i++) {
-      const ri = Math.max(1e-6, effects[i].rarity ?? 1.0);
-      const h = ri / steps;
-      let sum = 0;
-      for (let s = 0; s <= steps; s++) {
-        const t = s * h;
-        let prod = 1.0;
-        for (let j = 0; j < effects.length; j++) {
-          if (j === i) continue;
-          const rj = Math.max(1e-6, effects[j].rarity ?? 1.0);
-          const p = t / rj;
-          prod *= p < 1.0 ? p : 1.0;
-        }
-        const weight = (s === 0 || s === steps) ? 1 : (s % 2 === 1 ? 4 : 2);
-        sum += weight * prod;
-      }
-      const prob = (sum * h / 3.0) / ri;
-      winShares.set(effects[i].id, prob);
-      total += prob;
-    }
-    if (total > 0) {
-      for (const [k, v] of winShares.entries()) winShares.set(k, v / total);
-    }
-  }
-
-  // Step 2: combine occupancy, Rendezvous share, and expected ellipse area E[pi * R^2 / aspect]
-  // For R = sMin + (sMax - sMin) * U^1.65: E[U^1.65] = 1/2.65, E[U^3.3] = 1/4.3
   const eu1 = 1.0 / 2.65;
   const eu2 = 1.0 / 4.30;
   const avgCellSize = (EFFECT_CELL_SIZE_MIN + EFFECT_CELL_SIZE_MAX) * 0.5;
 
-  for (const e of effects) {
-    const sMin = e.spatial.scaleMin;
-    const sMax = Math.min(1.15, e.spatial.scaleMax);
-    const span = sMax - sMin;
-    const aspect = Math.max(1.0, e.spatial.aspectRatio ?? 1.0);
-    const eR2 = sMin * sMin + 2.0 * sMin * span * eu1 + span * span * eu2;
-    const areaInCells = (Math.PI * eR2) / aspect;
-    const cellProb = EFFECT_CELL_OCCUPANCY * (winShares.get(e.id) ?? 0);
-    // Poisson overlap-adjusted planetary surface coverage for this effect
-    const worldShare = 1.0 - Math.exp(-cellProb * areaInCells);
-    stats.set(e.id, {
-      winShare: winShares.get(e.id) ?? 0,
-      worldShare,
-      minDiameterMeters: 2.0 * sMin * EFFECT_CELL_SIZE_MIN,
-      maxDiameterMeters: 2.0 * sMax * EFFECT_CELL_SIZE_MAX,
-      avgDiameterMeters: 2.0 * (sMin + span * eu1) * avgCellSize,
-      avgWidthMeters: (2.0 * (sMin + span * eu1) * avgCellSize) / aspect,
-      aspectRatio: aspect,
-    });
-  }
+  const computeGroup = (group, occupancy, isDynamic) => {
+    if (group.length === 0) return;
+    const winShares = new Map();
+    if (group.length === 1) {
+      winShares.set(group[0].id, 1.0);
+    } else {
+      const steps = 240;
+      let total = 0;
+      for (let i = 0; i < group.length; i++) {
+        const ri = Math.max(1e-6, group[i].rarity ?? 1.0);
+        const h = ri / steps;
+        let sum = 0;
+        for (let s = 0; s <= steps; s++) {
+          const t = s * h;
+          let prod = 1.0;
+          for (let j = 0; j < group.length; j++) {
+            if (j === i) continue;
+            const rj = Math.max(1e-6, group[j].rarity ?? 1.0);
+            const p = t / rj;
+            prod *= p < 1.0 ? p : 1.0;
+          }
+          const weight = (s === 0 || s === steps) ? 1 : (s % 2 === 1 ? 4 : 2);
+          sum += weight * prod;
+        }
+        const prob = (sum * h / 3.0) / ri;
+        winShares.set(group[i].id, prob);
+        total += prob;
+      }
+      if (total > 0) {
+        for (const [k, v] of winShares.entries()) winShares.set(k, v / total);
+      }
+    }
+
+    for (const e of group) {
+      const sMin = e.spatial.scaleMin;
+      const sMax = Math.min(1.15, e.spatial.scaleMax);
+      const span = sMax - sMin;
+      const aspect = Math.max(1.0, e.spatial.aspectRatio ?? 1.0);
+      const eR2 = sMin * sMin + 2.0 * sMin * span * eu1 + span * span * eu2;
+      const areaInCells = (Math.PI * eR2) / aspect;
+      const cellProb = occupancy * (winShares.get(e.id) ?? 0);
+      const worldShare = 1.0 - Math.exp(-cellProb * areaInCells);
+      stats.set(e.id, {
+        isDynamic,
+        layerOccupancy: occupancy,
+        driftSpeedMin: isDynamic ? MOVING_DRIFT_SPEED_MIN : 0.0,
+        driftSpeedMax: isDynamic ? MOVING_DRIFT_SPEED_MAX : 0.0,
+        winShare: winShares.get(e.id) ?? 0,
+        worldShare,
+        minDiameterMeters: 2.0 * sMin * EFFECT_CELL_SIZE_MIN,
+        maxDiameterMeters: 2.0 * sMax * EFFECT_CELL_SIZE_MAX,
+        avgDiameterMeters: 2.0 * (sMin + span * eu1) * avgCellSize,
+        avgWidthMeters: (2.0 * (sMin + span * eu1) * avgCellSize) / aspect,
+        aspectRatio: aspect,
+      });
+    }
+  };
+
+  computeGroup(effects.filter((e) => !e.dynamic), STATIC_EFFECT_OCCUPANCY, false);
+  computeGroup(effects.filter((e) => e.dynamic), MOVING_EFFECT_OCCUPANCY, true);
   return stats;
 }

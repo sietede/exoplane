@@ -123,9 +123,9 @@ fn scatterProps(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (chosenEffP1 > 0u && chosenEffW > 0.05) {
       let eff = effects[min(chosenEffP1 - 1u, effectCount - 1u)];
 
-      // 0a. Effect Surface Props (ichor blisters, dripping slime, ash cairns, voltaic spires)
+      // 0a. Fixed Anomaly Surface Props (ichor blisters, dripping slime)
       let epStart = eff.meta0.y;
-      let epCount = eff.meta0.z;
+      let epCount = eff.meta0.z & 0xFFFFu;
       if ((wantGround || wantCeil) && epCount > 0u) {
         let rulePick = epStart + (pcg32(hEff ^ 0x2F4C6E8Au) % epCount);
         let rule = scatterRules[rulePick];

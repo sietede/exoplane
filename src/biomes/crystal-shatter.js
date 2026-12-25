@@ -42,9 +42,12 @@ export default {
   },
 
   props: [
-    { id: 'crystalCluster', placement: 'ground',  density: 0.36, scaleMin: 0.9, scaleMax: 3.4, colorA: [0.66, 0.20, 0.95], colorB: [0.16, 0.78, 0.96], glow: 1.65 },
-    { id: 'glowFungus',     placement: 'ground',  density: 0.07, scaleMin: 0.6, scaleMax: 1.6, colorA: [0.54, 0.22, 0.96], colorB: [0.90, 0.32, 0.80], glow: 1.45 },
-    { id: 'hangingTendril', placement: 'ceiling', density: 0.14, scaleMin: 1.0, scaleMax: 2.8, colorA: [0.72, 0.30, 0.98], colorB: [0.24, 0.86, 0.96], glow: 1.55 },
+    { id: 'crystalCluster', placement: 'ground',  density: 0.52, scaleMin: 0.9,  scaleMax: 3.4, colorA: [0.66, 0.20, 0.95], colorB: [0.16, 0.78, 0.96], glow: 1.65 },
+    { id: 'glowFungus',     placement: 'ground',  density: 0.10, scaleMin: 0.6,  scaleMax: 1.6, colorA: [0.54, 0.22, 0.96], colorB: [0.90, 0.32, 0.80], glow: 1.45 },
+    { id: 'hangingTendril', placement: 'ceiling', density: 0.20, scaleMin: 1.0,  scaleMax: 2.8, colorA: [0.72, 0.30, 0.98], colorB: [0.24, 0.86, 0.96], glow: 1.55 },
+    // Rare storm-scarred / geothermal geological formations independent of weather fronts
+    { id: 'voltaicSpire',   placement: 'ground',  density: 0.062, scaleMin: 1.1, scaleMax: 3.2, colorA: [0.22, 0.18, 0.44], colorB: [0.64, 0.82, 1.00], glow: 3.00 },
+    { id: 'ashCairn',       placement: 'ground',  density: 0.032, scaleMin: 0.85, scaleMax: 2.2, colorA: [0.16, 0.13, 0.20], colorB: [0.96, 0.38, 0.16], glow: 1.95 },
   ],
 
   ambientEntities: [

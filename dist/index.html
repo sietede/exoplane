@@ -537,9 +537,13 @@ const MAX_VISIBLE_PER_MESH = 6144;
 const SEA_LEVEL = 0.0;           // global ocean surface altitude (m)
 const BIOME_CELL_SIZE_MIN = 700.0;  // meters (mosaic worlds — rapid biome shifts)
 const BIOME_CELL_SIZE_MAX = 1850.0; // meters (continental worlds — vast sweeping expanses)
-const EFFECT_CELL_SIZE_MIN = 850.0; // meters (unaligned biome-independent anomaly cells)
+const EFFECT_CELL_SIZE_MIN = 850.0; // meters (unaligned biome-independent anomaly/front cells)
 const EFFECT_CELL_SIZE_MAX = 1900.0; // meters (continental-scale weather fronts & corridors)
-const EFFECT_CELL_OCCUPANCY = 0.42; // ~34-40% world coverage with skewed per-cell radii
+const EFFECT_CELL_OCCUPANCY = 0.42; // legacy aggregate occupancy reference
+const STATIC_EFFECT_OCCUPANCY = 0.21; // ~10% world coverage for fixed terrain anomalies (Ichor Bloom, Grav-Shear)
+const MOVING_EFFECT_OCCUPANCY = 0.24; // ~21% world coverage for drifting weather fronts & sky migrations
+const MOVING_DRIFT_SPEED_MIN = 4.5; // m/s slow continental front drift (min per seed)
+const MOVING_DRIFT_SPEED_MAX = 7.5; // m/s slow continental front drift (max per seed)
 const STRUCTURE_CELL_SIZE = 220.0; // sparse deterministic POI grid spacing (m)
 const PLAYER_RADIUS = 2.2; // meters (SDF collision sphere)
 
@@ -636,7 +640,7 @@ const MAX_SUNS = 1;
 const MAX_MOONS = 2;
 const DAY_CYCLE_DEFAULT_SECONDS = 2400.0; // baseline ~40-min alien day at 1x (10x = ~4-min cycle)
 
-__exp.CHUNK_VOXELS = CHUNK_VOXELS; __exp.DENSITY_GRID = DENSITY_GRID; __exp.CELL_GRID = CELL_GRID; __exp.VOXEL_SIZE = VOXEL_SIZE; __exp.CHUNK_WORLD_SIZE = CHUNK_WORLD_SIZE; __exp.MIN_CHUNK_Y = MIN_CHUNK_Y; __exp.MAX_CHUNK_Y = MAX_CHUNK_Y; __exp.MAX_VERTS_PER_SLOT = MAX_VERTS_PER_SLOT; __exp.MAX_INDICES_PER_SLOT = MAX_INDICES_PER_SLOT; __exp.MAX_INSTANCES_PER_SLOT = MAX_INSTANCES_PER_SLOT; __exp.MAX_VISIBLE_PER_MESH = MAX_VISIBLE_PER_MESH; __exp.SEA_LEVEL = SEA_LEVEL; __exp.BIOME_CELL_SIZE_MIN = BIOME_CELL_SIZE_MIN; __exp.BIOME_CELL_SIZE_MAX = BIOME_CELL_SIZE_MAX; __exp.EFFECT_CELL_SIZE_MIN = EFFECT_CELL_SIZE_MIN; __exp.EFFECT_CELL_SIZE_MAX = EFFECT_CELL_SIZE_MAX; __exp.EFFECT_CELL_OCCUPANCY = EFFECT_CELL_OCCUPANCY; __exp.STRUCTURE_CELL_SIZE = STRUCTURE_CELL_SIZE; __exp.PLAYER_RADIUS = PLAYER_RADIUS; __exp.MAX_FLIGHT_SPEED = MAX_FLIGHT_SPEED; __exp.MIN_FLIGHT_SPEED = MIN_FLIGHT_SPEED; __exp.DEFAULT_CRUISE_SPEED = DEFAULT_CRUISE_SPEED; __exp.MAX_YAW_RATE = MAX_YAW_RATE; __exp.MAX_PITCH_RATE = MAX_PITCH_RATE; __exp.ALTITUDE_LIMITS = ALTITUDE_LIMITS; __exp.VIEW_DISTANCES = VIEW_DISTANCES; __exp.QUALITY_PRESETS = QUALITY_PRESETS; __exp.MAX_SUNS = MAX_SUNS; __exp.MAX_MOONS = MAX_MOONS; __exp.DAY_CYCLE_DEFAULT_SECONDS = DAY_CYCLE_DEFAULT_SECONDS;
+__exp.CHUNK_VOXELS = CHUNK_VOXELS; __exp.DENSITY_GRID = DENSITY_GRID; __exp.CELL_GRID = CELL_GRID; __exp.VOXEL_SIZE = VOXEL_SIZE; __exp.CHUNK_WORLD_SIZE = CHUNK_WORLD_SIZE; __exp.MIN_CHUNK_Y = MIN_CHUNK_Y; __exp.MAX_CHUNK_Y = MAX_CHUNK_Y; __exp.MAX_VERTS_PER_SLOT = MAX_VERTS_PER_SLOT; __exp.MAX_INDICES_PER_SLOT = MAX_INDICES_PER_SLOT; __exp.MAX_INSTANCES_PER_SLOT = MAX_INSTANCES_PER_SLOT; __exp.MAX_VISIBLE_PER_MESH = MAX_VISIBLE_PER_MESH; __exp.SEA_LEVEL = SEA_LEVEL; __exp.BIOME_CELL_SIZE_MIN = BIOME_CELL_SIZE_MIN; __exp.BIOME_CELL_SIZE_MAX = BIOME_CELL_SIZE_MAX; __exp.EFFECT_CELL_SIZE_MIN = EFFECT_CELL_SIZE_MIN; __exp.EFFECT_CELL_SIZE_MAX = EFFECT_CELL_SIZE_MAX; __exp.EFFECT_CELL_OCCUPANCY = EFFECT_CELL_OCCUPANCY; __exp.STATIC_EFFECT_OCCUPANCY = STATIC_EFFECT_OCCUPANCY; __exp.MOVING_EFFECT_OCCUPANCY = MOVING_EFFECT_OCCUPANCY; __exp.MOVING_DRIFT_SPEED_MIN = MOVING_DRIFT_SPEED_MIN; __exp.MOVING_DRIFT_SPEED_MAX = MOVING_DRIFT_SPEED_MAX; __exp.STRUCTURE_CELL_SIZE = STRUCTURE_CELL_SIZE; __exp.PLAYER_RADIUS = PLAYER_RADIUS; __exp.MAX_FLIGHT_SPEED = MAX_FLIGHT_SPEED; __exp.MIN_FLIGHT_SPEED = MIN_FLIGHT_SPEED; __exp.DEFAULT_CRUISE_SPEED = DEFAULT_CRUISE_SPEED; __exp.MAX_YAW_RATE = MAX_YAW_RATE; __exp.MAX_PITCH_RATE = MAX_PITCH_RATE; __exp.ALTITUDE_LIMITS = ALTITUDE_LIMITS; __exp.VIEW_DISTANCES = VIEW_DISTANCES; __exp.QUALITY_PRESETS = QUALITY_PRESETS; __exp.MAX_SUNS = MAX_SUNS; __exp.MAX_MOONS = MAX_MOONS; __exp.DAY_CYCLE_DEFAULT_SECONDS = DAY_CYCLE_DEFAULT_SECONDS;
 },
 /* src/seed.js */
 1: (__req, __exp) => {
@@ -1916,10 +1920,13 @@ __exp.default = {
 
   // References into src/props/, src/entities/, and src/structures/
   props: [
-    { id: 'glowFungus',     placement: 'ground',  density: 0.34, scaleMin: 0.8, scaleMax: 2.7, colorA: [0.08, 0.88, 0.82], colorB: [0.82, 0.18, 0.92], glow: 1.75 },
-    { id: 'alienFrond',     placement: 'ground',  density: 0.22, scaleMin: 1.0, scaleMax: 2.8, colorA: [0.05, 0.36, 0.36], colorB: [0.14, 0.72, 0.64], glow: 0.35 },
-    { id: 'sporeVent',      placement: 'ground',  density: 0.08, scaleMin: 1.0, scaleMax: 2.2, colorA: [0.12, 0.20, 0.28], colorB: [0.14, 0.88, 0.82], glow: 1.25 },
-    { id: 'hangingTendril', placement: 'ceiling', density: 0.32, scaleMin: 1.2, scaleMax: 4.0, colorA: [0.14, 0.86, 0.92], colorB: [0.64, 0.24, 0.96], glow: 1.65 },
+    { id: 'glowFungus',     placement: 'ground',  density: 0.44, scaleMin: 0.8,  scaleMax: 2.7, colorA: [0.08, 0.88, 0.82], colorB: [0.82, 0.18, 0.92], glow: 1.75 },
+    { id: 'alienFrond',     placement: 'ground',  density: 0.28, scaleMin: 1.0,  scaleMax: 2.8, colorA: [0.05, 0.36, 0.36], colorB: [0.14, 0.72, 0.64], glow: 0.35 },
+    { id: 'sporeVent',      placement: 'ground',  density: 0.11, scaleMin: 1.0,  scaleMax: 2.2, colorA: [0.12, 0.20, 0.28], colorB: [0.14, 0.88, 0.82], glow: 1.25 },
+    { id: 'hangingTendril', placement: 'ceiling', density: 0.42, scaleMin: 1.2,  scaleMax: 4.0, colorA: [0.14, 0.86, 0.92], colorB: [0.64, 0.24, 0.96], glow: 1.65 },
+    // Rare storm-scarred / geothermal geological formations independent of weather fronts
+    { id: 'voltaicSpire',   placement: 'ground',  density: 0.036, scaleMin: 1.0, scaleMax: 2.8, colorA: [0.14, 0.18, 0.34], colorB: [0.44, 0.88, 1.00], glow: 2.70 },
+    { id: 'ashCairn',       placement: 'ground',  density: 0.042, scaleMin: 0.85, scaleMax: 2.2, colorA: [0.14, 0.14, 0.18], colorB: [0.96, 0.42, 0.14], glow: 2.00 },
   ],
 
   ambientEntities: [
@@ -1991,9 +1998,12 @@ __exp.default = {
   },
 
   props: [
-    { id: 'crystalCluster', placement: 'ground',  density: 0.36, scaleMin: 0.9, scaleMax: 3.4, colorA: [0.66, 0.20, 0.95], colorB: [0.16, 0.78, 0.96], glow: 1.65 },
-    { id: 'glowFungus',     placement: 'ground',  density: 0.07, scaleMin: 0.6, scaleMax: 1.6, colorA: [0.54, 0.22, 0.96], colorB: [0.90, 0.32, 0.80], glow: 1.45 },
-    { id: 'hangingTendril', placement: 'ceiling', density: 0.14, scaleMin: 1.0, scaleMax: 2.8, colorA: [0.72, 0.30, 0.98], colorB: [0.24, 0.86, 0.96], glow: 1.55 },
+    { id: 'crystalCluster', placement: 'ground',  density: 0.52, scaleMin: 0.9,  scaleMax: 3.4, colorA: [0.66, 0.20, 0.95], colorB: [0.16, 0.78, 0.96], glow: 1.65 },
+    { id: 'glowFungus',     placement: 'ground',  density: 0.10, scaleMin: 0.6,  scaleMax: 1.6, colorA: [0.54, 0.22, 0.96], colorB: [0.90, 0.32, 0.80], glow: 1.45 },
+    { id: 'hangingTendril', placement: 'ceiling', density: 0.20, scaleMin: 1.0,  scaleMax: 2.8, colorA: [0.72, 0.30, 0.98], colorB: [0.24, 0.86, 0.96], glow: 1.55 },
+    // Rare storm-scarred / geothermal geological formations independent of weather fronts
+    { id: 'voltaicSpire',   placement: 'ground',  density: 0.062, scaleMin: 1.1, scaleMax: 3.2, colorA: [0.22, 0.18, 0.44], colorB: [0.64, 0.82, 1.00], glow: 3.00 },
+    { id: 'ashCairn',       placement: 'ground',  density: 0.032, scaleMin: 0.85, scaleMax: 2.2, colorA: [0.16, 0.13, 0.20], colorB: [0.96, 0.38, 0.16], glow: 1.95 },
   ],
 
   ambientEntities: [
@@ -2066,9 +2076,12 @@ __exp.default = {
   },
 
   props: [
-    { id: 'sporeVent',      placement: 'ground',  density: 0.20, scaleMin: 1.0, scaleMax: 2.6, colorA: [0.42, 0.18, 0.10], colorB: [0.98, 0.44, 0.10], glow: 1.7 },
-    { id: 'crystalCluster', placement: 'ground',  density: 0.13, scaleMin: 0.7, scaleMax: 2.1, colorA: [0.95, 0.46, 0.12], colorB: [1.00, 0.72, 0.20], glow: 1.5 },
-    { id: 'alienFrond',     placement: 'ground',  density: 0.12, scaleMin: 0.9, scaleMax: 2.2, colorA: [0.36, 0.20, 0.08], colorB: [0.76, 0.44, 0.14], glow: 0.25 },
+    { id: 'sporeVent',      placement: 'ground',  density: 0.28, scaleMin: 1.0,  scaleMax: 2.6, colorA: [0.42, 0.18, 0.10], colorB: [0.98, 0.44, 0.10], glow: 1.70 },
+    { id: 'crystalCluster', placement: 'ground',  density: 0.19, scaleMin: 0.7,  scaleMax: 2.1, colorA: [0.95, 0.46, 0.12], colorB: [1.00, 0.72, 0.20], glow: 1.50 },
+    { id: 'alienFrond',     placement: 'ground',  density: 0.17, scaleMin: 0.9,  scaleMax: 2.2, colorA: [0.36, 0.20, 0.08], colorB: [0.76, 0.44, 0.14], glow: 0.25 },
+    // Rare storm-scarred / geothermal geological formations independent of weather fronts
+    { id: 'voltaicSpire',   placement: 'ground',  density: 0.045, scaleMin: 1.0, scaleMax: 2.8, colorA: [0.26, 0.18, 0.28], colorB: [0.68, 0.76, 1.00], glow: 2.75 },
+    { id: 'ashCairn',       placement: 'ground',  density: 0.062, scaleMin: 0.9, scaleMax: 2.5, colorA: [0.20, 0.15, 0.14], colorB: [1.00, 0.40, 0.10], glow: 2.15 },
   ],
 
   ambientEntities: [
@@ -2140,9 +2153,12 @@ __exp.default = {
   },
 
   props: [
-    { id: 'alienFrond',     placement: 'ground',  density: 0.42, scaleMin: 1.2, scaleMax: 3.6, colorA: [0.06, 0.36, 0.18], colorB: [0.22, 0.76, 0.38], glow: 0.35 },
-    { id: 'glowFungus',     placement: 'ground',  density: 0.16, scaleMin: 0.7, scaleMax: 2.1, colorA: [0.18, 0.82, 0.44], colorB: [0.76, 0.88, 0.20], glow: 1.35 },
-    { id: 'hangingTendril', placement: 'ceiling', density: 0.36, scaleMin: 1.5, scaleMax: 4.5, colorA: [0.12, 0.64, 0.32], colorB: [0.42, 0.92, 0.50], glow: 1.25 },
+    { id: 'alienFrond',     placement: 'ground',  density: 0.60, scaleMin: 1.2,  scaleMax: 3.6, colorA: [0.06, 0.36, 0.18], colorB: [0.22, 0.76, 0.38], glow: 0.35 },
+    { id: 'glowFungus',     placement: 'ground',  density: 0.23, scaleMin: 0.7,  scaleMax: 2.1, colorA: [0.18, 0.82, 0.44], colorB: [0.76, 0.88, 0.20], glow: 1.35 },
+    { id: 'hangingTendril', placement: 'ceiling', density: 0.52, scaleMin: 1.5,  scaleMax: 4.5, colorA: [0.12, 0.64, 0.32], colorB: [0.42, 0.92, 0.50], glow: 1.25 },
+    // Rare storm-scarred / geothermal geological formations independent of weather fronts
+    { id: 'voltaicSpire',   placement: 'ground',  density: 0.032, scaleMin: 1.0, scaleMax: 2.7, colorA: [0.16, 0.22, 0.32], colorB: [0.54, 0.88, 0.98], glow: 2.60 },
+    { id: 'ashCairn',       placement: 'ground',  density: 0.038, scaleMin: 0.85, scaleMax: 2.2, colorA: [0.16, 0.18, 0.16], colorB: [0.98, 0.42, 0.12], glow: 2.00 },
   ],
 
   ambientEntities: [
@@ -2217,12 +2233,15 @@ __exp.default = {
 
   // Underwater coral/kelp visible through translucent shallows + coastal sea-stack flora
   props: [
-    { id: 'giantKelp',      placement: 'submerged', density: 0.36, scaleMin: 1.4, scaleMax: 3.4, colorA: [0.04, 0.42, 0.46], colorB: [0.14, 0.94, 0.86], glow: 1.45 },
-    { id: 'coralFan',       placement: 'submerged', density: 0.42, scaleMin: 1.0, scaleMax: 2.8, colorA: [0.10, 0.82, 0.98], colorB: [0.88, 0.26, 0.92], glow: 1.85 },
-    { id: 'abyssalVent',    placement: 'submerged', density: 0.12, scaleMin: 1.1, scaleMax: 2.5, colorA: [0.06, 0.14, 0.22], colorB: [0.16, 0.95, 1.00], glow: 1.95 },
-    { id: 'coralFan',       placement: 'shore',     density: 0.24, scaleMin: 0.8, scaleMax: 2.1, colorA: [0.08, 0.72, 0.86], colorB: [0.58, 0.32, 0.96], glow: 1.45 },
-    { id: 'alienFrond',     placement: 'shore',     density: 0.22, scaleMin: 1.0, scaleMax: 2.6, colorA: [0.04, 0.30, 0.34], colorB: [0.14, 0.78, 0.72], glow: 0.45 },
-    { id: 'hangingTendril', placement: 'ceiling',   density: 0.26, scaleMin: 1.2, scaleMax: 3.6, colorA: [0.12, 0.84, 1.00], colorB: [0.36, 0.96, 0.82], glow: 1.65 },
+    { id: 'giantKelp',      placement: 'submerged', density: 0.46, scaleMin: 1.4,  scaleMax: 3.4, colorA: [0.04, 0.42, 0.46], colorB: [0.14, 0.94, 0.86], glow: 1.45 },
+    { id: 'coralFan',       placement: 'submerged', density: 0.54, scaleMin: 1.0,  scaleMax: 2.8, colorA: [0.10, 0.82, 0.98], colorB: [0.88, 0.26, 0.92], glow: 1.85 },
+    { id: 'abyssalVent',    placement: 'submerged', density: 0.16, scaleMin: 1.1,  scaleMax: 2.5, colorA: [0.06, 0.14, 0.22], colorB: [0.16, 0.95, 1.00], glow: 1.95 },
+    { id: 'coralFan',       placement: 'shore',     density: 0.30, scaleMin: 0.8,  scaleMax: 2.1, colorA: [0.08, 0.72, 0.86], colorB: [0.58, 0.32, 0.96], glow: 1.45 },
+    { id: 'alienFrond',     placement: 'shore',     density: 0.28, scaleMin: 1.0,  scaleMax: 2.6, colorA: [0.04, 0.30, 0.34], colorB: [0.14, 0.78, 0.72], glow: 0.45 },
+    { id: 'hangingTendril', placement: 'ceiling',   density: 0.34, scaleMin: 1.2,  scaleMax: 3.6, colorA: [0.12, 0.84, 1.00], colorB: [0.36, 0.96, 0.82], glow: 1.65 },
+    // Rare storm-scarred / geothermal sea-stack formations independent of weather fronts
+    { id: 'voltaicSpire',   placement: 'shore',     density: 0.048, scaleMin: 1.0, scaleMax: 2.7, colorA: [0.12, 0.18, 0.34], colorB: [0.48, 0.90, 1.00], glow: 2.80 },
+    { id: 'ashCairn',       placement: 'shore',     density: 0.036, scaleMin: 0.85, scaleMax: 2.2, colorA: [0.12, 0.14, 0.18], colorB: [0.96, 0.40, 0.12], glow: 2.00 },
   ],
 
   // Surface sea-spray motes, wave-skimming gliders, and submerged glowing reef swimmers
@@ -2594,10 +2613,11 @@ __exp.REGISTERED_BIOMES = REGISTERED_BIOMES; __exp.BIOME_GPU_STRIDE_FLOATS = BIO
 __exp.default = {
   id: 'dust-maelstrom',
   name: 'Ochre Dust Maelstrom',
-  shortKind: 'Weather Front',
+  shortKind: 'Moving Weather Front',
+  dynamic: true,
   accentColor: '#f2a94b',
   description:
-    'A towering wall of sunlit ochre particulate sweeping across any terrain. Visibility tightens into warm amber haze, dense sheets of wind-streaked grit whip horizontally past cliffs and arches, and exposed rock gathers a fine matte dust coat.',
+    'A towering wall of sunlit ochre particulate drifting slowly across any terrain. Visibility tightens into warm amber haze, dense sheets of wind-streaked grit whip horizontally past cliffs and arches, and exposed rock gathers a temporary matte dust coat as the front passes.',
   rarity: 1.05,
 
   // Large sweeping continental weather front (~1.4 km to ~3.8 km wide)
@@ -2619,7 +2639,7 @@ __exp.default = {
     emissiveStrength: 0.0,
   },
 
-  floraSuppress: 0.15,
+  floraSuppress: 0.0,
 
   atmosphere: {
     skyZenith: [0.48, 0.30, 0.14],
@@ -2690,7 +2710,8 @@ __exp.default = {
 __exp.default = {
   id: 'ichor-bloom',
   name: 'Xenomycelial Ichor Bloom',
-  shortKind: 'Surface Infestation',
+  shortKind: 'Fixed Surface Infestation',
+  dynamic: false,
   accentColor: '#a6ff3b',
   description:
     'An invasive, ultra-glossy alien ichor that colonizes any biome beneath it—smothering sandstone, crystal, and limestone alike in a wet, slowly oozing obsidian-emerald membrane laced with pulsing bioluminescent veins, bulbous blisters, and dripping ceiling slime.',
@@ -2808,10 +2829,11 @@ __exp.default = {
 __exp.default = {
   id: 'astral-migration',
   name: 'Astral Spindle Migration',
-  shortKind: 'Alien Sky Procession',
+  shortKind: 'Moving Sky Procession',
+  dynamic: true,
   accentColor: '#ff7be5',
   description:
-    'A sweeping high-altitude procession corridor cutting across every biome, traveled by colossal hovering Astral Spindles—faceted crystalline monolith-beings ringed by counter-rotating detached halos and tri-radial prism-vanes, trailed by radiant opal motes and haunting chordal alien harmonics.',
+    'A slow-drifting high-altitude procession corridor cutting across every biome, traveled by colossal hovering Astral Spindles—faceted crystalline monolith-beings ringed by counter-rotating detached halos and tri-radial prism-vanes, trailed by radiant opal motes and haunting chordal alien harmonics.',
   rarity: 1.28,
 
   // Elongated migration ribbon (~1.6–3.4 km long × ~600–1,300 m wide)
@@ -2912,7 +2934,8 @@ __exp.default = {
 __exp.default = {
   id: 'grav-shear',
   name: 'Grav-Shear Anomaly',
-  shortKind: 'Gravitational Rift',
+  shortKind: 'Fixed Gravitational Rift',
+  dynamic: false,
   accentColor: '#8cf5ff',
   description:
     'A localized gravitational distortion rift where shattered chunks of rock tear loose from the terrain and float lazily in mid-air. Rock crevices crackle with pale cyan-silver shear veins, high-altitude aurora shimmers overhead, and gentle updrafts lift your flight.',
@@ -3020,10 +3043,11 @@ __exp.default = {
 __exp.default = {
   id: 'voltaic-squall',
   name: 'Voltaic Squall',
-  shortKind: 'Electrical Storm',
+  shortKind: 'Moving Electrical Storm',
+  dynamic: true,
   accentColor: '#9b7bff',
   description:
-    'A brooding ionized cloudbank that dims daylight into deep storm-indigo and periodically erupts with flashes of sheet lightning, briefly illuminating cliff faces and cloud decks. Crackling fulgurite spires sprout on ridges while erratic Arc-Wisps dart between peaks.',
+    'A slow-drifting ionized cloudbank that dims daylight into deep storm-indigo as it rolls across any biome, erupting with flashes of sheet lightning and 3D thunderbolts while slicking rock with rain-dampened sheen and attracting erratic Arc-Wisps.',
   rarity: 1.0,
 
   // Large storm cells (~1.1 km to ~3.2 km wide)
@@ -3045,7 +3069,7 @@ __exp.default = {
     emissiveStrength: 1.65,
   },
 
-  floraSuppress: 0.10,
+  floraSuppress: 0.0,
 
   atmosphere: {
     skyZenith: [0.025, 0.035, 0.12],
@@ -3086,18 +3110,7 @@ __exp.default = {
     harmonicShimmer: 0.22,
   },
 
-  props: [
-    {
-      id: 'voltaicSpire',
-      placement: 'ground',
-      density: 0.52,
-      scaleMin: 1.10,
-      scaleMax: 3.30,
-      colorA: [0.22, 0.20, 0.46],
-      colorB: [0.64, 0.82, 1.00],
-      glow: 3.20,
-    },
-  ],
+  props: [],
 
   ambientEntities: [
     {
@@ -3147,10 +3160,11 @@ __exp.default = {
 __exp.default = {
   id: 'cinderfall-drift',
   name: 'Cinderfall Drift',
-  shortKind: 'Ash & Ember Fall',
+  shortKind: 'Moving Ash Plume',
+  dynamic: true,
   accentColor: '#ff6438',
   description:
-    'A haunting, smoky expanse where pale volcanic ash blankets upward-facing rock across every biome like dark snow while warm glowing embers spiral lazily downward. Smoldering cairns vent glowing cinders and armored Ash-Drifters ride the warm thermals.',
+    'A slow-drifting smoky ashfall plume that dusts upward-facing rock across any biome like dark snow while warm glowing embers spiral lazily downward and armored Ash-Drifters ride the warm thermals.',
   rarity: 0.98,
 
   // Sweeping ashfall plumes (~1.2 km to ~3.4 km wide)
@@ -3172,7 +3186,7 @@ __exp.default = {
     emissiveStrength: 1.45,
   },
 
-  floraSuppress: 0.45,
+  floraSuppress: 0.0,
 
   atmosphere: {
     skyZenith: [0.14, 0.12, 0.14],
@@ -3213,18 +3227,7 @@ __exp.default = {
     harmonicShimmer: 0.0,
   },
 
-  props: [
-    {
-      id: 'ashCairn',
-      placement: 'ground',
-      density: 0.22,
-      scaleMin: 0.90,
-      scaleMax: 2.50,
-      colorA: [0.18, 0.16, 0.18],
-      colorB: [1.00, 0.40, 0.10],
-      glow: 2.15,
-    },
-  ],
+  props: [],
 
   ambientEntities: [
     {
@@ -3256,7 +3259,8 @@ __exp.default = {
 },
 /* src/effects/index.js */
 15: (__req, __exp) => {
-// Modular Regional Effect Registry, Sparse Rotated 3x3 Anomaly Field Evaluator,
+// Modular Regional Effect Registry, Dual-Layer Anomaly/Front Field Evaluator
+// (Fixed Ground Anomalies + Slow-Drifting Moving Weather/Migration Fronts),
 // GPU Buffer Packer, and Atmosphere / Flight / Audio / Lightning Blenders.
 // To add a new biome-independent effect: create src/effects/<name>.js and add it to REGISTERED_EFFECTS.
 const dustMaelstrom = __req(9).default;
@@ -3265,7 +3269,7 @@ const astralMigration = __req(11).default;
 const gravShear = __req(12).default;
 const voltaicSquall = __req(13).default;
 const cinderfallDrift = __req(14).default;
-const { EFFECT_CELL_SIZE_MIN, EFFECT_CELL_SIZE_MAX, EFFECT_CELL_OCCUPANCY } = __req(0);
+const { EFFECT_CELL_SIZE_MIN, EFFECT_CELL_SIZE_MAX, STATIC_EFFECT_OCCUPANCY, MOVING_EFFECT_OCCUPANCY, MOVING_DRIFT_SPEED_MIN, MOVING_DRIFT_SPEED_MAX } = __req(0);
 const { fnv1a32, pcg32, hash2i, hash3i, hashToFloat01, fbm2D } = __req(1);
 const REGISTERED_EFFECTS = [
   dustMaelstrom,
@@ -3277,12 +3281,15 @@ const REGISTERED_EFFECTS = [
 ].map((e, index) => ({
   ...e,
   index,
+  dynamic: Boolean(e.dynamic),
   idHash: fnv1a32(e.id),
   rarity: e.rarity ?? 1.0,
 }));
 const EFFECT_GPU_STRIDE_FLOATS = 24; // 96 bytes (6 x vec4)
 const RULE_GPU_STRIDE_FLOATS = 16;          // 64 bytes (4 x vec4), matches src/biomes/index.js
 const PLACEMENT_MAP = { ground: 0, ceiling: 1, air: 2, submerged: 3, shore: 4 };
+
+const MOVING_LAYER_SEED_XOR = 0x51A9F03D;
 
 // Pack all registered effects + their variable-length prop/ambient rule slices for GPU storage buffers.
 // ruleOffset is the number of biome rules already preceding effect rules in the shared scatterRules buffer.
@@ -3318,33 +3325,37 @@ function packEffectsForGpu(meshRegistry, ruleOffset = 0) {
     const propCount = (ruleOffset + rules.length) - propStart;
 
     const ambStart = ruleOffset + rules.length;
-    for (const a of (e.ambientEntities || [])) {
-      const handle = meshRegistry.get(a.id);
-      if (!handle) continue;
-      const isWater = a.habitat === 'water';
-      const tintFromBiomeRock = a.id === 'floatingShard';
-      rules.push({
-        meshId: handle.meshId,
-        placementMode: 2,
-        animMode: handle.animMode,
-        flags: (isWater ? 2 : 1) | (tintFromBiomeRock ? 4 : 0),
-        density: a.density ?? 0.08,
-        scaleMin: a.scaleMin ?? 0.5,
-        scaleMax: a.scaleMax ?? 1.5,
-        glow: a.glow ?? 1.5,
-        colorA: a.colorA ?? [1, 1, 1],
-        colorB: a.colorB ?? [1, 1, 1],
-        speed: a.speed ?? 0.8,
-        orbitRadius: a.orbitRadius ?? 8.0,
-      });
+    // Only static anomalies bake ambient entities into terrain chunks; moving fronts spawn ambient life dynamically.
+    if (!e.dynamic) {
+      for (const a of (e.ambientEntities || [])) {
+        const handle = meshRegistry.get(a.id);
+        if (!handle) continue;
+        const isWater = a.habitat === 'water';
+        const tintFromBiomeRock = a.id === 'floatingShard';
+        rules.push({
+          meshId: handle.meshId,
+          placementMode: 2,
+          animMode: handle.animMode,
+          flags: (isWater ? 2 : 1) | (tintFromBiomeRock ? 4 : 0),
+          density: a.density ?? 0.08,
+          scaleMin: a.scaleMin ?? 0.5,
+          scaleMax: a.scaleMax ?? 1.5,
+          glow: a.glow ?? 1.5,
+          colorA: a.colorA ?? [1, 1, 1],
+          colorB: a.colorB ?? [1, 1, 1],
+          speed: a.speed ?? 0.8,
+          orbitRadius: a.orbitRadius ?? 8.0,
+        });
+      }
     }
     const ambCount = (ruleOffset + rules.length) - ambStart;
 
     const o = i * EFFECT_GPU_STRIDE_FLOATS;
     // meta0: vec4<u32>
+    // z packs propCount (low 16 bits) | (isDynamic << 16)
     u32[o + 0] = e.idHash >>> 0;
     u32[o + 1] = propStart >>> 0;
-    u32[o + 2] = propCount >>> 0;
+    u32[o + 2] = ((propCount & 0xFFFF) | ((e.dynamic ? 1 : 0) << 16)) >>> 0;
     u32[o + 3] = ((ambStart & 0xFFFF) | ((ambCount & 0xFFFF) << 16)) >>> 0;
 
     // spatial: vec4<f32>
@@ -3413,13 +3424,31 @@ function packEffectsForGpu(meshRegistry, ruleOffset = 0) {
   };
 }
 
-// Rendezvous Hashing effect pick for cell (cx, cz): exact CPU mirror of WGSL pickCellEffect()
-function pickCellEffect(cx, cz, seed) {
-  let bestIdx = 0;
+// Deterministic per-seed planetary trade-wind drift vector for moving weather/migration fronts
+// (exact CPU mirror of WGSL evalMovingDriftVelocity)
+function evalMovingDriftVelocity(seed) {
+  const s = seed >>> 0;
+  const angle = hashToFloat01(pcg32((s ^ 0x4F2A91E7) >>> 0)) * 6.2831853;
+  const speed =
+    MOVING_DRIFT_SPEED_MIN +
+    hashToFloat01(pcg32((s ^ 0x8B5C31D9) >>> 0)) * (MOVING_DRIFT_SPEED_MAX - MOVING_DRIFT_SPEED_MIN);
+  return {
+    vx: Math.cos(angle) * speed,
+    vz: Math.sin(angle) * speed,
+    speed,
+    angle,
+  };
+}
+
+// Rendezvous Hashing effect pick for cell (cx, cz) filtered by static vs moving layer
+// (exact CPU mirror of WGSL pickCellEffectLayer)
+function pickCellEffect(cx, cz, layerSeed, wantDynamic = false) {
+  let bestIdx = -1;
   let bestScore = -1.0;
-  const pickSeed = ((seed >>> 0) ^ 0x91E3C42D) >>> 0;
+  const pickSeed = ((layerSeed >>> 0) ^ 0x91E3C42D) >>> 0;
   for (let i = 0; i < REGISTERED_EFFECTS.length; i++) {
     const eff = REGISTERED_EFFECTS[i];
+    if (eff.dynamic !== wantDynamic) continue;
     const h = hash3i(cx, cz, eff.idHash | 0, pickSeed);
     const score = hashToFloat01(h) * eff.rarity;
     if (score > bestScore) {
@@ -3430,39 +3459,51 @@ function pickCellEffect(cx, cz, seed) {
   return bestIdx;
 }
 
-// Deterministic per-seed anomaly cell spacing (unaligned with biome cell size)
-function evalEffectCellSize(seed) {
-  const h = pcg32(((seed >>> 0) ^ 0xA10A77E1) >>> 0);
+// Deterministic per-seed cell spacing (unaligned with biome cell size)
+function evalEffectCellSize(layerSeed) {
+  const h = pcg32(((layerSeed >>> 0) ^ 0xA10A77E1) >>> 0);
   return EFFECT_CELL_SIZE_MIN + hashToFloat01(h) * (EFFECT_CELL_SIZE_MAX - EFFECT_CELL_SIZE_MIN);
 }
 
 // Deterministic per-seed coordinate frame rotation (~27..69 deg) to break all axis alignment with biomes
-function evalEffectRotAngle(seed) {
-  const h = pcg32(((seed >>> 0) ^ 0x3C9D1F5A) >>> 0);
+function evalEffectRotAngle(layerSeed) {
+  const h = pcg32(((layerSeed >>> 0) ^ 0x3C9D1F5A) >>> 0);
   return 0.48 + hashToFloat01(h) * 0.72;
 }
 
-// Sparse Rotated & Domain-Warped 3x3 Anomaly Field Evaluator (exact CPU mirror of WGSL evalEffectBlend).
-// Seam-free C1 compact-support blobs up to 1.15 * cellSize radius; adjacent same-effect cells fuse smoothly.
-function evalEffectBlend(wx, wz, seed) {
+// Shared sparse rotated & domain-warped 3x3 field evaluator for either the Static Anomaly layer
+// or the Slow-Drifting Moving Front layer (exact CPU mirror of WGSL evalEffectLayerPacked).
+function evalEffectLayer(wx, wz, seed, time, wantDynamic) {
   if (REGISTERED_EFFECTS.length === 0) {
     return { e0: -1, w0: 0, e1: -1, w1: 0, dirX: 1, dirZ: 0, cellHash: 0 };
   }
 
-  const s = seed >>> 0;
-  const cellSize = evalEffectCellSize(s);
-  const rotAng = evalEffectRotAngle(s);
+  const baseSeed = seed >>> 0;
+  const layerSeed = wantDynamic ? ((baseSeed ^ MOVING_LAYER_SEED_XOR) >>> 0) : baseSeed;
+  const cellSize = evalEffectCellSize(layerSeed);
+  const rotAng = evalEffectRotAngle(layerSeed);
   const cA = Math.cos(rotAng);
   const sA = Math.sin(rotAng);
 
-  // Rotate and offset away from biome lattice
-  const rx = wx * cA - wz * sA + 1731.3;
-  const rz = wx * sA + wz * cA - 2419.7;
+  let ax = wx;
+  let az = wz;
+  let driftAngle = 0.0;
+  if (wantDynamic) {
+    const drift = evalMovingDriftVelocity(baseSeed);
+    ax = wx - drift.vx * time;
+    az = wz - drift.vz * time;
+    driftAngle = drift.angle;
+  }
+
+  const offX = wantDynamic ? -3117.9 : 1731.3;
+  const offZ = wantDynamic ? 1943.5 : -2419.7;
+  const rx = ax * cA - az * sA + offX;
+  const rz = ax * sA + az * cA + offZ;
 
   const warpFreq = 0.34 / cellSize;
   const warpAmp = 0.34 * cellSize;
-  const px = rx + fbm2D(rx * warpFreq, rz * warpFreq, (s ^ 0x62C49A13) >>> 0, 2) * warpAmp;
-  const pz = rz + fbm2D(rx * warpFreq - 27.4, rz * warpFreq + 41.9, (s ^ 0x4E81D37B) >>> 0, 2) * warpAmp;
+  const px = rx + fbm2D(rx * warpFreq, rz * warpFreq, (layerSeed ^ 0x62C49A13) >>> 0, 2) * warpAmp;
+  const pz = rz + fbm2D(rx * warpFreq - 27.4, rz * warpFreq + 41.9, (layerSeed ^ 0x4E81D37B) >>> 0, 2) * warpAmp;
 
   const gx = Math.floor(px / cellSize);
   const gz = Math.floor(pz / cellSize);
@@ -3475,20 +3516,22 @@ function evalEffectBlend(wx, wz, seed) {
   const hashes = [0, 0, 0, 0];
   let used = 0;
 
-  const occSeed = (s ^ 0x7A2F5B19) >>> 0;
-  const xSeed = (s ^ 0x1B3D5F79) >>> 0;
-  const zSeed = (s ^ 0x2C4E608A) >>> 0;
-  const rSeed = (s ^ 0x5D7F91AB) >>> 0;
-  const hSeed = (s ^ 0x8E10B3CD) >>> 0;
+  const occupancy = wantDynamic ? MOVING_EFFECT_OCCUPANCY : STATIC_EFFECT_OCCUPANCY;
+  const occSeed = (layerSeed ^ 0x7A2F5B19) >>> 0;
+  const xSeed = (layerSeed ^ 0x1B3D5F79) >>> 0;
+  const zSeed = (layerSeed ^ 0x2C4E608A) >>> 0;
+  const rSeed = (layerSeed ^ 0x5D7F91AB) >>> 0;
+  const hSeed = (layerSeed ^ 0x8E10B3CD) >>> 0;
 
   for (let dz = -1; dz <= 1; dz++) {
     for (let dx = -1; dx <= 1; dx++) {
       const cx = gx + dx;
       const cz = gz + dz;
       const occ = hashToFloat01(hash2i(cx, cz, occSeed));
-      if (occ >= EFFECT_CELL_OCCUPANCY) continue;
+      if (occ >= occupancy) continue;
 
-      const ei = pickCellEffect(cx, cz, s);
+      const ei = pickCellEffect(cx, cz, layerSeed, wantDynamic);
+      if (ei < 0) continue;
       const eff = REGISTERED_EFFECTS[ei];
 
       const hX = hash2i(cx, cz, xSeed);
@@ -3504,7 +3547,9 @@ function evalEffectBlend(wx, wz, seed) {
       const scaleMax = Math.min(1.15, eff.spatial.scaleMax);
       const rad = (scaleMin + (scaleMax - scaleMin) * rT) * cellSize;
 
-      const headAng = hashToFloat01(hH) * 6.2831853;
+      const headAng = wantDynamic
+        ? (driftAngle + rotAng) + (hashToFloat01(hH) - 0.5) * 1.05
+        : hashToFloat01(hH) * 6.2831853;
       const cH = Math.cos(headAng);
       const sH = Math.sin(headAng);
 
@@ -3559,7 +3604,6 @@ function evalEffectBlend(wx, wz, seed) {
     }
   }
 
-  // Sort descending by weight
   for (let i = 0; i < used - 1; i++) {
     for (let j = i + 1; j < used; j++) {
       if (ws[j] > ws[i]) {
@@ -3580,6 +3624,45 @@ function evalEffectBlend(wx, wz, seed) {
     dirX: used > 0 ? dirXs[0] : 1.0,
     dirZ: used > 0 ? dirZs[0] : 0.0,
     cellHash: used > 0 ? hashes[0] : 0,
+  };
+}
+function evalStaticEffectBlend(wx, wz, seed) {
+  return evalEffectLayer(wx, wz, seed, 0.0, false);
+}
+function evalMovingEffectBlend(wx, wz, seed, time = 0.0) {
+  return evalEffectLayer(wx, wz, seed, time, true);
+}
+
+// Combined Dual-Layer Evaluator: merges Fixed Regional Anomalies + Slow-Drifting Moving Fronts
+// so moving storms can sweep seamlessly over any biome OR over fixed anomalies like Ichor Bloom.
+function evalEffectBlend(wx, wz, seed, time = 0.0) {
+  const st = evalEffectLayer(wx, wz, seed, 0.0, false);
+  const mv = evalEffectLayer(wx, wz, seed, time, true);
+
+  const items = [];
+  if (mv.e0 >= 0 && mv.w0 > 0.001) items.push({ id: mv.e0, w: mv.w0, dirX: mv.dirX, dirZ: mv.dirZ, hash: mv.cellHash, dynamic: true });
+  if (mv.e1 >= 0 && mv.w1 > 0.001) items.push({ id: mv.e1, w: mv.w1, dirX: mv.dirX, dirZ: mv.dirZ, hash: mv.cellHash, dynamic: true });
+  if (st.e0 >= 0 && st.w0 > 0.001) items.push({ id: st.e0, w: st.w0, dirX: st.dirX, dirZ: st.dirZ, hash: st.cellHash, dynamic: false });
+  if (st.e1 >= 0 && st.w1 > 0.001) items.push({ id: st.e1, w: st.w1, dirX: st.dirX, dirZ: st.dirZ, hash: st.cellHash, dynamic: false });
+
+  items.sort((a, b) => b.w - a.w);
+
+  // Prefer the dominant moving front's heading & lightning cellHash whenever a moving front is active
+  const hasMov = mv.e0 >= 0 && mv.w0 > 0.001;
+  return {
+    e0: items.length > 0 ? items[0].id : -1,
+    w0: items.length > 0 ? items[0].w : 0.0,
+    e1: items.length > 1 ? items[1].id : -1,
+    w1: items.length > 1 ? items[1].w : 0.0,
+    dirX: hasMov ? mv.dirX : (st.e0 >= 0 ? st.dirX : 1.0),
+    dirZ: hasMov ? mv.dirZ : (st.e0 >= 0 ? st.dirZ : 0.0),
+    cellHash: hasMov ? mv.cellHash : (st.e0 >= 0 ? st.cellHash : 0),
+    movingE0: mv.e0,
+    movingW0: mv.w0,
+    movingE1: mv.e1,
+    movingW1: mv.w1,
+    staticE0: st.e0,
+    staticW0: st.w0,
   };
 }
 
@@ -3610,151 +3693,181 @@ const EFFECT_BEACON_HEIGHTS = {
   'cinderfall-drift': [520.0, 190.0],
 };
 
-// Scan a 7x7 lattice of biome-independent effect cells around (wx, wz) to locate distant
-// sky-reaching storms & anomalies up to ~4.2 km away (view-aware selection, sorted farthest-to-nearest).
-function gatherDistantEffects(wx, wz, seed, time, fwdX = 0.0, fwdZ = 0.0, maxRange = 4200.0) {
+// Scan 7x7 lattices of BOTH Fixed Regional Anomalies and Slow-Drifting Moving Fronts around (wx, wz)
+// to locate distant sky-reaching storms & anomalies up to ~4.2 km away (view-aware, sorted farthest-to-nearest).
+// Optional outMeta receives { anyMovingNearTerrain: boolean } for fast GPU terrain shader branching.
+function gatherDistantEffects(
+  wx, wz, seed, time, fwdX = 0.0, fwdZ = 0.0, maxRange = 4200.0, terrainCheckRange = 650.0, outMeta = null
+) {
+  if (outMeta) outMeta.anyMovingNearTerrain = false;
   if (REGISTERED_EFFECTS.length === 0) return [];
 
-  const s = seed >>> 0;
-  const cellSize = evalEffectCellSize(s);
-  const rotAng = evalEffectRotAngle(s);
-  const cA = Math.cos(rotAng);
-  const sA = Math.sin(rotAng);
-
-  const rx = wx * cA - wz * sA + 1731.3;
-  const rz = wx * sA + wz * cA - 2419.7;
-
-  const warpFreq = 0.34 / cellSize;
-  const warpAmp = 0.34 * cellSize;
-  const wSeedX = (s ^ 0x62C49A13) >>> 0;
-  const wSeedZ = (s ^ 0x4E81D37B) >>> 0;
-  const px = rx + fbm2D(rx * warpFreq, rz * warpFreq, wSeedX, 2) * warpAmp;
-  const pz = rz + fbm2D(rx * warpFreq - 27.4, rz * warpFreq + 41.9, wSeedZ, 2) * warpAmp;
-
-  const gx = Math.floor(px / cellSize);
-  const gz = Math.floor(pz / cellSize);
+  const baseSeed = seed >>> 0;
+  const drift = evalMovingDriftVelocity(baseSeed);
 
   const fwdLen = Math.hypot(fwdX, fwdZ);
   const hasFwd = fwdLen > 1e-3;
   const nFwdX = hasFwd ? fwdX / fwdLen : 0.0;
   const nFwdZ = hasFwd ? fwdZ / fwdLen : 0.0;
 
-  const occSeed = (s ^ 0x7A2F5B19) >>> 0;
-  const xSeed = (s ^ 0x1B3D5F79) >>> 0;
-  const zSeed = (s ^ 0x2C4E608A) >>> 0;
-  const rSeed = (s ^ 0x5D7F91AB) >>> 0;
-  const hSeed = (s ^ 0x8E10B3CD) >>> 0;
-
   const candidates = [];
 
-  for (let dz = -3; dz <= 3; dz++) {
-    for (let dx = -3; dx <= 3; dx++) {
-      const cx = gx + dx;
-      const cz = gz + dz;
-      const occ = hashToFloat01(hash2i(cx, cz, occSeed));
-      if (occ >= EFFECT_CELL_OCCUPANCY) continue;
+  const scanLayer = (wantDynamic) => {
+    const layerSeed = wantDynamic ? ((baseSeed ^ MOVING_LAYER_SEED_XOR) >>> 0) : baseSeed;
+    const cellSize = evalEffectCellSize(layerSeed);
+    const rotAng = evalEffectRotAngle(layerSeed);
+    const cA = Math.cos(rotAng);
+    const sA = Math.sin(rotAng);
 
-      const ei = pickCellEffect(cx, cz, s);
-      const eff = REGISTERED_EFFECTS[ei];
+    const driftOffX = wantDynamic ? drift.vx * time : 0.0;
+    const driftOffZ = wantDynamic ? drift.vz * time : 0.0;
+    const ax = wx - driftOffX;
+    const az = wz - driftOffZ;
 
-      const hX = hash2i(cx, cz, xSeed);
-      const hZ = hash2i(cx, cz, zSeed);
-      const hR = hash2i(cx, cz, rSeed);
-      const hH = hash2i(cx, cz, hSeed);
+    const offX = wantDynamic ? -3117.9 : 1731.3;
+    const offZ = wantDynamic ? 1943.5 : -2419.7;
+    const rx = ax * cA - az * sA + offX;
+    const rz = ax * sA + az * cA + offZ;
 
-      const sx = (cx + 0.20 + 0.60 * hashToFloat01(hX)) * cellSize;
-      const sz = (cz + 0.20 + 0.60 * hashToFloat01(hZ)) * cellSize;
+    const warpFreq = 0.34 / cellSize;
+    const warpAmp = 0.34 * cellSize;
+    const wSeedX = (layerSeed ^ 0x62C49A13) >>> 0;
+    const wSeedZ = (layerSeed ^ 0x4E81D37B) >>> 0;
+    const px = rx + fbm2D(rx * warpFreq, rz * warpFreq, wSeedX, 2) * warpAmp;
+    const pz = rz + fbm2D(rx * warpFreq - 27.4, rz * warpFreq + 41.9, wSeedZ, 2) * warpAmp;
 
-      const rT = Math.pow(hashToFloat01(hR), 1.65);
-      const scaleMin = eff.spatial.scaleMin;
-      const scaleMax = Math.min(1.15, eff.spatial.scaleMax);
-      const rad = (scaleMin + (scaleMax - scaleMin) * rT) * cellSize;
-      const aspect = Math.max(1.0, eff.spatial.aspectRatio ?? 1.0);
-      const coreFrac = eff.spatial.coreFrac ?? 0.42;
+    const gx = Math.floor(px / cellSize);
+    const gz = Math.floor(pz / cellSize);
 
-      const headAng = hashToFloat01(hH) * 6.2831853;
-      const cH = Math.cos(headAng);
-      const sH = Math.sin(headAng);
+    const occupancy = wantDynamic ? MOVING_EFFECT_OCCUPANCY : STATIC_EFFECT_OCCUPANCY;
+    const occSeed = (layerSeed ^ 0x7A2F5B19) >>> 0;
+    const xSeed = (layerSeed ^ 0x1B3D5F79) >>> 0;
+    const zSeed = (layerSeed ^ 0x2C4E608A) >>> 0;
+    const rSeed = (layerSeed ^ 0x5D7F91AB) >>> 0;
+    const hSeed = (layerSeed ^ 0x8E10B3CD) >>> 0;
 
-      // Exact local cell weight at player position (matches evalEffectBlend for seamless entry fade)
-      const ddxP = px - sx;
-      const ddzP = pz - sz;
-      const alongP = ddxP * cH + ddzP * sH;
-      const acrossP = (-ddxP * sH + ddzP * cH) * aspect;
-      const distWarped = Math.hypot(alongP, acrossP);
-      let localCellW = 0.0;
-      if (distWarped < rad) {
-        const edgeW = Math.max(rad * (1.0 - coreFrac), 1.0);
-        const tW = Math.min(1.0, Math.max(0.0, (rad - distWarped) / edgeW));
-        localCellW = tW * tW * (3.0 - 2.0 * tW);
+    for (let dz = -3; dz <= 3; dz++) {
+      for (let dx = -3; dx <= 3; dx++) {
+        const cx = gx + dx;
+        const cz = gz + dz;
+        const occ = hashToFloat01(hash2i(cx, cz, occSeed));
+        if (occ >= occupancy) continue;
+
+        const ei = pickCellEffect(cx, cz, layerSeed, wantDynamic);
+        if (ei < 0) continue;
+        const eff = REGISTERED_EFFECTS[ei];
+
+        const hX = hash2i(cx, cz, xSeed);
+        const hZ = hash2i(cx, cz, zSeed);
+        const hR = hash2i(cx, cz, rSeed);
+        const hH = hash2i(cx, cz, hSeed);
+
+        const sx = (cx + 0.20 + 0.60 * hashToFloat01(hX)) * cellSize;
+        const sz = (cz + 0.20 + 0.60 * hashToFloat01(hZ)) * cellSize;
+
+        const rT = Math.pow(hashToFloat01(hR), 1.65);
+        const scaleMin = eff.spatial.scaleMin;
+        const scaleMax = Math.min(1.15, eff.spatial.scaleMax);
+        const rad = (scaleMin + (scaleMax - scaleMin) * rT) * cellSize;
+        const aspect = Math.max(1.0, eff.spatial.aspectRatio ?? 1.0);
+        const coreFrac = eff.spatial.coreFrac ?? 0.42;
+
+        const headAng = wantDynamic
+          ? (drift.angle + rotAng) + (hashToFloat01(hH) - 0.5) * 1.05
+          : hashToFloat01(hH) * 6.2831853;
+        const cH = Math.cos(headAng);
+        const sH = Math.sin(headAng);
+
+        // Exact local cell weight at player position (matches evalEffectLayer for seamless entry fade)
+        const ddxP = px - sx;
+        const ddzP = pz - sz;
+        const alongP = ddxP * cH + ddzP * sH;
+        const acrossP = (-ddxP * sH + ddzP * cH) * aspect;
+        const distWarped = Math.hypot(alongP, acrossP);
+        let localCellW = 0.0;
+        if (distWarped < rad) {
+          const edgeW = Math.max(rad * (1.0 - coreFrac), 1.0);
+          const tW = Math.min(1.0, Math.max(0.0, (rad - distWarped) / edgeW));
+          localCellW = tW * tW * (3.0 - 2.0 * tW);
+        }
+
+        // 4-step damped fixed-point warp inversion recovers world XZ center accurately
+        let rxEst = sx;
+        let rzEst = sz;
+        for (let it = 0; it < 4; it++) {
+          const wxOff = fbm2D(rxEst * warpFreq, rzEst * warpFreq, wSeedX, 2) * warpAmp;
+          const wzOff = fbm2D(rxEst * warpFreq - 27.4, rzEst * warpFreq + 41.9, wSeedZ, 2) * warpAmp;
+          rxEst = rxEst * 0.25 + (sx - wxOff) * 0.75;
+          rzEst = rzEst * 0.25 + (sz - wzOff) * 0.75;
+        }
+        const ux = rxEst - offX;
+        const uz = rzEst - offZ;
+        const centerWX = (ux * cA + uz * sA) + driftOffX;
+        const centerWZ = (-ux * sA + uz * cA) + driftOffZ;
+
+        const relX = centerWX - wx;
+        const relZ = centerWZ - wz;
+        const centerDist = Math.hypot(relX, relZ);
+
+        // Rotate cell heading back into world XZ space
+        const wDirX = cH * cA + sH * sA;
+        const wDirZ = -cH * sA + sH * cA;
+
+        // Exact elliptical boundary distance (respects aspectRatio for elongated corridors like Astral Migration)
+        const alongW = (-relX) * wDirX + (-relZ) * wDirZ;
+        const acrossW = ((-relX) * (-wDirZ) + (-relZ) * wDirX) * aspect;
+        const qEllip = Math.hypot(alongW, acrossW) / Math.max(rad, 1.0);
+        const edgeDist = qEllip <= 1.0 ? 0.0 : (1.0 - 1.0 / qEllip) * centerDist;
+
+        // Track whether ANY moving front with surface overlay touches rendered terrain (even behind camera)
+        if (wantDynamic && outMeta && eff.surface.mode > 0 && (localCellW > 0.001 || edgeDist < terrainCheckRange)) {
+          outMeta.anyMovingNearTerrain = true;
+        }
+
+        if (localCellW >= 0.94) continue;
+        if (edgeDist > maxRange) continue;
+
+        // Cull cells strictly behind the camera frustum (with generous angular margin) so slots never waste on rear cells
+        if (hasFwd && centerDist > rad * 1.15) {
+          const cosAng = (relX * nFwdX + relZ * nFwdZ) / centerDist;
+          const angMargin = Math.min(0.95, (rad * 1.15) / centerDist);
+          if (cosAng < -0.35 - angMargin) continue;
+        }
+
+        // Per-cell distant storm pulse (lightning flashes for Voltaic Squalls, harmonic shimmer for others)
+        let pulse = 0.0;
+        if (eff.id === 'voltaic-squall') {
+          const fA = evalVoltaicFlash(time, hR, 1.0);
+          const fB = evalVoltaicFlash(time * 1.37 + 11.3, (hR ^ 0x4C11A537) >>> 0, 0.78);
+          pulse = Math.min(1.0, Math.max(fA, fB));
+        } else {
+          pulse = 0.5 + 0.5 * Math.sin(time * 0.75 + hashToFloat01(hH) * 6.2831853);
+        }
+
+        const [baseH, extraH] = EFFECT_BEACON_HEIGHTS[eff.id] || [520.0, 180.0];
+        candidates.push({
+          effectIndex: ei,
+          isDynamic: wantDynamic,
+          relX,
+          relZ,
+          radius: rad,
+          dirX: wDirX,
+          dirZ: wDirZ,
+          localCellW,
+          pulse,
+          topHeight: baseH + extraH * rT,
+          coreFrac,
+          aspectRatio: aspect,
+          seedPhase: hashToFloat01(hR ^ hH) * 6.2831853,
+          centerDist,
+          edgeDist,
+        });
       }
-      if (localCellW >= 0.94) continue;
-
-      // 4-step damped fixed-point warp inversion recovers world XZ center accurately
-      let rxEst = sx;
-      let rzEst = sz;
-      for (let it = 0; it < 4; it++) {
-        const wxOff = fbm2D(rxEst * warpFreq, rzEst * warpFreq, wSeedX, 2) * warpAmp;
-        const wzOff = fbm2D(rxEst * warpFreq - 27.4, rzEst * warpFreq + 41.9, wSeedZ, 2) * warpAmp;
-        rxEst = rxEst * 0.25 + (sx - wxOff) * 0.75;
-        rzEst = rzEst * 0.25 + (sz - wzOff) * 0.75;
-      }
-      const ux = rxEst - 1731.3;
-      const uz = rzEst + 2419.7;
-      const centerWX = ux * cA + uz * sA;
-      const centerWZ = -ux * sA + uz * cA;
-
-      const relX = centerWX - wx;
-      const relZ = centerWZ - wz;
-      const centerDist = Math.hypot(relX, relZ);
-
-      // Rotate cell heading back into world XZ space
-      const wDirX = cH * cA + sH * sA;
-      const wDirZ = -cH * sA + sH * cA;
-
-      // Exact elliptical boundary distance (respects aspectRatio for elongated corridors like Astral Migration)
-      const alongW = (-relX) * wDirX + (-relZ) * wDirZ;
-      const acrossW = ((-relX) * (-wDirZ) + (-relZ) * wDirX) * aspect;
-      const qEllip = Math.hypot(alongW, acrossW) / Math.max(rad, 1.0);
-      const edgeDist = qEllip <= 1.0 ? 0.0 : (1.0 - 1.0 / qEllip) * centerDist;
-      if (edgeDist > maxRange) continue;
-
-      // Cull cells strictly behind the camera frustum (with generous angular margin) so slots never waste on rear cells
-      if (hasFwd && centerDist > rad * 1.15) {
-        const cosAng = (relX * nFwdX + relZ * nFwdZ) / centerDist;
-        const angMargin = Math.min(0.95, (rad * 1.15) / centerDist);
-        if (cosAng < -0.35 - angMargin) continue;
-      }
-
-      // Per-cell distant storm pulse (lightning flashes for Voltaic Squalls, harmonic shimmer for others)
-      let pulse = 0.0;
-      if (eff.id === 'voltaic-squall') {
-        const fA = evalVoltaicFlash(time, hR, 1.0);
-        const fB = evalVoltaicFlash(time * 1.37 + 11.3, (hR ^ 0x4C11A537) >>> 0, 0.78);
-        pulse = Math.min(1.0, Math.max(fA, fB));
-      } else {
-        pulse = 0.5 + 0.5 * Math.sin(time * 0.75 + hashToFloat01(hH) * 6.2831853);
-      }
-
-      const [baseH, extraH] = EFFECT_BEACON_HEIGHTS[eff.id] || [520.0, 180.0];
-      candidates.push({
-        effectIndex: ei,
-        relX,
-        relZ,
-        radius: rad,
-        dirX: wDirX,
-        dirZ: wDirZ,
-        localCellW,
-        pulse,
-        topHeight: baseH + extraH * rT,
-        coreFrac,
-        aspectRatio: aspect,
-        seedPhase: hashToFloat01(hR ^ hH) * 6.2831853,
-        centerDist,
-        edgeDist,
-      });
     }
-  }
+  };
+
+  scanLayer(false);
+  scanLayer(true);
 
   if (candidates.length === 0) return [];
 
@@ -3765,7 +3878,7 @@ function gatherDistantEffects(wx, wz, seed, time, fwdX = 0.0, fwdZ = 0.0, maxRan
   return selected;
 }
 
-// Pack gathered distant effects into the 304-byte GPU uniform buffer (DistantEffectsUniforms)
+// Pack gathered distant effects into the 400-byte GPU uniform buffer (DistantEffectsUniforms)
 function packDistantEffectsBuffer(items, daylight, nightVis, baseFogEnd, f32) {
   const count = Math.min(MAX_DISTANT_EFFECTS, items.length);
   f32[0] = count;
@@ -3953,73 +4066,79 @@ function evaluateActiveEffects(effectBlend, baseAtm, time, daylight = 1.0) {
 }
 
 // Compute analytical Rendezvous Hashing win probability + expected world coverage for each effect
-// (used by the Object Catalog viewer to report accurate rarity & world coverage).
+// within its own layer (Fixed Regional Anomalies vs Slow-Drifting Moving Fronts).
 function computeEffectWorldStats(effects = REGISTERED_EFFECTS) {
   const stats = new Map();
   if (effects.length === 0) return stats;
 
-  // Step 1: exact Rendezvous Hashing win share among active cells
-  const winShares = new Map();
-  if (effects.length === 1) {
-    winShares.set(effects[0].id, 1.0);
-  } else {
-    const steps = 240;
-    let total = 0;
-    for (let i = 0; i < effects.length; i++) {
-      const ri = Math.max(1e-6, effects[i].rarity ?? 1.0);
-      const h = ri / steps;
-      let sum = 0;
-      for (let s = 0; s <= steps; s++) {
-        const t = s * h;
-        let prod = 1.0;
-        for (let j = 0; j < effects.length; j++) {
-          if (j === i) continue;
-          const rj = Math.max(1e-6, effects[j].rarity ?? 1.0);
-          const p = t / rj;
-          prod *= p < 1.0 ? p : 1.0;
-        }
-        const weight = (s === 0 || s === steps) ? 1 : (s % 2 === 1 ? 4 : 2);
-        sum += weight * prod;
-      }
-      const prob = (sum * h / 3.0) / ri;
-      winShares.set(effects[i].id, prob);
-      total += prob;
-    }
-    if (total > 0) {
-      for (const [k, v] of winShares.entries()) winShares.set(k, v / total);
-    }
-  }
-
-  // Step 2: combine occupancy, Rendezvous share, and expected ellipse area E[pi * R^2 / aspect]
-  // For R = sMin + (sMax - sMin) * U^1.65: E[U^1.65] = 1/2.65, E[U^3.3] = 1/4.3
   const eu1 = 1.0 / 2.65;
   const eu2 = 1.0 / 4.30;
   const avgCellSize = (EFFECT_CELL_SIZE_MIN + EFFECT_CELL_SIZE_MAX) * 0.5;
 
-  for (const e of effects) {
-    const sMin = e.spatial.scaleMin;
-    const sMax = Math.min(1.15, e.spatial.scaleMax);
-    const span = sMax - sMin;
-    const aspect = Math.max(1.0, e.spatial.aspectRatio ?? 1.0);
-    const eR2 = sMin * sMin + 2.0 * sMin * span * eu1 + span * span * eu2;
-    const areaInCells = (Math.PI * eR2) / aspect;
-    const cellProb = EFFECT_CELL_OCCUPANCY * (winShares.get(e.id) ?? 0);
-    // Poisson overlap-adjusted planetary surface coverage for this effect
-    const worldShare = 1.0 - Math.exp(-cellProb * areaInCells);
-    stats.set(e.id, {
-      winShare: winShares.get(e.id) ?? 0,
-      worldShare,
-      minDiameterMeters: 2.0 * sMin * EFFECT_CELL_SIZE_MIN,
-      maxDiameterMeters: 2.0 * sMax * EFFECT_CELL_SIZE_MAX,
-      avgDiameterMeters: 2.0 * (sMin + span * eu1) * avgCellSize,
-      avgWidthMeters: (2.0 * (sMin + span * eu1) * avgCellSize) / aspect,
-      aspectRatio: aspect,
-    });
-  }
+  const computeGroup = (group, occupancy, isDynamic) => {
+    if (group.length === 0) return;
+    const winShares = new Map();
+    if (group.length === 1) {
+      winShares.set(group[0].id, 1.0);
+    } else {
+      const steps = 240;
+      let total = 0;
+      for (let i = 0; i < group.length; i++) {
+        const ri = Math.max(1e-6, group[i].rarity ?? 1.0);
+        const h = ri / steps;
+        let sum = 0;
+        for (let s = 0; s <= steps; s++) {
+          const t = s * h;
+          let prod = 1.0;
+          for (let j = 0; j < group.length; j++) {
+            if (j === i) continue;
+            const rj = Math.max(1e-6, group[j].rarity ?? 1.0);
+            const p = t / rj;
+            prod *= p < 1.0 ? p : 1.0;
+          }
+          const weight = (s === 0 || s === steps) ? 1 : (s % 2 === 1 ? 4 : 2);
+          sum += weight * prod;
+        }
+        const prob = (sum * h / 3.0) / ri;
+        winShares.set(group[i].id, prob);
+        total += prob;
+      }
+      if (total > 0) {
+        for (const [k, v] of winShares.entries()) winShares.set(k, v / total);
+      }
+    }
+
+    for (const e of group) {
+      const sMin = e.spatial.scaleMin;
+      const sMax = Math.min(1.15, e.spatial.scaleMax);
+      const span = sMax - sMin;
+      const aspect = Math.max(1.0, e.spatial.aspectRatio ?? 1.0);
+      const eR2 = sMin * sMin + 2.0 * sMin * span * eu1 + span * span * eu2;
+      const areaInCells = (Math.PI * eR2) / aspect;
+      const cellProb = occupancy * (winShares.get(e.id) ?? 0);
+      const worldShare = 1.0 - Math.exp(-cellProb * areaInCells);
+      stats.set(e.id, {
+        isDynamic,
+        layerOccupancy: occupancy,
+        driftSpeedMin: isDynamic ? MOVING_DRIFT_SPEED_MIN : 0.0,
+        driftSpeedMax: isDynamic ? MOVING_DRIFT_SPEED_MAX : 0.0,
+        winShare: winShares.get(e.id) ?? 0,
+        worldShare,
+        minDiameterMeters: 2.0 * sMin * EFFECT_CELL_SIZE_MIN,
+        maxDiameterMeters: 2.0 * sMax * EFFECT_CELL_SIZE_MAX,
+        avgDiameterMeters: 2.0 * (sMin + span * eu1) * avgCellSize,
+        avgWidthMeters: (2.0 * (sMin + span * eu1) * avgCellSize) / aspect,
+        aspectRatio: aspect,
+      });
+    }
+  };
+
+  computeGroup(effects.filter((e) => !e.dynamic), STATIC_EFFECT_OCCUPANCY, false);
+  computeGroup(effects.filter((e) => e.dynamic), MOVING_EFFECT_OCCUPANCY, true);
   return stats;
 }
 
-__exp.REGISTERED_EFFECTS = REGISTERED_EFFECTS; __exp.EFFECT_GPU_STRIDE_FLOATS = EFFECT_GPU_STRIDE_FLOATS; __exp.MAX_DISTANT_EFFECTS = MAX_DISTANT_EFFECTS; __exp.DISTANT_EFFECTS_BUFFER_BYTES = DISTANT_EFFECTS_BUFFER_BYTES; __exp.packEffectsForGpu = packEffectsForGpu; __exp.pickCellEffect = pickCellEffect; __exp.evalEffectCellSize = evalEffectCellSize; __exp.evalEffectRotAngle = evalEffectRotAngle; __exp.evalEffectBlend = evalEffectBlend; __exp.evalVoltaicFlash = evalVoltaicFlash; __exp.gatherDistantEffects = gatherDistantEffects; __exp.packDistantEffectsBuffer = packDistantEffectsBuffer; __exp.evaluateActiveEffects = evaluateActiveEffects; __exp.computeEffectWorldStats = computeEffectWorldStats;
+__exp.REGISTERED_EFFECTS = REGISTERED_EFFECTS; __exp.EFFECT_GPU_STRIDE_FLOATS = EFFECT_GPU_STRIDE_FLOATS; __exp.MAX_DISTANT_EFFECTS = MAX_DISTANT_EFFECTS; __exp.DISTANT_EFFECTS_BUFFER_BYTES = DISTANT_EFFECTS_BUFFER_BYTES; __exp.packEffectsForGpu = packEffectsForGpu; __exp.evalMovingDriftVelocity = evalMovingDriftVelocity; __exp.pickCellEffect = pickCellEffect; __exp.evalEffectCellSize = evalEffectCellSize; __exp.evalEffectRotAngle = evalEffectRotAngle; __exp.evalStaticEffectBlend = evalStaticEffectBlend; __exp.evalMovingEffectBlend = evalMovingEffectBlend; __exp.evalEffectBlend = evalEffectBlend; __exp.evalVoltaicFlash = evalVoltaicFlash; __exp.gatherDistantEffects = gatherDistantEffects; __exp.packDistantEffectsBuffer = packDistantEffectsBuffer; __exp.evaluateActiveEffects = evaluateActiveEffects; __exp.computeEffectWorldStats = computeEffectWorldStats;
 },
 /* src/world/mesh-handle.js */
 16: (__req, __exp) => {
@@ -6050,7 +6169,7 @@ class StatefulEntityPool {
     this.despawnRadius = effFog * 1.12;
   }
 
-  _spawnOne(playerX, playerY, playerZ, seed, forwardDir = null, initial = false) {
+  _spawnOne(playerX, playerY, playerZ, seed, forwardDir = null, initial = false, time = 0.0) {
     let ang;
     let dist;
     if (initial) {
@@ -6075,7 +6194,7 @@ class StatefulEntityPool {
 
     const blend = evalBiomeBlend(wx, wz, seed);
     const biome = REGISTERED_BIOMES[blend.b0];
-    const effBlend = evalEffectBlend(wx, wz, seed);
+    const effBlend = evalEffectBlend(wx, wz, seed, time);
 
     // Combine biome creatures + biome-independent regional effect creatures at (wx, wz)
     const choices = [];
@@ -6205,7 +6324,7 @@ class StatefulEntityPool {
     if (!this._initialized) {
       this._initialized = true;
       for (let i = 0; i < this.maxCount; i++) {
-        const ent = this._spawnOne(playerX, playerY, playerZ, seed, forwardDir, true);
+        const ent = this._spawnOne(playerX, playerY, playerZ, seed, forwardDir, true, time);
         if (ent) this.entities.push(ent);
       }
     }
@@ -6221,7 +6340,7 @@ class StatefulEntityPool {
       const dSq = dx * dx + dz * dz;
       if (dSq > despawnSq) {
         // Recycle slot far out in the horizon fog band (never visible in clear air!)
-        const replacement = this._spawnOne(playerX, playerY, playerZ, seed, forwardDir, false);
+        const replacement = this._spawnOne(playerX, playerY, playerZ, seed, forwardDir, false, time);
         if (replacement) {
           this.entities[i] = replacement;
         } else {
@@ -6239,7 +6358,7 @@ class StatefulEntityPool {
     // Gently top up pool strictly in the horizon mist ring if quality preset increased or a slot was skipped
     let spawned = 0;
     while (this.entities.length < this.maxCount && spawned < 2) {
-      const ent = this._spawnOne(playerX, playerY, playerZ, seed, forwardDir, false);
+      const ent = this._spawnOne(playerX, playerY, playerZ, seed, forwardDir, false, time);
       if (ent) this.entities.push(ent);
       spawned++;
     }
@@ -6784,7 +6903,7 @@ __exp.registerAllStructures = registerAllStructures; __exp.gatherNearbyStructure
 // Shared WGSL structs, integer lattice hashes, 2D/3D noise, Rendezvous Power-Voronoi,
 // grounded 3D SDF density, and atmospheric fog helpers.
 // Exact mathematical mirror of src/seed.js, src/biomes/index.js, and src/world/density.js.
-const { MAX_SUNS, MAX_MOONS, SEA_LEVEL, BIOME_CELL_SIZE_MIN, BIOME_CELL_SIZE_MAX, EFFECT_CELL_SIZE_MIN, EFFECT_CELL_SIZE_MAX, EFFECT_CELL_OCCUPANCY } = __req(0);
+const { MAX_SUNS, MAX_MOONS, SEA_LEVEL, BIOME_CELL_SIZE_MIN, BIOME_CELL_SIZE_MAX, EFFECT_CELL_SIZE_MIN, EFFECT_CELL_SIZE_MAX, EFFECT_CELL_OCCUPANCY, STATIC_EFFECT_OCCUPANCY, MOVING_EFFECT_OCCUPANCY, MOVING_DRIFT_SPEED_MIN, MOVING_DRIFT_SPEED_MAX } = __req(0);
 
 const WGSL_SUN_SLOTS = Math.max(1, MAX_SUNS);
 const WGSL_MOON_SLOTS = Math.max(1, MAX_MOONS);
@@ -6800,6 +6919,10 @@ const BIOME_CELL_SIZE_MAX: f32 = ${BIOME_CELL_SIZE_MAX.toFixed(1)};
 const EFFECT_CELL_SIZE_MIN: f32 = ${EFFECT_CELL_SIZE_MIN.toFixed(1)};
 const EFFECT_CELL_SIZE_MAX: f32 = ${EFFECT_CELL_SIZE_MAX.toFixed(1)};
 const EFFECT_CELL_OCCUPANCY: f32 = ${EFFECT_CELL_OCCUPANCY.toFixed(4)};
+const STATIC_EFFECT_OCCUPANCY: f32 = ${STATIC_EFFECT_OCCUPANCY.toFixed(4)};
+const MOVING_EFFECT_OCCUPANCY: f32 = ${MOVING_EFFECT_OCCUPANCY.toFixed(4)};
+const MOVING_DRIFT_SPEED_MIN: f32 = ${MOVING_DRIFT_SPEED_MIN.toFixed(3)};
+const MOVING_DRIFT_SPEED_MAX: f32 = ${MOVING_DRIFT_SPEED_MAX.toFixed(3)};
 const MAX_VERTS_PER_SLOT: u32 = 9216u;
 const MAX_INDICES_PER_SLOT: u32 = 49152u;
 const MAX_INSTANCES_PER_SLOT: u32 = 512u;
@@ -7584,14 +7707,19 @@ fn evalDensityFromColumn(x: f32, y: f32, z: f32, col: ColumnCacheEntry, seed: u3
 }
 `;
 
-// WGSL Sparse Rotated & Domain-Warped 3x3 Anomaly Field Evaluator (exact mirror of src/effects/index.js).
-// Included by chunk-density.wgsl.js where `effects: array<EffectGpuData>` is bound.
+// WGSL Dual-Layer Anomaly/Front Field Evaluator (exact mirror of src/effects/index.js).
+// Supports both Fixed Regional Anomalies (chunk-baked) and Slow-Drifting Moving Fronts (live per-frame).
+// Included by chunk-density.wgsl.js and terrain.wgsl.js where `effects: array<EffectGpuData>` is bound.
 const EFFECT_EVAL_WGSL = /* wgsl */ `
-fn pickCellEffect(cx: i32, cz: i32, seed: u32, effectCount: u32) -> u32 {
-  var bestIdx: u32 = 0u;
+const MOVING_LAYER_SEED_XOR: u32 = 0x51A9F03Du;
+
+fn pickCellEffectLayer(cx: i32, cz: i32, layerSeed: u32, effectCount: u32, wantDynamic: bool) -> u32 {
+  var bestIdx: u32 = 0xFFFFFFFFu;
   var bestScore: f32 = -1.0;
-  let pickSeed = seed ^ 0x91E3C42Du;
+  let pickSeed = layerSeed ^ 0x91E3C42Du;
   for (var i: u32 = 0u; i < effectCount; i = i + 1u) {
+    let isDyn = ((effects[i].meta0.z >> 16u) & 1u) != 0u;
+    if (isDyn != wantDynamic) { continue; }
     let idHash = effects[i].meta0.x;
     let rarity = effects[i].spatial.x;
     let h = hash3i(cx, cz, bitcast<i32>(idHash), pickSeed);
@@ -7604,34 +7732,49 @@ fn pickCellEffect(cx: i32, cz: i32, seed: u32, effectCount: u32) -> u32 {
   return bestIdx;
 }
 
-fn evalEffectCellSize(seed: u32) -> f32 {
-  let h = pcg32(seed ^ 0xA10A77E1u);
+fn evalEffectCellSize(layerSeed: u32) -> f32 {
+  let h = pcg32(layerSeed ^ 0xA10A77E1u);
   return EFFECT_CELL_SIZE_MIN + hashToFloat01(h) * (EFFECT_CELL_SIZE_MAX - EFFECT_CELL_SIZE_MIN);
 }
 
-fn evalEffectRotAngle(seed: u32) -> f32 {
-  let h = pcg32(seed ^ 0x3C9D1F5Au);
+fn evalEffectRotAngle(layerSeed: u32) -> f32 {
+  let h = pcg32(layerSeed ^ 0x3C9D1F5Au);
   return 0.48 + hashToFloat01(h) * 0.72;
 }
 
-// Evaluates top-2 biome-independent effects at (wx, wz) and packs into a single u32:
+// Evaluates top-2 effects in either the Fixed Anomaly layer (wantDynamic=false) or the
+// Slow-Drifting Moving Front layer (wantDynamic=true) and packs into a single u32:
 // bits 0..7 = (e0 + 1) [0=none], bits 8..15 = w0_u8, bits 16..23 = (e1 + 1) [0=none], bits 24..31 = w1_u8
-fn evalEffectBlendPacked(wx: f32, wz: f32, seed: u32, effectCount: u32) -> u32 {
+fn evalEffectLayerPacked(wx: f32, wz: f32, seed: u32, time: f32, effectCount: u32, wantDynamic: bool) -> u32 {
   if (effectCount == 0u) {
     return 0u;
   }
-  let cellSize = evalEffectCellSize(seed);
-  let rotAng = evalEffectRotAngle(seed);
+  let layerSeed = select(seed, seed ^ MOVING_LAYER_SEED_XOR, wantDynamic);
+  let cellSize = evalEffectCellSize(layerSeed);
+  let rotAng = evalEffectRotAngle(layerSeed);
   let cA = cos(rotAng);
   let sA = sin(rotAng);
 
-  let rx = wx * cA - wz * sA + 1731.3;
-  let rz = wx * sA + wz * cA - 2419.7;
+  var ax = wx;
+  var az = wz;
+  var driftAng: f32 = 0.0;
+  if (wantDynamic) {
+    driftAng = hashToFloat01(pcg32(seed ^ 0x4F2A91E7u)) * 6.2831853;
+    let driftSpd = MOVING_DRIFT_SPEED_MIN +
+      hashToFloat01(pcg32(seed ^ 0x8B5C31D9u)) * (MOVING_DRIFT_SPEED_MAX - MOVING_DRIFT_SPEED_MIN);
+    ax = wx - cos(driftAng) * driftSpd * time;
+    az = wz - sin(driftAng) * driftSpd * time;
+  }
+
+  let offX = select(1731.3, -3117.9, wantDynamic);
+  let offZ = select(-2419.7, 1943.5, wantDynamic);
+  let rx = ax * cA - az * sA + offX;
+  let rz = ax * sA + az * cA + offZ;
 
   let warpFreq = 0.34 / cellSize;
   let warpAmp = 0.34 * cellSize;
-  let px = rx + fbm2D(rx * warpFreq, rz * warpFreq, seed ^ 0x62C49A13u, 2) * warpAmp;
-  let pz = rz + fbm2D(rx * warpFreq - 27.4, rz * warpFreq + 41.9, seed ^ 0x4E81D37Bu, 2) * warpAmp;
+  let px = rx + fbm2D(rx * warpFreq, rz * warpFreq, layerSeed ^ 0x62C49A13u, 2) * warpAmp;
+  let pz = rz + fbm2D(rx * warpFreq - 27.4, rz * warpFreq + 41.9, layerSeed ^ 0x4E81D37Bu, 2) * warpAmp;
 
   let gx = i32(floor(px / cellSize));
   let gz = i32(floor(pz / cellSize));
@@ -7640,20 +7783,22 @@ fn evalEffectBlendPacked(wx: f32, wz: f32, seed: u32, effectCount: u32) -> u32 {
   var ws = array<f32, 4>(0.0, 0.0, 0.0, 0.0);
   var used: u32 = 0u;
 
-  let occSeed = seed ^ 0x7A2F5B19u;
-  let xSeed = seed ^ 0x1B3D5F79u;
-  let zSeed = seed ^ 0x2C4E608Au;
-  let rSeed = seed ^ 0x5D7F91ABu;
-  let hSeed = seed ^ 0x8E10B3CDu;
+  let occupancy = select(STATIC_EFFECT_OCCUPANCY, MOVING_EFFECT_OCCUPANCY, wantDynamic);
+  let occSeed = layerSeed ^ 0x7A2F5B19u;
+  let xSeed = layerSeed ^ 0x1B3D5F79u;
+  let zSeed = layerSeed ^ 0x2C4E608Au;
+  let rSeed = layerSeed ^ 0x5D7F91ABu;
+  let hSeed = layerSeed ^ 0x8E10B3CDu;
 
   for (var dz: i32 = -1; dz <= 1; dz = dz + 1) {
     for (var dx: i32 = -1; dx <= 1; dx = dx + 1) {
       let cx = gx + dx;
       let cz = gz + dz;
       let occ = hashToFloat01(hash2i(cx, cz, occSeed));
-      if (occ >= EFFECT_CELL_OCCUPANCY) { continue; }
+      if (occ >= occupancy) { continue; }
 
-      let ei = pickCellEffect(cx, cz, seed, effectCount);
+      let ei = pickCellEffectLayer(cx, cz, layerSeed, effectCount, wantDynamic);
+      if (ei >= effectCount) { continue; }
       let eff = effects[ei];
 
       let hX = hash2i(cx, cz, xSeed);
@@ -7669,7 +7814,11 @@ fn evalEffectBlendPacked(wx: f32, wz: f32, seed: u32, effectCount: u32) -> u32 {
       let scaleMax = min(1.15, eff.spatial.z);
       let rad = mix(scaleMin, scaleMax, rT) * cellSize;
 
-      let headAng = hashToFloat01(hH) * 6.2831853;
+      let headAng = select(
+        hashToFloat01(hH) * 6.2831853,
+        (driftAng + rotAng) + (hashToFloat01(hH) - 0.5) * 1.05,
+        wantDynamic
+      );
       let cH = cos(headAng);
       let sH = sin(headAng);
 
@@ -7731,6 +7880,14 @@ fn evalEffectBlendPacked(wx: f32, wz: f32, seed: u32, effectCount: u32) -> u32 {
   let w1u = select(0u, u32(clamp(ws[1], 0.0, 1.0) * 255.0 + 0.5) & 0xFFu, used > 1u);
   return e0 | (w0u << 8u) | (e1 << 16u) | (w1u << 24u);
 }
+
+fn evalStaticEffectBlendPacked(wx: f32, wz: f32, seed: u32, effectCount: u32) -> u32 {
+  return evalEffectLayerPacked(wx, wz, seed, 0.0, effectCount, false);
+}
+
+fn evalMovingEffectBlendPacked(wx: f32, wz: f32, seed: u32, time: f32, effectCount: u32) -> u32 {
+  return evalEffectLayerPacked(wx, wz, seed, time, effectCount, true);
+}
 `;
 
 
@@ -7780,7 +7937,7 @@ fn buildColumns(@builtin(global_invocation_id) gid: vec3<u32>) {
   let bl = evalBiomeBlend(wx, wz, seed, biomeCount);
   let tp = blendTerrain(bl);
   let rawMacroH = evalMacroHeightWithParams(wx, wz, tp, seed);
-  let effPack = evalEffectBlendPacked(wx, wz, seed, effectCount);
+  let effPack = evalStaticEffectBlendPacked(wx, wz, seed, effectCount);
 
   let colIdx = gid.x + gid.y * DENSITY_GRID;
   columnCache[colIdx] = ColumnCacheEntry(
@@ -8194,9 +8351,9 @@ fn scatterProps(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (chosenEffP1 > 0u && chosenEffW > 0.05) {
       let eff = effects[min(chosenEffP1 - 1u, effectCount - 1u)];
 
-      // 0a. Effect Surface Props (ichor blisters, dripping slime, ash cairns, voltaic spires)
+      // 0a. Fixed Anomaly Surface Props (ichor blisters, dripping slime)
       let epStart = eff.meta0.y;
-      let epCount = eff.meta0.z;
+      let epCount = eff.meta0.z & 0xFFFFu;
       if ((wantGround || wantCeil) && epCount > 0u) {
         let rulePick = epStart + (pcg32(hEff ^ 0x2F4C6E8Au) % epCount);
         let rule = scatterRules[rulePick];
@@ -10240,7 +10397,7 @@ __exp.mat4PerspectiveZO = mat4PerspectiveZO; __exp.mat4OrthoZO = mat4OrthoZO; __
 // wet tidal shoreline, underwater caustics & coral shimmer, multi-sun/moon lighting,
 // localized deep-cave mineral flecks, PCF 3x3 directional shadows, hemisphere bounce,
 // voxel AO, and sky-matched horizon dissolve.
-const { COMMON_WGSL } = __req(33);
+const { COMMON_WGSL, EFFECT_EVAL_WGSL } = __req(33);
 const TERRAIN_WGSL = /* wgsl */ `
 ${COMMON_WGSL}
 
@@ -10257,6 +10414,8 @@ struct ChunkDrawUniform {
 @group(0) @binding(5) var<storage, read> effects: array<EffectGpuData>;
 
 @group(1) @binding(0) var<uniform> chunkDraw: ChunkDrawUniform;
+
+${EFFECT_EVAL_WGSL}
 
 struct VSIn {
   @location(0) posAndAO: vec4<f32>,
@@ -10322,7 +10481,7 @@ fn vs_main(v: VSIn) -> VSOut {
   let emissiveRGB =
     B0.emissiveColor.rgb * w0 + B1.emissiveColor.rgb * w1 + B2.emissiveColor.rgb * w2 + B3.emissiveColor.rgb * w3;
 
-  // Unpack pre-baked biome-independent regional effects (top-2 packed in packedData.w)
+  // Combine chunk-baked Fixed Regional Anomalies (packedData.w) + live Slow-Drifting Moving Fronts
   var effWeights = vec4<f32>(0.0);
   var effColA = vec3<f32>(0.0);
   var effColB = vec3<f32>(0.0);
@@ -10333,14 +10492,25 @@ fn vs_main(v: VSIn) -> VSOut {
   var effEmStr: f32 = 0.0;
   var surfTotalW: f32 = 0.0;
 
-  let effCount = u32(max(u.originChunk.w, 0));
-  let pEff = v.packedData.w;
-  if (effCount > 0u && pEff != 0u) {
-    var eSlots = array<vec2<u32>, 2>(
-      vec2<u32>(pEff & 0xFFu, (pEff >> 8u) & 0xFFu),
-      vec2<u32>((pEff >> 16u) & 0xFFu, (pEff >> 24u) & 0xFFu)
+  let effHeader = u32(max(u.originChunk.w, 0));
+  let effCount = effHeader & 0xFFFFu;
+  let hasMovingNearby = (effHeader >> 16u) != 0u;
+  let pStatic = v.packedData.w;
+  var pMoving: u32 = 0u;
+  if (effCount > 0u && hasMovingNearby) {
+    let wx = f32(chunkDraw.worldChunk.x) * CHUNK_WORLD_SIZE + v.posAndAO.x;
+    let wz = f32(chunkDraw.worldChunk.z) * CHUNK_WORLD_SIZE + v.posAndAO.z;
+    pMoving = evalMovingEffectBlendPacked(wx, wz, u.worldParams.x, u.cameraLocal.w, effCount);
+  }
+
+  if (effCount > 0u && (pStatic != 0u || pMoving != 0u)) {
+    var eSlots = array<vec2<u32>, 4>(
+      vec2<u32>(pStatic & 0xFFu, (pStatic >> 8u) & 0xFFu),
+      vec2<u32>((pStatic >> 16u) & 0xFFu, (pStatic >> 24u) & 0xFFu),
+      vec2<u32>(pMoving & 0xFFu, (pMoving >> 8u) & 0xFFu),
+      vec2<u32>((pMoving >> 16u) & 0xFFu, (pMoving >> 24u) & 0xFFu)
     );
-    for (var s: u32 = 0u; s < 2u; s = s + 1u) {
+    for (var s: u32 = 0u; s < 4u; s = s + 1u) {
       let idP1 = eSlots[s].x;
       let ew = f32(eSlots[s].y) * (1.0 / 255.0);
       if (idP1 == 0u || ew <= 0.002) { continue; }
@@ -13174,7 +13344,7 @@ const { SKY_AND_POST_WGSL, POST_WGSL } = __req(45);
 const { WATER_WGSL } = __req(46);
 
 const UNIFORM_ALIGN = 256;
-const MAX_DYNAMIC_INSTANCES = 768;
+const MAX_DYNAMIC_INSTANCES = 1024;
 const MAX_TELEPORT_COORD = 10_000_000;
 
 class AlienWorldApp {
@@ -14231,9 +14401,12 @@ class AlienWorldApp {
               if (r > 0 && Math.abs(dx) !== r && Math.abs(dz) !== r) continue;
               const wx = dx * step;
               const wz = dz * step;
-              const eb = evalEffectBlend(wx, wz, this.worldSeed);
+              const eb = evalEffectBlend(wx, wz, this.worldSeed, this.time);
               if (eb.e0 === targetIdx && eb.w0 > 0.78) {
                 return { wx, wz, w0: eb.w0 };
+              }
+              if (eb.e1 === targetIdx && eb.w1 > 0.78) {
+                return { wx, wz, w0: eb.w1 };
               }
             }
           }
@@ -14248,6 +14421,9 @@ class AlienWorldApp {
       },
       setCelestialTime: (sec) => {
         this.celestialTime = Number(sec) || 0;
+      },
+      setTime: (sec) => {
+        this.time = Number(sec) || 0;
       },
       setTimeScale: (scale) => {
         this.timeScale = Number(scale) || 0;
@@ -14450,7 +14626,7 @@ class AlienWorldApp {
     knob.setAttribute('cx', kx); knob.setAttribute('cy', ky);
   }
 
-  _updateStormPhenomena(dt, wx, wy, wz, forward, effectState, openAir) {
+  _updateStormPhenomena(dt, wx, wy, wz, forward, effectState, openAir, effectBlend = null, densityScale = 1.0) {
     // 1. Advance active Voltaic Squall 3D lightning bolts & nearby crackling static arcs
     const boltHandle = this.meshRegistry.get('voltaicBolt');
     const elecRate = (effectState.lightningRate || 0) * openAir;
@@ -14582,56 +14758,125 @@ class AlienWorldApp {
     this._prevEffectFlash = effectState.lightningFlash;
     this._activeStrikeFlash = boltFlash;
 
-    // 2. World-anchored 3D blowing sandstorm gusts around the player inside Dust Maelstroms
+    // 2. World-anchored 3D dynamic ambient particles & storm sprites for all active Moving Fronts
+    // (dust gusts, falling volcanic embers, orbiting Arc-Wisps, and astral migration opal motes)
     this._stormGusts.length = 0;
-    const dustEnv = (effectState.dustHaze || 0) * openAir;
-    const dustHandle = this.meshRegistry.get('dustWisp');
-    if (dustHandle && dustEnv > 0.08) {
-      const cellXZ = 14.0;
-      const cellY = 12.0;
-      const cx0 = Math.floor(wx / cellXZ);
-      const cy0 = Math.floor(wy / cellY);
-      const cz0 = Math.floor(wz / cellXZ);
-      const keepProb = Math.min(0.95, 0.25 + dustEnv * 0.70);
-      for (let dz = -2; dz <= 2; dz++) {
-        for (let dy = -1; dy <= 1; dy++) {
-          for (let dx = -2; dx <= 2; dx++) {
+    if (!effectBlend || openAir <= 0.04) return;
+
+    const movingSlots = [
+      [effectBlend.movingE0, effectBlend.movingW0],
+      [effectBlend.movingE1, effectBlend.movingW1],
+    ];
+
+    for (let si = 0; si < movingSlots.length; si++) {
+      const [ei, rawW] = movingSlots[si];
+      if (ei < 0 || rawW <= 0.05) continue;
+      const eff = REGISTERED_EFFECTS[ei];
+      if (!eff || !eff.dynamic || !eff.ambientEntities || eff.ambientEntities.length === 0) continue;
+
+      const wEff = Math.min(1.0, rawW) * openAir;
+      if (wEff <= 0.05) continue;
+      const frontFade = Math.min(1.0, (wEff - 0.05) / 0.30);
+
+      for (let ri = 0; ri < eff.ambientEntities.length; ri++) {
+        const rule = eff.ambientEntities[ri];
+        const handle = this.meshRegistry.get(rule.id);
+        if (!handle) continue;
+
+        let cellXZ = 15.0;
+        let cellY = 12.0;
+        let radXZ = 2;
+        let radY = 1;
+        let baseKeep = 0.20;
+        let weightKeep = 0.55;
+        let checkTerrain = false;
+        let minClearance = 1.5;
+
+        if (rule.id === 'dustWisp') {
+          cellXZ = 14.0; cellY = 12.0; radXZ = 2; radY = 1;
+          baseKeep = 0.25; weightKeep = 0.70;
+        } else if (rule.id === 'cinderEmber') {
+          cellXZ = 14.0; cellY = 12.0; radXZ = 3; radY = 1;
+          baseKeep = 0.20; weightKeep = 0.62;
+        } else if (rule.id === 'arcWisp') {
+          cellXZ = 26.0; cellY = 18.0; radXZ = 2; radY = 1;
+          baseKeep = 0.14; weightKeep = 0.38;
+          checkTerrain = true;
+          minClearance = 6.5;
+        } else if (rule.id === 'sporeMote') {
+          cellXZ = 16.0; cellY = 14.0; radXZ = 3; radY = 1;
+          baseKeep = 0.16; weightKeep = 0.52;
+        }
+
+        const cx0 = Math.floor(wx / cellXZ);
+        const cy0 = Math.floor(wy / cellY);
+        const cz0 = Math.floor(wz / cellXZ);
+        const keepProb = Math.min(0.95, (baseKeep + wEff * weightKeep) * Math.max(0.45, densityScale));
+        const maxDist = (radXZ + 0.65) * cellXZ;
+        const fadeInner = maxDist * 0.62;
+        const salt = ((eff.idHash ^ (ri * 0x9E3779B9) ^ 0x51A7E3C1) | 0);
+
+        for (let dz = -radXZ; dz <= radXZ; dz++) {
+          for (let dx = -radXZ; dx <= radXZ; dx++) {
             const gx = cx0 + dx;
-            const gy = cy0 + dy;
             const gz = cz0 + dz;
-            // Fast deterministic integer hash per 3D world cell (world-anchored, zero camera-stick)
-            let h = Math.imul(gx, 374761393) ^ Math.imul(gy, 668265263) ^ Math.imul(gz, 2147483647) ^ 0x51A7E3C1;
-            h = Math.imul(h ^ (h >>> 13), 1274126177);
-            h = (h ^ (h >>> 16)) >>> 0;
-            if ((h / 4294967296) > keepProb) continue;
+            let colFloor = SEA_LEVEL + minClearance;
+            if (checkTerrain) {
+              const colX = (gx + 0.5) * cellXZ;
+              const colZ = (gz + 0.5) * cellXZ;
+              const { height } = evalMacroHeight(colX, colZ, this.worldSeed);
+              colFloor = Math.max(height, SEA_LEVEL) + minClearance;
+            }
 
-            const h1 = (Math.imul(h ^ 0x27D4EB2D, 2246822519) >>> 0) / 4294967296;
-            const h2 = (Math.imul(h ^ 0x165667B1, 3266489917) >>> 0) / 4294967296;
-            const h3 = (Math.imul(h ^ 0x85EBCA77, 668265263) >>> 0) / 4294967296;
-            const h4 = (Math.imul(h ^ 0xC2B2AE3D, 2654435761) >>> 0) / 4294967296;
+            for (let dy = -radY; dy <= radY; dy++) {
+              const gy = cy0 + dy;
+              // Fast deterministic integer hash per 3D world cell (world-anchored, zero camera-stick)
+              let h = Math.imul(gx, 374761393) ^ Math.imul(gy, 668265263) ^ Math.imul(gz, 2147483647) ^ salt;
+              h = Math.imul(h ^ (h >>> 13), 1274126177);
+              h = (h ^ (h >>> 16)) >>> 0;
+              if ((h / 4294967296) > keepProb) continue;
 
-            const px = (gx + h1) * cellXZ;
-            const py = (gy + h2) * cellY;
-            const pz = (gz + h3) * cellXZ;
-            if (py < SEA_LEVEL + 1.2) continue;
+              const h1 = (Math.imul(h ^ 0x27D4EB2D, 2246822519) >>> 0) / 4294967296;
+              const h2 = (Math.imul(h ^ 0x165667B1, 3266489917) >>> 0) / 4294967296;
+              const h3 = (Math.imul(h ^ 0x85EBCA77, 668265263) >>> 0) / 4294967296;
+              const h4 = (Math.imul(h ^ 0xC2B2AE3D, 2654435761) >>> 0) / 4294967296;
 
-            const gustScale = (0.95 + h4 * 1.75) * (0.55 + 0.45 * dustEnv);
-            this._stormGusts.push({
-              meshId: dustHandle.meshId,
-              animMode: dustHandle.ambientAnimMode,
-              wx: px, wy: py, wz: pz,
-              scale: gustScale,
-              yaw: 0,
-              pitch: 2.3 + h3 * 1.4, // WIND_STREAK speed
-              phase: h4 * Math.PI * 2,
-              orbitRadius: 20,
-              color: [
-                0.82 + h1 * 0.16,
-                0.55 + h2 * 0.18,
-                0.24 + h3 * 0.16,
-              ],
-              glow: 0.34,
-            });
+              const px = (gx + h1) * cellXZ;
+              const py = (gy + h2) * cellY;
+              const pz = (gz + h3) * cellXZ;
+              if (py < colFloor) continue;
+
+              const horizDist = Math.hypot(px - wx, pz - wz);
+              if (horizDist >= maxDist) continue;
+              const edgeT = Math.max(0.0, Math.min(1.0, (maxDist - horizDist) / Math.max(1.0, maxDist - fadeInner)));
+              const edgeFade = edgeT * edgeT * (3.0 - 2.0 * edgeT);
+              const visScale = frontFade * edgeFade;
+              if (visScale <= 0.02) continue;
+
+              const baseScale = rule.scaleMin + (rule.scaleMax - rule.scaleMin) * Math.pow(Math.max(1e-4, h4), 1.2);
+              const colT = h1;
+              const col = [
+                rule.colorA[0] + (rule.colorB[0] - rule.colorA[0]) * colT,
+                rule.colorA[1] + (rule.colorB[1] - rule.colorA[1]) * colT,
+                rule.colorA[2] + (rule.colorB[2] - rule.colorA[2]) * colT,
+              ];
+              const animSpeed = rule.id === 'dustWisp'
+                ? (2.3 + h3 * 1.4)
+                : ((rule.speed ?? 1.0) * (0.82 + h3 * 0.36));
+
+              this._stormGusts.push({
+                meshId: handle.meshId,
+                animMode: handle.animMode,
+                wx: px, wy: py, wz: pz,
+                scale: baseScale * (0.35 + 0.65 * visScale),
+                yaw: h2 * Math.PI * 2,
+                pitch: animSpeed,
+                phase: h4 * Math.PI * 2,
+                orbitRadius: Math.min(255, Math.round(rule.orbitRadius ?? 8)),
+                color: col,
+                glow: rule.glow ?? 1.5,
+              });
+            }
           }
         }
       }
@@ -14717,9 +14962,12 @@ class AlienWorldApp {
     const camLocal = [this.flight.local[0], this.flight.local[1], this.flight.local[2]];
     const { forward, up } = this.flight.getBasis();
 
-    // 2. Evaluate player biome blend, biome-independent regional effects, celestial cycle, atmosphere, cave & audio
+    // 2. Evaluate player biome blend, dual-layer regional effects (fixed anomalies + moving fronts), celestial cycle, atmosphere, cave & audio
+    const preset = QUALITY_PRESETS[this.qualityKey];
+    const viewPreset = VIEW_DISTANCES[this.viewDistanceKey];
+    const forwardReachMeters = (viewPreset.loadRadiusChunks + viewPreset.leadChunks) * CHUNK_WORLD_SIZE;
     const biomeBlend = evalBiomeBlend(wx, wz, this.worldSeed);
-    const effectBlend = evalEffectBlend(wx, wz, this.worldSeed);
+    const effectBlend = evalEffectBlend(wx, wz, this.worldSeed, this.time);
     this._lastEffectBlend = effectBlend;
     const baseAtm = blendAtmosphere(biomeBlend);
     const celState = evaluateCelestial(this.celestialSystem, this.celestialTime, baseAtm);
@@ -14729,7 +14977,9 @@ class AlienWorldApp {
     const atm = effectState.atmosphere;
     const targetCave = evalCaveEnclosure(wx, wy, wz, this.worldSeed);
     this.caveEnclosureSmooth += (targetCave - this.caveEnclosureSmooth) * Math.min(1.0, dt * 3.5);
-    this._updateStormPhenomena(paused ? 0 : dt, wx, wy, wz, forward, effectState, openAir);
+    this._updateStormPhenomena(
+      paused ? 0 : dt, wx, wy, wz, forward, effectState, openAir, effectBlend, preset.scatterDensityScale
+    );
     const effectiveFlash = Math.min(1.0, Math.max(effectState.lightningFlash, this._activeStrikeFlash));
     const extraFlash = Math.max(0.0, effectiveFlash - effectState.lightningFlash) * openAir;
     if (extraFlash > 0.01) {
@@ -14748,9 +14998,6 @@ class AlienWorldApp {
     this.audio.update(dt, this.flight.speed, biomeBlend, this.caveEnclosureSmooth, wy, effectState.audio);
 
     // 3. Compute effective horizon fog range, then update hybrid stateful creatures & sparse deterministic structures
-    const preset = QUALITY_PRESETS[this.qualityKey];
-    const viewPreset = VIEW_DISTANCES[this.viewDistanceKey];
-    const forwardReachMeters = (viewPreset.loadRadiusChunks + viewPreset.leadChunks) * CHUNK_WORLD_SIZE;
     const effRangeScale = 1.0 + (effectState.fogRangeScale - 1.0) * (1.0 - this.caveEnclosureSmooth * 0.7);
     const dustNearPull = 1.0 - (effectState.dustHaze || 0) * 0.52 * openAir;
     const fogStart = viewPreset.fogStart * Math.max(0.16, effRangeScale * dustNearPull);
@@ -14799,7 +15046,13 @@ class AlienWorldApp {
     const shadowFrustumPlanes = celState.shadowEnabled ? extractFrustumPlanesZO(shadowViewProj) : null;
     const shadowMaxDist = shadowHalfExtent + Math.hypot(forward[0], forward[2]) * shadowLead;
 
-    // 5. Upload GlobalUniforms (448 bytes) & CelestialUniforms
+    // 5. Gather distant storms/anomalies & upload GlobalUniforms (448 bytes), CelestialUniforms, DistantEffectsUniforms
+    const distMeta = { anyMovingNearTerrain: false };
+    const distantEffects = gatherDistantEffects(
+      wx, wz, this.worldSeed, this.time, forward[0], forward[2], 4200.0, forwardReachMeters + 180.0, distMeta
+    );
+    const hasMovingNearTerrain = distMeta.anyMovingNearTerrain || (effectBlend.movingW0 > 0.001);
+
     const gf = this._globalF32;
     const gi = this._globalI32;
     const gu = this._globalU32;
@@ -14808,7 +15061,8 @@ class AlienWorldApp {
     gf.set(shadowViewProj, 32);
 
     gf[48] = camLocal[0]; gf[49] = camLocal[1]; gf[50] = camLocal[2]; gf[51] = this.time;
-    gi[52] = originX;     gi[53] = originY;     gi[54] = originZ;     gi[55] = this.effectCount | 0;
+    gi[52] = originX;     gi[53] = originY;     gi[54] = originZ;
+    gi[55] = ((this.effectCount & 0xFFFF) | (hasMovingNearTerrain ? (1 << 16) : 0)) | 0;
     gf[56] = celState.primaryDir[0]; gf[57] = celState.primaryDir[1]; gf[58] = celState.primaryDir[2]; gf[59] = celState.primaryPower;
     gf[60] = fogStart;    gf[61] = fogEnd;      gf[62] = fogDensity;  gf[63] = shadowMaxDist;
     gf[64] = this.width;  gf[65] = this.height; gf[66] = near;        gf[67] = far;
@@ -14832,7 +15086,6 @@ class AlienWorldApp {
     packCelestialBuffer(celState, this._celestialF32, this._celestialU32);
     this.device.queue.writeBuffer(this.celestialUniformBuffer, 0, this._celestialCpu);
 
-    const distantEffects = gatherDistantEffects(wx, wz, this.worldSeed, this.time, forward[0], forward[2]);
     packDistantEffectsBuffer(distantEffects, celState.daylight, celState.nightVis, viewPreset.fogEnd, this._distantEffectsF32);
     this.device.queue.writeBuffer(this.distantEffectsUniformBuffer, 0, this._distantEffectsCpu);
 
@@ -15156,7 +15409,12 @@ class AlienWorldApp {
         const e0 = REGISTERED_EFFECTS[effectBlend.e0];
         const pct = Math.round(effectBlend.w0 * 100);
         document.getElementById('hud-effect-dot').style.background = e0.accentColor;
-        document.getElementById('hud-effect-name').textContent = `${e0.name} · ${pct}%`;
+        let label = `${e0.name} · ${pct}%`;
+        if (effectBlend.e1 >= 0 && effectBlend.w1 >= 0.12 && effectBlend.e1 !== effectBlend.e0) {
+          const e1 = REGISTERED_EFFECTS[effectBlend.e1];
+          label += ` + ${e1.name}`;
+        }
+        document.getElementById('hud-effect-name').textContent = label;
         effRow.classList.remove('hidden');
       } else {
         effRow.classList.add('hidden');

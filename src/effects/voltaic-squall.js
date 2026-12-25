@@ -5,10 +5,11 @@
 export default {
   id: 'voltaic-squall',
   name: 'Voltaic Squall',
-  shortKind: 'Electrical Storm',
+  shortKind: 'Moving Electrical Storm',
+  dynamic: true,
   accentColor: '#9b7bff',
   description:
-    'A brooding ionized cloudbank that dims daylight into deep storm-indigo and periodically erupts with flashes of sheet lightning, briefly illuminating cliff faces and cloud decks. Crackling fulgurite spires sprout on ridges while erratic Arc-Wisps dart between peaks.',
+    'A slow-drifting ionized cloudbank that dims daylight into deep storm-indigo as it rolls across any biome, erupting with flashes of sheet lightning and 3D thunderbolts while slicking rock with rain-dampened sheen and attracting erratic Arc-Wisps.',
   rarity: 1.0,
 
   // Large storm cells (~1.1 km to ~3.2 km wide)
@@ -30,7 +31,7 @@ export default {
     emissiveStrength: 1.65,
   },
 
-  floraSuppress: 0.10,
+  floraSuppress: 0.0,
 
   atmosphere: {
     skyZenith: [0.025, 0.035, 0.12],
@@ -71,18 +72,7 @@ export default {
     harmonicShimmer: 0.22,
   },
 
-  props: [
-    {
-      id: 'voltaicSpire',
-      placement: 'ground',
-      density: 0.52,
-      scaleMin: 1.10,
-      scaleMax: 3.30,
-      colorA: [0.22, 0.20, 0.46],
-      colorB: [0.64, 0.82, 1.00],
-      glow: 3.20,
-    },
-  ],
+  props: [],
 
   ambientEntities: [
     {

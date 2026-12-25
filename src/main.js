@@ -59,7 +59,7 @@ import { SKY_AND_POST_WGSL, POST_WGSL } from './shaders/sky-and-post.wgsl.js';
 import { WATER_WGSL } from './shaders/water.wgsl.js';
 
 const UNIFORM_ALIGN = 256;
-const MAX_DYNAMIC_INSTANCES = 768;
+const MAX_DYNAMIC_INSTANCES = 1024;
 const MAX_TELEPORT_COORD = 10_000_000;
 
 class AlienWorldApp {
@@ -1116,9 +1116,12 @@ class AlienWorldApp {
               if (r > 0 && Math.abs(dx) !== r && Math.abs(dz) !== r) continue;
               const wx = dx * step;
               const wz = dz * step;
-              const eb = evalEffectBlend(wx, wz, this.worldSeed);
+              const eb = evalEffectBlend(wx, wz, this.worldSeed, this.time);
               if (eb.e0 === targetIdx && eb.w0 > 0.78) {
                 return { wx, wz, w0: eb.w0 };
+              }
+              if (eb.e1 === targetIdx && eb.w1 > 0.78) {
+                return { wx, wz, w0: eb.w1 };
               }
             }
           }
@@ -1133,6 +1136,9 @@ class AlienWorldApp {
       },
       setCelestialTime: (sec) => {
         this.celestialTime = Number(sec) || 0;
+      },
+      setTime: (sec) => {
+        this.time = Number(sec) || 0;
       },
       setTimeScale: (scale) => {
         this.timeScale = Number(scale) || 0;
@@ -1335,7 +1341,7 @@ class AlienWorldApp {
     knob.setAttribute('cx', kx); knob.setAttribute('cy', ky);
   }
 
-  _updateStormPhenomena(dt, wx, wy, wz, forward, effectState, openAir) {
+  _updateStormPhenomena(dt, wx, wy, wz, forward, effectState, openAir, effectBlend = null, densityScale = 1.0) {
     // 1. Advance active Voltaic Squall 3D lightning bolts & nearby crackling static arcs
     const boltHandle = this.meshRegistry.get('voltaicBolt');
     const elecRate = (effectState.lightningRate || 0) * openAir;
@@ -1467,56 +1473,125 @@ class AlienWorldApp {
     this._prevEffectFlash = effectState.lightningFlash;
     this._activeStrikeFlash = boltFlash;
 
-    // 2. World-anchored 3D blowing sandstorm gusts around the player inside Dust Maelstroms
+    // 2. World-anchored 3D dynamic ambient particles & storm sprites for all active Moving Fronts
+    // (dust gusts, falling volcanic embers, orbiting Arc-Wisps, and astral migration opal motes)
     this._stormGusts.length = 0;
-    const dustEnv = (effectState.dustHaze || 0) * openAir;
-    const dustHandle = this.meshRegistry.get('dustWisp');
-    if (dustHandle && dustEnv > 0.08) {
-      const cellXZ = 14.0;
-      const cellY = 12.0;
-      const cx0 = Math.floor(wx / cellXZ);
-      const cy0 = Math.floor(wy / cellY);
-      const cz0 = Math.floor(wz / cellXZ);
-      const keepProb = Math.min(0.95, 0.25 + dustEnv * 0.70);
-      for (let dz = -2; dz <= 2; dz++) {
-        for (let dy = -1; dy <= 1; dy++) {
-          for (let dx = -2; dx <= 2; dx++) {
+    if (!effectBlend || openAir <= 0.04) return;
+
+    const movingSlots = [
+      [effectBlend.movingE0, effectBlend.movingW0],
+      [effectBlend.movingE1, effectBlend.movingW1],
+    ];
+
+    for (let si = 0; si < movingSlots.length; si++) {
+      const [ei, rawW] = movingSlots[si];
+      if (ei < 0 || rawW <= 0.05) continue;
+      const eff = REGISTERED_EFFECTS[ei];
+      if (!eff || !eff.dynamic || !eff.ambientEntities || eff.ambientEntities.length === 0) continue;
+
+      const wEff = Math.min(1.0, rawW) * openAir;
+      if (wEff <= 0.05) continue;
+      const frontFade = Math.min(1.0, (wEff - 0.05) / 0.30);
+
+      for (let ri = 0; ri < eff.ambientEntities.length; ri++) {
+        const rule = eff.ambientEntities[ri];
+        const handle = this.meshRegistry.get(rule.id);
+        if (!handle) continue;
+
+        let cellXZ = 15.0;
+        let cellY = 12.0;
+        let radXZ = 2;
+        let radY = 1;
+        let baseKeep = 0.20;
+        let weightKeep = 0.55;
+        let checkTerrain = false;
+        let minClearance = 1.5;
+
+        if (rule.id === 'dustWisp') {
+          cellXZ = 14.0; cellY = 12.0; radXZ = 2; radY = 1;
+          baseKeep = 0.25; weightKeep = 0.70;
+        } else if (rule.id === 'cinderEmber') {
+          cellXZ = 14.0; cellY = 12.0; radXZ = 3; radY = 1;
+          baseKeep = 0.20; weightKeep = 0.62;
+        } else if (rule.id === 'arcWisp') {
+          cellXZ = 26.0; cellY = 18.0; radXZ = 2; radY = 1;
+          baseKeep = 0.14; weightKeep = 0.38;
+          checkTerrain = true;
+          minClearance = 6.5;
+        } else if (rule.id === 'sporeMote') {
+          cellXZ = 16.0; cellY = 14.0; radXZ = 3; radY = 1;
+          baseKeep = 0.16; weightKeep = 0.52;
+        }
+
+        const cx0 = Math.floor(wx / cellXZ);
+        const cy0 = Math.floor(wy / cellY);
+        const cz0 = Math.floor(wz / cellXZ);
+        const keepProb = Math.min(0.95, (baseKeep + wEff * weightKeep) * Math.max(0.45, densityScale));
+        const maxDist = (radXZ + 0.65) * cellXZ;
+        const fadeInner = maxDist * 0.62;
+        const salt = ((eff.idHash ^ (ri * 0x9E3779B9) ^ 0x51A7E3C1) | 0);
+
+        for (let dz = -radXZ; dz <= radXZ; dz++) {
+          for (let dx = -radXZ; dx <= radXZ; dx++) {
             const gx = cx0 + dx;
-            const gy = cy0 + dy;
             const gz = cz0 + dz;
-            // Fast deterministic integer hash per 3D world cell (world-anchored, zero camera-stick)
-            let h = Math.imul(gx, 374761393) ^ Math.imul(gy, 668265263) ^ Math.imul(gz, 2147483647) ^ 0x51A7E3C1;
-            h = Math.imul(h ^ (h >>> 13), 1274126177);
-            h = (h ^ (h >>> 16)) >>> 0;
-            if ((h / 4294967296) > keepProb) continue;
+            let colFloor = SEA_LEVEL + minClearance;
+            if (checkTerrain) {
+              const colX = (gx + 0.5) * cellXZ;
+              const colZ = (gz + 0.5) * cellXZ;
+              const { height } = evalMacroHeight(colX, colZ, this.worldSeed);
+              colFloor = Math.max(height, SEA_LEVEL) + minClearance;
+            }
 
-            const h1 = (Math.imul(h ^ 0x27D4EB2D, 2246822519) >>> 0) / 4294967296;
-            const h2 = (Math.imul(h ^ 0x165667B1, 3266489917) >>> 0) / 4294967296;
-            const h3 = (Math.imul(h ^ 0x85EBCA77, 668265263) >>> 0) / 4294967296;
-            const h4 = (Math.imul(h ^ 0xC2B2AE3D, 2654435761) >>> 0) / 4294967296;
+            for (let dy = -radY; dy <= radY; dy++) {
+              const gy = cy0 + dy;
+              // Fast deterministic integer hash per 3D world cell (world-anchored, zero camera-stick)
+              let h = Math.imul(gx, 374761393) ^ Math.imul(gy, 668265263) ^ Math.imul(gz, 2147483647) ^ salt;
+              h = Math.imul(h ^ (h >>> 13), 1274126177);
+              h = (h ^ (h >>> 16)) >>> 0;
+              if ((h / 4294967296) > keepProb) continue;
 
-            const px = (gx + h1) * cellXZ;
-            const py = (gy + h2) * cellY;
-            const pz = (gz + h3) * cellXZ;
-            if (py < SEA_LEVEL + 1.2) continue;
+              const h1 = (Math.imul(h ^ 0x27D4EB2D, 2246822519) >>> 0) / 4294967296;
+              const h2 = (Math.imul(h ^ 0x165667B1, 3266489917) >>> 0) / 4294967296;
+              const h3 = (Math.imul(h ^ 0x85EBCA77, 668265263) >>> 0) / 4294967296;
+              const h4 = (Math.imul(h ^ 0xC2B2AE3D, 2654435761) >>> 0) / 4294967296;
 
-            const gustScale = (0.95 + h4 * 1.75) * (0.55 + 0.45 * dustEnv);
-            this._stormGusts.push({
-              meshId: dustHandle.meshId,
-              animMode: dustHandle.ambientAnimMode,
-              wx: px, wy: py, wz: pz,
-              scale: gustScale,
-              yaw: 0,
-              pitch: 2.3 + h3 * 1.4, // WIND_STREAK speed
-              phase: h4 * Math.PI * 2,
-              orbitRadius: 20,
-              color: [
-                0.82 + h1 * 0.16,
-                0.55 + h2 * 0.18,
-                0.24 + h3 * 0.16,
-              ],
-              glow: 0.34,
-            });
+              const px = (gx + h1) * cellXZ;
+              const py = (gy + h2) * cellY;
+              const pz = (gz + h3) * cellXZ;
+              if (py < colFloor) continue;
+
+              const horizDist = Math.hypot(px - wx, pz - wz);
+              if (horizDist >= maxDist) continue;
+              const edgeT = Math.max(0.0, Math.min(1.0, (maxDist - horizDist) / Math.max(1.0, maxDist - fadeInner)));
+              const edgeFade = edgeT * edgeT * (3.0 - 2.0 * edgeT);
+              const visScale = frontFade * edgeFade;
+              if (visScale <= 0.02) continue;
+
+              const baseScale = rule.scaleMin + (rule.scaleMax - rule.scaleMin) * Math.pow(Math.max(1e-4, h4), 1.2);
+              const colT = h1;
+              const col = [
+                rule.colorA[0] + (rule.colorB[0] - rule.colorA[0]) * colT,
+                rule.colorA[1] + (rule.colorB[1] - rule.colorA[1]) * colT,
+                rule.colorA[2] + (rule.colorB[2] - rule.colorA[2]) * colT,
+              ];
+              const animSpeed = rule.id === 'dustWisp'
+                ? (2.3 + h3 * 1.4)
+                : ((rule.speed ?? 1.0) * (0.82 + h3 * 0.36));
+
+              this._stormGusts.push({
+                meshId: handle.meshId,
+                animMode: handle.animMode,
+                wx: px, wy: py, wz: pz,
+                scale: baseScale * (0.35 + 0.65 * visScale),
+                yaw: h2 * Math.PI * 2,
+                pitch: animSpeed,
+                phase: h4 * Math.PI * 2,
+                orbitRadius: Math.min(255, Math.round(rule.orbitRadius ?? 8)),
+                color: col,
+                glow: rule.glow ?? 1.5,
+              });
+            }
           }
         }
       }
@@ -1602,9 +1677,12 @@ class AlienWorldApp {
     const camLocal = [this.flight.local[0], this.flight.local[1], this.flight.local[2]];
     const { forward, up } = this.flight.getBasis();
 
-    // 2. Evaluate player biome blend, biome-independent regional effects, celestial cycle, atmosphere, cave & audio
+    // 2. Evaluate player biome blend, dual-layer regional effects (fixed anomalies + moving fronts), celestial cycle, atmosphere, cave & audio
+    const preset = QUALITY_PRESETS[this.qualityKey];
+    const viewPreset = VIEW_DISTANCES[this.viewDistanceKey];
+    const forwardReachMeters = (viewPreset.loadRadiusChunks + viewPreset.leadChunks) * CHUNK_WORLD_SIZE;
     const biomeBlend = evalBiomeBlend(wx, wz, this.worldSeed);
-    const effectBlend = evalEffectBlend(wx, wz, this.worldSeed);
+    const effectBlend = evalEffectBlend(wx, wz, this.worldSeed, this.time);
     this._lastEffectBlend = effectBlend;
     const baseAtm = blendAtmosphere(biomeBlend);
     const celState = evaluateCelestial(this.celestialSystem, this.celestialTime, baseAtm);
@@ -1614,7 +1692,9 @@ class AlienWorldApp {
     const atm = effectState.atmosphere;
     const targetCave = evalCaveEnclosure(wx, wy, wz, this.worldSeed);
     this.caveEnclosureSmooth += (targetCave - this.caveEnclosureSmooth) * Math.min(1.0, dt * 3.5);
-    this._updateStormPhenomena(paused ? 0 : dt, wx, wy, wz, forward, effectState, openAir);
+    this._updateStormPhenomena(
+      paused ? 0 : dt, wx, wy, wz, forward, effectState, openAir, effectBlend, preset.scatterDensityScale
+    );
     const effectiveFlash = Math.min(1.0, Math.max(effectState.lightningFlash, this._activeStrikeFlash));
     const extraFlash = Math.max(0.0, effectiveFlash - effectState.lightningFlash) * openAir;
     if (extraFlash > 0.01) {
@@ -1633,9 +1713,6 @@ class AlienWorldApp {
     this.audio.update(dt, this.flight.speed, biomeBlend, this.caveEnclosureSmooth, wy, effectState.audio);
 
     // 3. Compute effective horizon fog range, then update hybrid stateful creatures & sparse deterministic structures
-    const preset = QUALITY_PRESETS[this.qualityKey];
-    const viewPreset = VIEW_DISTANCES[this.viewDistanceKey];
-    const forwardReachMeters = (viewPreset.loadRadiusChunks + viewPreset.leadChunks) * CHUNK_WORLD_SIZE;
     const effRangeScale = 1.0 + (effectState.fogRangeScale - 1.0) * (1.0 - this.caveEnclosureSmooth * 0.7);
     const dustNearPull = 1.0 - (effectState.dustHaze || 0) * 0.52 * openAir;
     const fogStart = viewPreset.fogStart * Math.max(0.16, effRangeScale * dustNearPull);
@@ -1684,7 +1761,13 @@ class AlienWorldApp {
     const shadowFrustumPlanes = celState.shadowEnabled ? extractFrustumPlanesZO(shadowViewProj) : null;
     const shadowMaxDist = shadowHalfExtent + Math.hypot(forward[0], forward[2]) * shadowLead;
 
-    // 5. Upload GlobalUniforms (448 bytes) & CelestialUniforms
+    // 5. Gather distant storms/anomalies & upload GlobalUniforms (448 bytes), CelestialUniforms, DistantEffectsUniforms
+    const distMeta = { anyMovingNearTerrain: false };
+    const distantEffects = gatherDistantEffects(
+      wx, wz, this.worldSeed, this.time, forward[0], forward[2], 4200.0, forwardReachMeters + 180.0, distMeta
+    );
+    const hasMovingNearTerrain = distMeta.anyMovingNearTerrain || (effectBlend.movingW0 > 0.001);
+
     const gf = this._globalF32;
     const gi = this._globalI32;
     const gu = this._globalU32;
@@ -1693,7 +1776,8 @@ class AlienWorldApp {
     gf.set(shadowViewProj, 32);
 
     gf[48] = camLocal[0]; gf[49] = camLocal[1]; gf[50] = camLocal[2]; gf[51] = this.time;
-    gi[52] = originX;     gi[53] = originY;     gi[54] = originZ;     gi[55] = this.effectCount | 0;
+    gi[52] = originX;     gi[53] = originY;     gi[54] = originZ;
+    gi[55] = ((this.effectCount & 0xFFFF) | (hasMovingNearTerrain ? (1 << 16) : 0)) | 0;
     gf[56] = celState.primaryDir[0]; gf[57] = celState.primaryDir[1]; gf[58] = celState.primaryDir[2]; gf[59] = celState.primaryPower;
     gf[60] = fogStart;    gf[61] = fogEnd;      gf[62] = fogDensity;  gf[63] = shadowMaxDist;
     gf[64] = this.width;  gf[65] = this.height; gf[66] = near;        gf[67] = far;
@@ -1717,7 +1801,6 @@ class AlienWorldApp {
     packCelestialBuffer(celState, this._celestialF32, this._celestialU32);
     this.device.queue.writeBuffer(this.celestialUniformBuffer, 0, this._celestialCpu);
 
-    const distantEffects = gatherDistantEffects(wx, wz, this.worldSeed, this.time, forward[0], forward[2]);
     packDistantEffectsBuffer(distantEffects, celState.daylight, celState.nightVis, viewPreset.fogEnd, this._distantEffectsF32);
     this.device.queue.writeBuffer(this.distantEffectsUniformBuffer, 0, this._distantEffectsCpu);
 
@@ -2041,7 +2124,12 @@ class AlienWorldApp {
         const e0 = REGISTERED_EFFECTS[effectBlend.e0];
         const pct = Math.round(effectBlend.w0 * 100);
         document.getElementById('hud-effect-dot').style.background = e0.accentColor;
-        document.getElementById('hud-effect-name').textContent = `${e0.name} · ${pct}%`;
+        let label = `${e0.name} · ${pct}%`;
+        if (effectBlend.e1 >= 0 && effectBlend.w1 >= 0.12 && effectBlend.e1 !== effectBlend.e0) {
+          const e1 = REGISTERED_EFFECTS[effectBlend.e1];
+          label += ` + ${e1.name}`;
+        }
+        document.getElementById('hud-effect-name').textContent = label;
         effRow.classList.remove('hidden');
       } else {
         effRow.classList.add('hidden');
