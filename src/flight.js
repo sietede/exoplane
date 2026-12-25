@@ -111,8 +111,23 @@ export class FlightController {
     this.setAutoFlight(!this.autoFlight);
   }
 
-  spawnAt(wx, wz, seed) {
-    const wy = findSafeSpawnY(wx, wz, seed);
+  spawnAt(wx, wz, seed, wyOverride = null) {
+    let wy;
+    if (wyOverride !== null && Number.isFinite(wyOverride)) {
+      wy = Math.max(-44.0, Math.min(ALTITUDE_LIMITS.softCeilingMax, wyOverride));
+      if (evalDensity(wx, wy, wz, seed) < PLAYER_RADIUS + 1.0) {
+        let safeY = wy;
+        for (let iter = 0; iter < 40; iter++) {
+          safeY += 4.0;
+          if (evalDensity(wx, safeY, wz, seed) >= PLAYER_RADIUS + 2.0) {
+            wy = Math.min(ALTITUDE_LIMITS.softCeilingMax, safeY);
+            break;
+          }
+        }
+      }
+    } else {
+      wy = findSafeSpawnY(wx, wz, seed);
+    }
     this.chunkX = Math.floor(wx / CHUNK_WORLD_SIZE);
     this.chunkY = Math.floor(wy / CHUNK_WORLD_SIZE);
     this.chunkZ = Math.floor(wz / CHUNK_WORLD_SIZE);

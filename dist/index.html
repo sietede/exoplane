@@ -191,10 +191,13 @@
     }
     #explore-btn:hover { filter: brightness(1.08); transform: translateY(-1px); }
 
+    .menu-secondary-row {
+      display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px;
+    }
     .menu-secondary-link {
-      display: block; width: 100%; margin-top: 8px; padding: 9px 0; border-radius: 10px;
-      text-align: center; text-decoration: none; font-size: 12px; font-weight: 600;
-      letter-spacing: 0.05em; text-transform: uppercase;
+      display: block; width: 100%; padding: 9px 6px; border-radius: 10px;
+      text-align: center; text-decoration: none; font-family: inherit; font-size: 12px; font-weight: 600;
+      letter-spacing: 0.05em; text-transform: uppercase; cursor: pointer;
       color: var(--text-dim); background: rgba(255, 255, 255, 0.05);
       border: 1px solid var(--border-glass);
       transition: background 0.15s, color 0.15s, border-color 0.15s;
@@ -202,6 +205,11 @@
     .menu-secondary-link:hover {
       background: rgba(255, 255, 255, 0.11); color: var(--text-main);
       border-color: rgba(255, 255, 255, 0.24);
+    }
+    .menu-secondary-link.copied {
+      background: rgba(76, 242, 214, 0.18);
+      border-color: var(--accent);
+      color: #7af7e4;
     }
 
     .controls-hint {
@@ -339,6 +347,7 @@
 
     @media (max-width: 420px) {
       .menu-card { padding: 18px 16px; }
+      .menu-secondary-link { font-size: 11px; }
       #hud-bl { font-size: 10px; padding: 5px 9px; }
       .mob-btn { padding: 0 8px; font-size: 10.5px; }
       #hud-tl { max-width: calc(100% - 160px); }
@@ -489,7 +498,10 @@
       </label>
 
       <button id="explore-btn">Explore Planet</button>
-      <a class="menu-secondary-link" href="./objects.html">Object Catalog Viewer</a>
+      <div class="menu-secondary-row">
+        <button id="share-link-btn" class="menu-secondary-link" type="button" title="Copy shareable link with current seed and coordinates">Copy Share Link</button>
+        <a class="menu-secondary-link" href="./objects.html">Object Catalog</a>
+      </div>
 
       <div class="controls-hint controls-hint-desktop">
         <kbd>W</kbd>/<kbd>S</kbd>/<kbd>Arrows</kbd> Fly · <kbd>Click-Drag</kbd> Joystick Steer · <kbd>Space</kbd>/<kbd>Shift</kbd> Up/Down ·
@@ -665,10 +677,11 @@ function parseSeedInput(raw) {
 function randomSeed() {
   return (100000 + Math.floor(Math.random() * 8999999)) >>> 0;
 }
-function readSeedFromUrl() {
+function readSeedFromUrl(search = null) {
   try {
-    const params = new URLSearchParams(window.location.search);
-    const s = params.get('seed');
+    const query = search !== null ? search : window.location.search;
+    const params = new URLSearchParams(query);
+    const s = params.get('seed') ?? params.get('SEED');
     if (s !== null && s.trim() !== '') {
       return parseSeedInput(s);
     }
@@ -676,6 +689,75 @@ function readSeedFromUrl() {
     // Ignore when running under non-HTTP contexts
   }
   return null;
+}
+
+function parseFiniteParam(params, keys) {
+  for (const key of keys) {
+    const raw = params.get(key);
+    if (raw === null) continue;
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const num = Number(trimmed);
+    if (Number.isFinite(num)) {
+      return Object.is(num, -0) ? 0 : num;
+    }
+  }
+  return null;
+}
+function readCoordsFromUrl(maxCoord = 10_000_000, search = null) {
+  try {
+    const query = search !== null ? search : window.location.search;
+    const params = new URLSearchParams(query);
+    const rawX = parseFiniteParam(params, ['x', 'X']);
+    const rawZ = parseFiniteParam(params, ['z', 'Z']);
+    const rawY = parseFiniteParam(params, ['y', 'Y']);
+    if (rawX === null && rawZ === null && rawY === null) {
+      return null;
+    }
+    const clampAxis = (v) => {
+      const clamped = Math.max(-maxCoord, Math.min(maxCoord, v));
+      return Object.is(clamped, -0) ? 0 : clamped;
+    };
+    return {
+      x: clampAxis(rawX ?? 0),
+      z: clampAxis(rawZ ?? 0),
+      y: rawY,
+    };
+  } catch {
+    // Ignore when running under non-HTTP contexts
+  }
+  return null;
+}
+function buildShareUrl({ seed, x = 0, z = 0, y = null }, baseHref = null) {
+  const href = baseHref !== null ? baseHref : window.location.href;
+  const url = new URL(href);
+  const normInt = (v) => {
+    const r = Math.round(Number(v) || 0);
+    return String(Object.is(r, -0) ? 0 : r);
+  };
+  url.searchParams.delete('SEED');
+  url.searchParams.delete('X');
+  url.searchParams.delete('Y');
+  url.searchParams.delete('Z');
+  url.searchParams.set('seed', String(seed >>> 0));
+  url.searchParams.set('x', normInt(x));
+  url.searchParams.set('z', normInt(z));
+  if (y !== null && Number.isFinite(Number(y))) {
+    url.searchParams.set('y', normInt(y));
+  } else {
+    url.searchParams.delete('y');
+  }
+  return url.toString();
+}
+function syncLocationToUrl({ seed, x = 0, z = 0, y = null }) {
+  try {
+    const nextUrl = buildShareUrl({ seed, x, z, y });
+    window.history.replaceState(null, '', nextUrl);
+    return nextUrl;
+  } catch {
+    // Ignore on file:// origins where replaceState may be restricted
+    return null;
+  }
 }
 function syncSeedToUrl(seed) {
   try {
@@ -825,7 +907,7 @@ function fbm3D(x, y, z, seed, octaves = 3) {
   return sum / norm;
 }
 
-__exp.fnv1a32 = fnv1a32; __exp.parseSeedInput = parseSeedInput; __exp.randomSeed = randomSeed; __exp.readSeedFromUrl = readSeedFromUrl; __exp.syncSeedToUrl = syncSeedToUrl; __exp.clearSeedFromUrl = clearSeedFromUrl; __exp.pcg32 = pcg32; __exp.hash2i = hash2i; __exp.hash3i = hash3i; __exp.hashToFloat01 = hashToFloat01; __exp.hashToSigned = hashToSigned; __exp.noise2D = noise2D; __exp.noise3D = noise3D; __exp.fbm2D = fbm2D; __exp.ridged2D = ridged2D; __exp.fbm3D = fbm3D;
+__exp.fnv1a32 = fnv1a32; __exp.parseSeedInput = parseSeedInput; __exp.randomSeed = randomSeed; __exp.readSeedFromUrl = readSeedFromUrl; __exp.readCoordsFromUrl = readCoordsFromUrl; __exp.buildShareUrl = buildShareUrl; __exp.syncLocationToUrl = syncLocationToUrl; __exp.syncSeedToUrl = syncSeedToUrl; __exp.clearSeedFromUrl = clearSeedFromUrl; __exp.pcg32 = pcg32; __exp.hash2i = hash2i; __exp.hash3i = hash3i; __exp.hashToFloat01 = hashToFloat01; __exp.hashToSigned = hashToSigned; __exp.noise2D = noise2D; __exp.noise3D = noise3D; __exp.fbm2D = fbm2D; __exp.ridged2D = ridged2D; __exp.fbm3D = fbm3D;
 },
 /* src/celestial.js */
 2: (__req, __exp) => {
@@ -9328,8 +9410,23 @@ class FlightController {
     this.setAutoFlight(!this.autoFlight);
   }
 
-  spawnAt(wx, wz, seed) {
-    const wy = findSafeSpawnY(wx, wz, seed);
+  spawnAt(wx, wz, seed, wyOverride = null) {
+    let wy;
+    if (wyOverride !== null && Number.isFinite(wyOverride)) {
+      wy = Math.max(-44.0, Math.min(ALTITUDE_LIMITS.softCeilingMax, wyOverride));
+      if (evalDensity(wx, wy, wz, seed) < PLAYER_RADIUS + 1.0) {
+        let safeY = wy;
+        for (let iter = 0; iter < 40; iter++) {
+          safeY += 4.0;
+          if (evalDensity(wx, safeY, wz, seed) >= PLAYER_RADIUS + 2.0) {
+            wy = Math.min(ALTITUDE_LIMITS.softCeilingMax, safeY);
+            break;
+          }
+        }
+      }
+    } else {
+      wy = findSafeSpawnY(wx, wz, seed);
+    }
     this.chunkX = Math.floor(wx / CHUNK_WORLD_SIZE);
     this.chunkY = Math.floor(wy / CHUNK_WORLD_SIZE);
     this.chunkZ = Math.floor(wz / CHUNK_WORLD_SIZE);
@@ -13323,7 +13420,7 @@ __exp.WATER_WGSL = WATER_WGSL;
 47: (__req, __exp) => {
 // Main WebGPU Application Bootstrap, Multi-Pass Renderer, HUD & Menu Controller.
 const { CHUNK_WORLD_SIZE, MAX_INSTANCES_PER_SLOT, MAX_VISIBLE_PER_MESH, QUALITY_PRESETS, SEA_LEVEL, VIEW_DISTANCES } = __req(0);
-const { clearSeedFromUrl, parseSeedInput, randomSeed } = __req(1);
+const { buildShareUrl, parseSeedInput, randomSeed, readCoordsFromUrl, readSeedFromUrl, syncLocationToUrl } = __req(1);
 const { CELESTIAL_BUFFER_BYTES, createCelestialSystem, evaluateCelestial, packCelestialBuffer } = __req(2);
 const { REGISTERED_BIOMES, packBiomesForGpu, evalBiomeBlend, blendAtmosphere } = __req(8);
 const { REGISTERED_EFFECTS, DISTANT_EFFECTS_BUFFER_BYTES, packEffectsForGpu, evalEffectBlend, evaluateActiveEffects, gatherDistantEffects, packDistantEffectsBuffer } = __req(15);
@@ -13357,8 +13454,11 @@ class AlienWorldApp {
     this.qualityKey = this._detectDefaultQuality();
     this.viewDistanceKey = 'far';
     this.hudVisible = true;
-    this.worldSeed = randomSeed();
-    clearSeedFromUrl();
+    const urlSeed = readSeedFromUrl();
+    const urlCoords = readCoordsFromUrl(MAX_TELEPORT_COORD);
+    this._hasUrlLocation = urlSeed !== null || urlCoords !== null;
+    this.worldSeed = urlSeed ?? randomSeed();
+    this._initialSpawn = urlCoords ?? { x: 0, z: 0, y: null };
     this.celestialSystem = createCelestialSystem(this.worldSeed);
     this.celestialTime = 0.0;
     this.timeScale = 1.0;
@@ -13485,8 +13585,13 @@ class AlienWorldApp {
     this._bindMenuUi();
     this._bindTouchControls();
 
-    // 7. Spawn player safely above world origin
-    this.flight.spawnAt(0, 0, this.worldSeed);
+    // 7. Spawn player safely above world origin (or URL-supplied coordinates)
+    this.flight.spawnAt(
+      this._initialSpawn.x,
+      this._initialSpawn.z,
+      this.worldSeed,
+      this._initialSpawn.y
+    );
     this._syncCoordsUi();
 
     this.lastFrameTs = performance.now();
@@ -14181,6 +14286,7 @@ class AlienWorldApp {
     const autopilotToggle = document.getElementById('autopilot-toggle');
     const muteToggle = document.getElementById('mute-toggle');
     const exploreBtn = document.getElementById('explore-btn');
+    const shareLinkBtn = document.getElementById('share-link-btn');
 
     this._coordXInput = coordXInput;
     this._coordZInput = coordZInput;
@@ -14227,7 +14333,7 @@ class AlienWorldApp {
     setActiveViewDistBtn();
     this._updateAutoFlyHud();
 
-    const applySeed = (raw) => {
+    const applySeed = (raw, { syncUrl = true } = {}) => {
       const nextSeed = parseSeedInput(raw);
       seedInput.value = String(nextSeed);
       if (nextSeed === this.worldSeed) return;
@@ -14236,7 +14342,11 @@ class AlienWorldApp {
       this.celestialTime = 0.0;
       updateCelestialSummary();
       this.chunkPool.reset();
-      this._teleportTo(0, 0);
+      this._teleportTo(0, 0, { syncUrl: false });
+      if (syncUrl || this._hasUrlLocation) {
+        this._hasUrlLocation = true;
+        this._syncUrlLocation();
+      }
     };
 
     const parseCoordValue = (input) => {
@@ -14247,8 +14357,8 @@ class AlienWorldApp {
       return Math.max(-MAX_TELEPORT_COORD, Math.min(MAX_TELEPORT_COORD, num));
     };
 
-    const applyCoords = () => {
-      if (!coordXInput || !coordZInput) return;
+    const applyCoords = ({ syncUrl = true } = {}) => {
+      if (!coordXInput || !coordZInput) return false;
       const nextX = parseCoordValue(coordXInput);
       const nextZ = parseCoordValue(coordZInput);
       const xField = coordXInput.closest('.coord-field');
@@ -14257,24 +14367,55 @@ class AlienWorldApp {
       zField?.classList.toggle('invalid', nextZ === null);
       if (nextX === null) {
         coordXInput.focus();
-        return;
+        return false;
       }
       if (nextZ === null) {
         coordZInput.focus();
-        return;
+        return false;
       }
       if (nextX === Number(this._syncedCoordX) && nextZ === Number(this._syncedCoordZ)) {
         this._syncCoordsUi();
-        return;
+        if (syncUrl) {
+          this._hasUrlLocation = true;
+          this._syncUrlLocation();
+        }
+        return true;
       }
-      this._teleportTo(nextX, nextZ);
+      this._teleportTo(nextX, nextZ, { syncUrl });
+      return true;
+    };
+
+    const copyText = async (text) => {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        try {
+          await navigator.clipboard.writeText(text);
+          return true;
+        } catch {
+          // Fall back to legacy textarea copy below
+        }
+      }
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        ta.style.pointerEvents = 'none';
+        document.body.appendChild(ta);
+        ta.select();
+        const ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+        return ok;
+      } catch {
+        return false;
+      }
     };
 
     seedRandBtn.addEventListener('click', () => {
-      applySeed(randomSeed());
+      applySeed(randomSeed(), { syncUrl: false });
     });
     seedInput.addEventListener('change', () => {
-      applySeed(seedInput.value);
+      applySeed(seedInput.value, { syncUrl: true });
     });
 
     if (coordXInput && coordZInput && coordsMoveBtn) {
@@ -14282,14 +14423,40 @@ class AlienWorldApp {
       const onCoordKeydown = (e) => {
         if (e.key === 'Enter') {
           e.preventDefault();
-          applyCoords();
+          applyCoords({ syncUrl: true });
         }
       };
       coordXInput.addEventListener('input', () => clearInvalid(coordXInput));
       coordZInput.addEventListener('input', () => clearInvalid(coordZInput));
       coordXInput.addEventListener('keydown', onCoordKeydown);
       coordZInput.addEventListener('keydown', onCoordKeydown);
-      coordsMoveBtn.addEventListener('click', applyCoords);
+      coordsMoveBtn.addEventListener('click', () => applyCoords({ syncUrl: true }));
+    }
+
+    let shareFeedbackTimer = null;
+    if (shareLinkBtn) {
+      shareLinkBtn.addEventListener('click', async () => {
+        applySeed(seedInput.value, { syncUrl: false });
+        if (coordXInput && coordZInput) {
+          const xRaw = coordXInput.value.trim();
+          const zRaw = coordZInput.value.trim();
+          if (xRaw !== this._syncedCoordX || zRaw !== this._syncedCoordZ) {
+            if (!applyCoords({ syncUrl: false })) return;
+          }
+        }
+        const shareUrl = this._getShareUrl();
+        this._hasUrlLocation = true;
+        this._syncUrlLocation();
+        const copied = await copyText(shareUrl);
+        shareLinkBtn.textContent = copied ? 'Link Copied ✓' : 'URL Updated ✓';
+        shareLinkBtn.classList.add('copied');
+        if (shareFeedbackTimer) clearTimeout(shareFeedbackTimer);
+        shareFeedbackTimer = setTimeout(() => {
+          shareLinkBtn.textContent = 'Copy Share Link';
+          shareLinkBtn.classList.remove('copied');
+          shareFeedbackTimer = null;
+        }, 2000);
+      });
     }
 
     qualityBtns.forEach((btn) => {
@@ -14331,7 +14498,7 @@ class AlienWorldApp {
     });
 
     exploreBtn.addEventListener('click', () => {
-      applySeed(seedInput.value);
+      applySeed(seedInput.value, { syncUrl: true });
       this.audio.start();
       this.flight.requestControl();
       this._showMenu(false);
@@ -14371,8 +14538,9 @@ class AlienWorldApp {
         wakeLockWanted: !!this._wakeLockWanted,
         wakeLockActive: !!(this._wakeLock && !this._wakeLock.released),
       }),
-      teleport: (wx, wz) => {
-        this._teleportTo(wx, wz);
+      getShareUrl: () => this._getShareUrl(),
+      teleport: (wx, wz, wy = null) => {
+        this._teleportTo(wx, wz, { wy });
       },
       findBiome: (targetId, step = 180, maxRings = 40) => {
         const targetIdx = REGISTERED_BIOMES.findIndex((b) => b.id === targetId);
@@ -14550,8 +14718,24 @@ class AlienWorldApp {
     this._coordZInput.closest('.coord-field')?.classList.remove('invalid');
   }
 
-  _teleportTo(wx, wz) {
-    this.flight.spawnAt(wx, wz, this.worldSeed);
+  _getShareUrl() {
+    return buildShareUrl({
+      seed: this.worldSeed,
+      x: this.flight.worldX,
+      z: this.flight.worldZ,
+    });
+  }
+
+  _syncUrlLocation() {
+    syncLocationToUrl({
+      seed: this.worldSeed,
+      x: this.flight.worldX,
+      z: this.flight.worldZ,
+    });
+  }
+
+  _teleportTo(wx, wz, { syncUrl = false, wy = null } = {}) {
+    this.flight.spawnAt(wx, wz, this.worldSeed, wy);
     this.statefulPool.clear();
     this._cachedStructures = [];
     this._lightningBolts = [];
@@ -14563,6 +14747,10 @@ class AlienWorldApp {
     this._warmupFrames = 32;
     this._hudTimer = 0;
     this._syncCoordsUi();
+    if (syncUrl || this._hasUrlLocation) {
+      if (syncUrl) this._hasUrlLocation = true;
+      this._syncUrlLocation();
+    }
   }
 
   _showMenu(show) {

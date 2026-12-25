@@ -9,9 +9,12 @@ import {
   VIEW_DISTANCES,
 } from './config.js';
 import {
-  clearSeedFromUrl,
+  buildShareUrl,
   parseSeedInput,
   randomSeed,
+  readCoordsFromUrl,
+  readSeedFromUrl,
+  syncLocationToUrl,
 } from './seed.js';
 import {
   CELESTIAL_BUFFER_BYTES,
@@ -72,8 +75,11 @@ class AlienWorldApp {
     this.qualityKey = this._detectDefaultQuality();
     this.viewDistanceKey = 'far';
     this.hudVisible = true;
-    this.worldSeed = randomSeed();
-    clearSeedFromUrl();
+    const urlSeed = readSeedFromUrl();
+    const urlCoords = readCoordsFromUrl(MAX_TELEPORT_COORD);
+    this._hasUrlLocation = urlSeed !== null || urlCoords !== null;
+    this.worldSeed = urlSeed ?? randomSeed();
+    this._initialSpawn = urlCoords ?? { x: 0, z: 0, y: null };
     this.celestialSystem = createCelestialSystem(this.worldSeed);
     this.celestialTime = 0.0;
     this.timeScale = 1.0;
@@ -200,8 +206,13 @@ class AlienWorldApp {
     this._bindMenuUi();
     this._bindTouchControls();
 
-    // 7. Spawn player safely above world origin
-    this.flight.spawnAt(0, 0, this.worldSeed);
+    // 7. Spawn player safely above world origin (or URL-supplied coordinates)
+    this.flight.spawnAt(
+      this._initialSpawn.x,
+      this._initialSpawn.z,
+      this.worldSeed,
+      this._initialSpawn.y
+    );
     this._syncCoordsUi();
 
     this.lastFrameTs = performance.now();
@@ -896,6 +907,7 @@ class AlienWorldApp {
     const autopilotToggle = document.getElementById('autopilot-toggle');
     const muteToggle = document.getElementById('mute-toggle');
     const exploreBtn = document.getElementById('explore-btn');
+    const shareLinkBtn = document.getElementById('share-link-btn');
 
     this._coordXInput = coordXInput;
     this._coordZInput = coordZInput;
@@ -942,7 +954,7 @@ class AlienWorldApp {
     setActiveViewDistBtn();
     this._updateAutoFlyHud();
 
-    const applySeed = (raw) => {
+    const applySeed = (raw, { syncUrl = true } = {}) => {
       const nextSeed = parseSeedInput(raw);
       seedInput.value = String(nextSeed);
       if (nextSeed === this.worldSeed) return;
@@ -951,7 +963,11 @@ class AlienWorldApp {
       this.celestialTime = 0.0;
       updateCelestialSummary();
       this.chunkPool.reset();
-      this._teleportTo(0, 0);
+      this._teleportTo(0, 0, { syncUrl: false });
+      if (syncUrl || this._hasUrlLocation) {
+        this._hasUrlLocation = true;
+        this._syncUrlLocation();
+      }
     };
 
     const parseCoordValue = (input) => {
@@ -962,8 +978,8 @@ class AlienWorldApp {
       return Math.max(-MAX_TELEPORT_COORD, Math.min(MAX_TELEPORT_COORD, num));
     };
 
-    const applyCoords = () => {
-      if (!coordXInput || !coordZInput) return;
+    const applyCoords = ({ syncUrl = true } = {}) => {
+      if (!coordXInput || !coordZInput) return false;
       const nextX = parseCoordValue(coordXInput);
       const nextZ = parseCoordValue(coordZInput);
       const xField = coordXInput.closest('.coord-field');
@@ -972,24 +988,55 @@ class AlienWorldApp {
       zField?.classList.toggle('invalid', nextZ === null);
       if (nextX === null) {
         coordXInput.focus();
-        return;
+        return false;
       }
       if (nextZ === null) {
         coordZInput.focus();
-        return;
+        return false;
       }
       if (nextX === Number(this._syncedCoordX) && nextZ === Number(this._syncedCoordZ)) {
         this._syncCoordsUi();
-        return;
+        if (syncUrl) {
+          this._hasUrlLocation = true;
+          this._syncUrlLocation();
+        }
+        return true;
       }
-      this._teleportTo(nextX, nextZ);
+      this._teleportTo(nextX, nextZ, { syncUrl });
+      return true;
+    };
+
+    const copyText = async (text) => {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        try {
+          await navigator.clipboard.writeText(text);
+          return true;
+        } catch {
+          // Fall back to legacy textarea copy below
+        }
+      }
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        ta.style.pointerEvents = 'none';
+        document.body.appendChild(ta);
+        ta.select();
+        const ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+        return ok;
+      } catch {
+        return false;
+      }
     };
 
     seedRandBtn.addEventListener('click', () => {
-      applySeed(randomSeed());
+      applySeed(randomSeed(), { syncUrl: false });
     });
     seedInput.addEventListener('change', () => {
-      applySeed(seedInput.value);
+      applySeed(seedInput.value, { syncUrl: true });
     });
 
     if (coordXInput && coordZInput && coordsMoveBtn) {
@@ -997,14 +1044,40 @@ class AlienWorldApp {
       const onCoordKeydown = (e) => {
         if (e.key === 'Enter') {
           e.preventDefault();
-          applyCoords();
+          applyCoords({ syncUrl: true });
         }
       };
       coordXInput.addEventListener('input', () => clearInvalid(coordXInput));
       coordZInput.addEventListener('input', () => clearInvalid(coordZInput));
       coordXInput.addEventListener('keydown', onCoordKeydown);
       coordZInput.addEventListener('keydown', onCoordKeydown);
-      coordsMoveBtn.addEventListener('click', applyCoords);
+      coordsMoveBtn.addEventListener('click', () => applyCoords({ syncUrl: true }));
+    }
+
+    let shareFeedbackTimer = null;
+    if (shareLinkBtn) {
+      shareLinkBtn.addEventListener('click', async () => {
+        applySeed(seedInput.value, { syncUrl: false });
+        if (coordXInput && coordZInput) {
+          const xRaw = coordXInput.value.trim();
+          const zRaw = coordZInput.value.trim();
+          if (xRaw !== this._syncedCoordX || zRaw !== this._syncedCoordZ) {
+            if (!applyCoords({ syncUrl: false })) return;
+          }
+        }
+        const shareUrl = this._getShareUrl();
+        this._hasUrlLocation = true;
+        this._syncUrlLocation();
+        const copied = await copyText(shareUrl);
+        shareLinkBtn.textContent = copied ? 'Link Copied ✓' : 'URL Updated ✓';
+        shareLinkBtn.classList.add('copied');
+        if (shareFeedbackTimer) clearTimeout(shareFeedbackTimer);
+        shareFeedbackTimer = setTimeout(() => {
+          shareLinkBtn.textContent = 'Copy Share Link';
+          shareLinkBtn.classList.remove('copied');
+          shareFeedbackTimer = null;
+        }, 2000);
+      });
     }
 
     qualityBtns.forEach((btn) => {
@@ -1046,7 +1119,7 @@ class AlienWorldApp {
     });
 
     exploreBtn.addEventListener('click', () => {
-      applySeed(seedInput.value);
+      applySeed(seedInput.value, { syncUrl: true });
       this.audio.start();
       this.flight.requestControl();
       this._showMenu(false);
@@ -1086,8 +1159,9 @@ class AlienWorldApp {
         wakeLockWanted: !!this._wakeLockWanted,
         wakeLockActive: !!(this._wakeLock && !this._wakeLock.released),
       }),
-      teleport: (wx, wz) => {
-        this._teleportTo(wx, wz);
+      getShareUrl: () => this._getShareUrl(),
+      teleport: (wx, wz, wy = null) => {
+        this._teleportTo(wx, wz, { wy });
       },
       findBiome: (targetId, step = 180, maxRings = 40) => {
         const targetIdx = REGISTERED_BIOMES.findIndex((b) => b.id === targetId);
@@ -1265,8 +1339,24 @@ class AlienWorldApp {
     this._coordZInput.closest('.coord-field')?.classList.remove('invalid');
   }
 
-  _teleportTo(wx, wz) {
-    this.flight.spawnAt(wx, wz, this.worldSeed);
+  _getShareUrl() {
+    return buildShareUrl({
+      seed: this.worldSeed,
+      x: this.flight.worldX,
+      z: this.flight.worldZ,
+    });
+  }
+
+  _syncUrlLocation() {
+    syncLocationToUrl({
+      seed: this.worldSeed,
+      x: this.flight.worldX,
+      z: this.flight.worldZ,
+    });
+  }
+
+  _teleportTo(wx, wz, { syncUrl = false, wy = null } = {}) {
+    this.flight.spawnAt(wx, wz, this.worldSeed, wy);
     this.statefulPool.clear();
     this._cachedStructures = [];
     this._lightningBolts = [];
@@ -1278,6 +1368,10 @@ class AlienWorldApp {
     this._warmupFrames = 32;
     this._hudTimer = 0;
     this._syncCoordsUi();
+    if (syncUrl || this._hasUrlLocation) {
+      if (syncUrl) this._hasUrlLocation = true;
+      this._syncUrlLocation();
+    }
   }
 
   _showMenu(show) {

@@ -23,10 +23,11 @@ export function randomSeed() {
   return (100000 + Math.floor(Math.random() * 8999999)) >>> 0;
 }
 
-export function readSeedFromUrl() {
+export function readSeedFromUrl(search = null) {
   try {
-    const params = new URLSearchParams(window.location.search);
-    const s = params.get('seed');
+    const query = search !== null ? search : window.location.search;
+    const params = new URLSearchParams(query);
+    const s = params.get('seed') ?? params.get('SEED');
     if (s !== null && s.trim() !== '') {
       return parseSeedInput(s);
     }
@@ -34,6 +35,78 @@ export function readSeedFromUrl() {
     // Ignore when running under non-HTTP contexts
   }
   return null;
+}
+
+function parseFiniteParam(params, keys) {
+  for (const key of keys) {
+    const raw = params.get(key);
+    if (raw === null) continue;
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const num = Number(trimmed);
+    if (Number.isFinite(num)) {
+      return Object.is(num, -0) ? 0 : num;
+    }
+  }
+  return null;
+}
+
+export function readCoordsFromUrl(maxCoord = 10_000_000, search = null) {
+  try {
+    const query = search !== null ? search : window.location.search;
+    const params = new URLSearchParams(query);
+    const rawX = parseFiniteParam(params, ['x', 'X']);
+    const rawZ = parseFiniteParam(params, ['z', 'Z']);
+    const rawY = parseFiniteParam(params, ['y', 'Y']);
+    if (rawX === null && rawZ === null && rawY === null) {
+      return null;
+    }
+    const clampAxis = (v) => {
+      const clamped = Math.max(-maxCoord, Math.min(maxCoord, v));
+      return Object.is(clamped, -0) ? 0 : clamped;
+    };
+    return {
+      x: clampAxis(rawX ?? 0),
+      z: clampAxis(rawZ ?? 0),
+      y: rawY,
+    };
+  } catch {
+    // Ignore when running under non-HTTP contexts
+  }
+  return null;
+}
+
+export function buildShareUrl({ seed, x = 0, z = 0, y = null }, baseHref = null) {
+  const href = baseHref !== null ? baseHref : window.location.href;
+  const url = new URL(href);
+  const normInt = (v) => {
+    const r = Math.round(Number(v) || 0);
+    return String(Object.is(r, -0) ? 0 : r);
+  };
+  url.searchParams.delete('SEED');
+  url.searchParams.delete('X');
+  url.searchParams.delete('Y');
+  url.searchParams.delete('Z');
+  url.searchParams.set('seed', String(seed >>> 0));
+  url.searchParams.set('x', normInt(x));
+  url.searchParams.set('z', normInt(z));
+  if (y !== null && Number.isFinite(Number(y))) {
+    url.searchParams.set('y', normInt(y));
+  } else {
+    url.searchParams.delete('y');
+  }
+  return url.toString();
+}
+
+export function syncLocationToUrl({ seed, x = 0, z = 0, y = null }) {
+  try {
+    const nextUrl = buildShareUrl({ seed, x, z, y });
+    window.history.replaceState(null, '', nextUrl);
+    return nextUrl;
+  } catch {
+    // Ignore on file:// origins where replaceState may be restricted
+    return null;
+  }
 }
 
 export function syncSeedToUrl(seed) {
