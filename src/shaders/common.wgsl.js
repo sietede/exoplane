@@ -92,7 +92,7 @@ struct GlobalUniforms {
   effectElectric: vec4<f32>,     // xyz = active strike relPos, w = lightningRate (0..1)
 };
 
-const MAX_DISTANT_EFFECTS: u32 = 8u;
+const MAX_DISTANT_EFFECTS: u32 = 24u;
 
 struct DistantEffectSlot {
   posRadType: vec4<f32>, // x = relX (m from cam), y = relZ (m from cam), z = radius (m), w = effectIndex (0..5)
@@ -101,8 +101,8 @@ struct DistantEffectSlot {
 };
 
 struct DistantEffectsUniforms {
-  header: vec4<f32>, // x = count (0..8), y = daylight (0..1), z = nightVis (0..1), w = baseFogEnd (m)
-  items: array<DistantEffectSlot, 8>,
+  header: vec4<f32>, // x = count (0..24), y = daylight (0..1), z = nightVis (0..1), w = dynamicFarFadeEnd (m)
+  items: array<DistantEffectSlot, 24>,
 };
 
 struct BiomeGpuData {

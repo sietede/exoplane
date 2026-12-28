@@ -69,8 +69,9 @@ fn cs_update_far(@builtin(global_invocation_id) gid: vec3<u32>) {
   let tp = blendTerrain(bl);
   let macroH = evalMacroHeightWithParams(wx, wz, tp, seed);
 
-  // Scale-matched central-difference normal & valley concavity AO (reuses blended tp: zero extra Voronoi!)
-  let eps = max(4.0, step * 0.48);
+  // Level-independent central-difference normal & concavity AO (eps=12 m) so every shared (wx, wz)
+  // vertex between adjacent LOD levels is bit-for-bit identical (zero shading/albedo pop on LOD swaps!)
+  let eps: f32 = 12.0;
   let hL = evalMacroHeightWithParams(wx - eps, wz, tp, seed);
   let hR = evalMacroHeightWithParams(wx + eps, wz, tp, seed);
   let hD = evalMacroHeightWithParams(wx, wz - eps, tp, seed);
@@ -78,7 +79,7 @@ fn cs_update_far(@builtin(global_invocation_id) gid: vec3<u32>) {
   let nrm = normalize(vec3<f32>(hL - hR, 2.0 * eps, hD - hU));
 
   let avgNbr = (hL + hR + hD + hU) * 0.25;
-  let concav = clamp((macroH - avgNbr) / max(eps * 0.42, 2.0), -1.0, 1.0);
+  let concav = clamp((macroH - avgNbr) / (eps * 0.42), -1.0, 1.0);
   let ao = clamp(0.76 + concav * 0.22, 0.46, 1.0);
 
   // Pre-blend 4-way biome geological palette matching terrain.wgsl.js for seamless handoff
@@ -126,8 +127,8 @@ ${COMMON_WGSL}
 ${FAR_SHARED_STRUCTS_WGSL}
 
 struct FarBlockDraw {
-  gridOriginAndLevel: vec4<i32>, // x = blockGx0, y = blockGz0, z = level (0..3), w = unused
-  stepAndLevelOrigin: vec4<f32>, // x = stepMeters, y = levelOriginGx, z = levelOriginGz, w = unused
+  gridOriginAndLevel: vec4<i32>,  // x = blockGx0, y = blockGz0, z = level (0..4), w = unused
+  stepAndSmoothCenter: vec4<f32>, // x = stepMeters, y = smoothCenterRelX, z = smoothCenterRelZ, w = unused
 };
 
 @group(0) @binding(0) var<uniform> u: GlobalUniforms;
@@ -153,7 +154,7 @@ fn readFarCell(level: u32, gx: i32, gz: i32) -> FarCell {
   return farCache[level * FAR_CACHE_STRIDE + cz * FAR_CACHE_N + cx];
 }
 
-// Precision-safe horizontal coordinate relative to originChunk (steps 12, 24, 48, 96 are exact multiples/divisors of 48 m)
+// Precision-safe horizontal coordinate relative to originChunk (steps 12, 24, 48, 96, 192 are exact multiples/divisors of 48 m)
 fn gridToRelCoord(g: i32, originChunkCoord: i32, level: u32) -> f32 {
   if (level == 0u) {
     return f32(g - originChunkCoord * 4) * 12.0;
@@ -161,8 +162,10 @@ fn gridToRelCoord(g: i32, originChunkCoord: i32, level: u32) -> f32 {
     return f32(g - originChunkCoord * 2) * 24.0;
   } else if (level == 2u) {
     return f32(g - originChunkCoord) * 48.0;
+  } else if (level == 3u) {
+    return f32(g * 2 - originChunkCoord) * 48.0;
   }
-  return f32(g * 2 - originChunkCoord) * 48.0;
+  return f32(g * 4 - originChunkCoord) * 48.0;
 }
 
 @vertex
@@ -171,18 +174,20 @@ fn vs_far(v: FarVSIn, @builtin(instance_index) instIdx: u32) -> FarVSOut {
   let level = u32(blk.gridOriginAndLevel.z);
   let gx = blk.gridOriginAndLevel.x + i32(v.localXZ.x + 0.5);
   let gz = blk.gridOriginAndLevel.y + i32(v.localXZ.y + 0.5);
-  let step = blk.stepAndLevelOrigin.x;
+  let step = blk.stepAndSmoothCenter.x;
+
+  let relX = gridToRelCoord(gx, u.originChunk.x, level);
+  let relZ = gridToRelCoord(gz, u.originChunk.z, level);
 
   let c0 = readFarCell(level, gx, gz);
   var geom = c0.geom;
   var albedoAO = c0.albedoAO;
 
-  // Seamless Losasso-Hoppe geomorphing near outer boundary of level L onto coarse level L+1
-  // (zero T-junctions or popping between nested clipmap rings!)
-  let relGx = f32(gx) - blk.stepAndLevelOrigin.y;
-  let relGz = f32(gz) - blk.stepAndLevelOrigin.z;
-  let edgeNorm = max(abs(relGx / FAR_GRID_QUADS - 0.5), abs(relGz / FAR_GRID_QUADS - 0.5)) * 2.0;
-  let morph = select(0.0, smoothstep(0.76, 0.99, edgeNorm), level < (FAR_LEVELS - 1u));
+  // Continuous camera-relative geomorphing (driven by un-snapped smoothCenter, NOT snapped grid box!):
+  // Inner child hole always has dBox <= 40*step (morph = 0), while outer snapped boundary always has
+  // dBox >= 48*step (morph = 1) => 0.000 m height/normal/color jump whenever a ring snaps!
+  let dBox = max(abs(relX - blk.stepAndSmoothCenter.y), abs(relZ - blk.stepAndSmoothCenter.z));
+  let morph = select(0.0, smoothstep(41.0 * step, 47.0 * step, dBox), level < (FAR_LEVELS - 1u));
   if (morph > 0.001) {
     let oddX = (bitcast<u32>(gx) & 1u) != 0u;
     let oddZ = (bitcast<u32>(gz) & 1u) != 0u;
@@ -204,17 +209,15 @@ fn vs_far(v: FarVSIn, @builtin(instance_index) instIdx: u32) -> FarVSOut {
     }
   }
 
-  let relX = gridToRelCoord(gx, u.originChunk.x, level);
-  let relZ = gridToRelCoord(gz, u.originChunk.z, level);
   let hDist = length(vec2<f32>(relX - u.cameraLocal.x, relZ - u.cameraLocal.z));
 
   let rawH = geom.x;
   let displayH = max(rawH, SEA_LEVEL);
 
-  // Downward tuck inside the near voxel bubble so loaded 3D voxel cliffs, overhangs & high-res ocean
-  // always win Early-Z without Z-fighting, while any still-streaming distant chunks never expose a sky gap!
+  // Gentle downward tuck inside the solid voxel interior (fading smoothly to 0 right before the
+  // voxel Bayer handoff finishes) so voxel hills & far clipmap meet at matching altitude with zero pop!
   let voxelEdge = u.fogParams.y;
-  let overlapTuck = (1.0 - smoothstep(voxelEdge - 48.0, voxelEdge + 36.0, hDist)) * 6.5;
+  let overlapTuck = (1.0 - smoothstep(voxelEdge - 58.0, voxelEdge + 8.0, hDist)) * 4.2;
   let planetDrop = evalPlanetDrop(hDist, voxelEdge);
   let finalWorldY = displayH - overlapTuck - planetDrop;
   let relY = finalWorldY - f32(u.originChunk.y) * CHUNK_WORLD_SIZE;

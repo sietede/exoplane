@@ -68,6 +68,10 @@ fn cullChunkInstances(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 
   let cm = activeChunks[chunkIdx];
+  let chunkFade = clamp(cm.offsetRel.w, 0.0, 1.0);
+  if (chunkFade <= 0.004) {
+    return;
+  }
   let slot = cm.info.x;
   let instCount = min(slotCounters[slot].instCount, MAX_INSTANCES_PER_SLOT);
   if (localIdx >= instCount) {
@@ -108,7 +112,7 @@ fn cullChunkInstances(@builtin(global_invocation_id) gid: vec3<u32>) {
     return;
   }
 
-  inst.posScale = vec4<f32>(relPos, inst.posScale.w);
+  inst.posScale = vec4<f32>(relPos, inst.posScale.w * chunkFade);
   visibleInstances[meshId * MAX_VISIBLE_PER_MESH + outIdx] = inst;
 }
 

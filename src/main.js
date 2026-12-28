@@ -1831,15 +1831,15 @@ class AlienWorldApp {
     }
     this._structTimer -= dt;
     if (this._structTimer <= 0) {
-      // Keep landmark gather radius well past fogEnd (+ flight travel & multi-tick cell resolution cushion)
-      // so landmarks always enter the scene completely veiled in horizon fog instead of popping in.
-      const structRad = Math.max(128.0, Math.max(fogEnd, viewPreset.fogEnd) * 1.14 + 28.0);
-      const maxNewCells = this._warmupFrames > 0 ? Infinity : 1;
+      // Keep landmark gather radius well past the 1.02 * fogEnd dissolve ring (+ flight travel cushion)
+      // so landmarks always resolve before entering visible range instead of popping in.
+      const structRad = Math.max(140.0, Math.max(fogEnd, viewPreset.fogEnd) * 1.22 + 45.0);
+      const maxNewCells = this._warmupFrames > 0 ? Infinity : 2;
       const progress = { pending: false };
       this._cachedStructures = gatherNearbyStructures(
         wx, wz, structRad, this.worldSeed, this.meshRegistry, maxNewCells, progress
       );
-      this._structTimer = progress.pending ? 0.05 : 0.65;
+      this._structTimer = progress.pending ? 0.04 : 0.25;
     }
 
     // 4. Camera & Shadow matrices (WebGPU [0, 1] clip depth; near=0.5 keeps depth32float crisp out to ~7.8 km)
@@ -1908,7 +1908,7 @@ class AlienWorldApp {
     packCelestialBuffer(celState, this._celestialF32, this._celestialU32);
     this.device.queue.writeBuffer(this.celestialUniformBuffer, 0, this._celestialCpu);
 
-    packDistantEffectsBuffer(distantEffects, celState.daylight, celState.nightVis, viewPreset.fogEnd, this._distantEffectsF32);
+    packDistantEffectsBuffer(distantEffects, celState.daylight, celState.nightVis, 4200.0, this._distantEffectsF32);
     this.device.queue.writeBuffer(this.distantEffectsUniformBuffer, 0, this._distantEffectsCpu);
 
     // 6. Begin GPU Command Encoder
@@ -1939,7 +1939,7 @@ class AlienWorldApp {
       this._activeMetaF32[o + 0] = c.ox;
       this._activeMetaF32[o + 1] = c.oy;
       this._activeMetaF32[o + 2] = c.oz;
-      this._activeMetaF32[o + 3] = 0;
+      this._activeMetaF32[o + 3] = c.fade ?? 1.0;
       this._activeMetaU32[o + 4] = c.slot >>> 0;
       this._activeMetaU32[o + 5] = 0;
       this._activeMetaU32[o + 6] = 0;

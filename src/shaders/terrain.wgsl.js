@@ -597,8 +597,8 @@ fn fs_main_fade(in: VSOut) -> @location(0) vec4<f32> {
   let hDist = length(toCam.xz);
 
   let chunkFade = in.topCoverAndFade.w;
-  // Cross-dissolve smoothly into the tucked GPU-cached far-terrain clipmap across [voxelEdge - 14, voxelEdge + 16]
-  let distFade = 1.0 - smoothstep(u.fogParams.y - 14.0, u.fogParams.y + 16.0, hDist);
+  // Wide 54 m cross-dissolve into exact-altitude GPU-cached far-terrain clipmap
+  let distFade = 1.0 - smoothstep(u.fogParams.y - 36.0, u.fogParams.y + 18.0, hDist);
   let visAlpha = chunkFade * distFade;
   if (visAlpha < 0.999) {
     if (visAlpha <= bayer4x4(vec2<u32>(in.clipPos.xy))) {

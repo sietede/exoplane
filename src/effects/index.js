@@ -434,8 +434,8 @@ export function evalVoltaicFlash(time, cellHash, lightningIntensity) {
   return Math.min(1.0, (p1 + p2) * lightningIntensity);
 }
 
-export const MAX_DISTANT_EFFECTS = 8;
-export const DISTANT_EFFECTS_BUFFER_BYTES = 16 + MAX_DISTANT_EFFECTS * 48; // 400 bytes (25 x vec4)
+export const MAX_DISTANT_EFFECTS = 24;
+export const DISTANT_EFFECTS_BUFFER_BYTES = 16 + MAX_DISTANT_EFFECTS * 48; // 1168 bytes (73 x vec4)
 
 const EFFECT_BEACON_HEIGHTS = {
   'dust-maelstrom':   [480.0, 180.0],
@@ -446,7 +446,7 @@ const EFFECT_BEACON_HEIGHTS = {
   'cinderfall-drift': [520.0, 190.0],
 };
 
-// Scan 7x7 lattices of BOTH Fixed Regional Anomalies and Slow-Drifting Moving Fronts around (wx, wz)
+// Scan dynamic lattices of BOTH Fixed Regional Anomalies and Slow-Drifting Moving Fronts around (wx, wz)
 // to locate distant sky-reaching storms & anomalies up to ~4.2 km away (view-aware, sorted farthest-to-nearest).
 // Optional outMeta receives { anyMovingNearTerrain: boolean } for fast GPU terrain shader branching.
 export function gatherDistantEffects(
@@ -499,8 +499,11 @@ export function gatherDistantEffects(
     const rSeed = (layerSeed ^ 0x5D7F91AB) >>> 0;
     const hSeed = (layerSeed ^ 0x8E10B3CD) >>> 0;
 
-    for (let dz = -3; dz <= 3; dz++) {
-      for (let dx = -3; dx <= 3; dx++) {
+    // Scale lattice scan radius to cellSize + max warp + max storm radius so no phenomenon ever clips in at < maxRange
+    const scanR = Math.min(7, Math.max(4, Math.ceil((maxRange + cellSize * 1.75) / cellSize)));
+
+    for (let dz = -scanR; dz <= scanR; dz++) {
+      for (let dx = -scanR; dx <= scanR; dx++) {
         const cx = gx + dx;
         const cz = gz + dz;
         const occ = hashToFloat01(hash2i(cx, cz, occSeed));
@@ -580,11 +583,12 @@ export function gatherDistantEffects(
         if (localCellW >= 0.94) continue;
         if (edgeDist > maxRange) continue;
 
-        // Cull cells strictly behind the camera frustum (with generous angular margin) so slots never waste on rear cells
-        if (hasFwd && centerDist > rad * 1.15) {
+        // Focus slots on the forward hemisphere (>35 deg outside the ~52 deg screen edge) so invisible
+        // storms behind the camera never steal slots from visible phenomena ahead!
+        if (hasFwd && centerDist > rad * 1.18) {
           const cosAng = (relX * nFwdX + relZ * nFwdZ) / centerDist;
-          const angMargin = Math.min(0.95, (rad * 1.15) / centerDist);
-          if (cosAng < -0.35 - angMargin) continue;
+          const angMargin = Math.min(0.95, (rad * 1.18) / centerDist);
+          if (cosAng < 0.05 - angMargin) continue;
         }
 
         // Per-cell distant storm pulse (lightning flashes for Voltaic Squalls, harmonic shimmer for others)
@@ -622,22 +626,32 @@ export function gatherDistantEffects(
   scanLayer(false);
   scanLayer(true);
 
-  if (candidates.length === 0) return [];
+  if (candidates.length === 0) {
+    const empty = [];
+    empty.farFadeEnd = maxRange;
+    return empty;
+  }
 
-  // Keep the nearest MAX_DISTANT_EFFECTS by elliptical edge distance, then sort farthest-to-nearest for compositing
+  // Keep the nearest MAX_DISTANT_EFFECTS by elliptical edge distance; if capped, set farFadeEnd to
+  // the first evicted candidate's edgeDist so outer phenomena fade smoothly to 0 before eviction!
   candidates.sort((a, b) => a.edgeDist - b.edgeDist);
+  const farFadeEnd = candidates.length > MAX_DISTANT_EFFECTS
+    ? Math.min(maxRange, candidates[MAX_DISTANT_EFFECTS].edgeDist)
+    : maxRange;
   const selected = candidates.slice(0, MAX_DISTANT_EFFECTS);
   selected.sort((a, b) => b.centerDist - a.centerDist);
+  selected.farFadeEnd = farFadeEnd;
   return selected;
 }
 
-// Pack gathered distant effects into the 400-byte GPU uniform buffer (DistantEffectsUniforms)
-export function packDistantEffectsBuffer(items, daylight, nightVis, baseFogEnd, f32) {
+// Pack gathered distant effects into the 784-byte GPU uniform buffer (DistantEffectsUniforms)
+export function packDistantEffectsBuffer(items, daylight, nightVis, fallbackFarEnd, f32) {
   const count = Math.min(MAX_DISTANT_EFFECTS, items.length);
+  const farFadeEnd = typeof items.farFadeEnd === 'number' ? items.farFadeEnd : (fallbackFarEnd || 4200.0);
   f32[0] = count;
   f32[1] = daylight;
   f32[2] = nightVis;
-  f32[3] = baseFogEnd;
+  f32[3] = farFadeEnd;
 
   for (let i = 0; i < MAX_DISTANT_EFFECTS; i++) {
     const o = 4 + i * 12;

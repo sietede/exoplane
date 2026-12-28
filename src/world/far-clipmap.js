@@ -15,20 +15,25 @@ import {
 import { FAR_CLIPMAP_UPDATE_WGSL, FAR_TERRAIN_RENDER_WGSL } from '../shaders/far-terrain.wgsl.js';
 
 const UNIFORM_ALIGN = 256;
-const MAX_STRIP_DISPATCHES = 16;
-const MAX_VISIBLE_BLOCKS = FAR_CLIPMAP_LEVELS * FAR_CLIPMAP_BLOCKS_PER_SIDE * FAR_CLIPMAP_BLOCKS_PER_SIDE; // 784
+const MAX_STRIP_DISPATCHES = 20;
+const MAX_VISIBLE_BLOCKS = FAR_CLIPMAP_LEVELS * FAR_CLIPMAP_BLOCKS_PER_SIDE * FAR_CLIPMAP_BLOCKS_PER_SIDE; // 980
 const CELL_BYTES = 32; // FarCell = 2 * vec4<f32>
 const BLOCK_DRAW_BYTES = 32; // FarBlockDraw = vec4<i32> + vec4<f32>
 const GRID_QUADS = FAR_CLIPMAP_BLOCK_QUADS * FAR_CLIPMAP_BLOCKS_PER_SIDE; // 112
 const HALF_QUADS = GRID_QUADS * 0.5; // 56
-const LEAD_QUADS = 22.0; // ~39% forward shift along camera heading
+// 16-cell forward lead (~29% of half-extent) strictly guarantees:
+//   - inner child hole boundary <= 40 * step (morph = 0, zero cracks)
+//   - outer snapped boundary >= 48 * step (morph = 1 across 41..47 * step, zero snap pops!)
+//   - Level 4 outer edge >= 9.2 km across the full forward hemisphere (>> 6.6 km farHorizonEnd!)
+const LEAD_QUADS = 16.0;
 
 // Exact chunk-relative horizontal coordinate matching gridToRelCoord() in far-terrain.wgsl.js
 function gridToRelCoord(g, originChunkCoord, level) {
   if (level === 0) return (g - originChunkCoord * 4) * 12.0;
   if (level === 1) return (g - originChunkCoord * 2) * 24.0;
   if (level === 2) return (g - originChunkCoord) * 48.0;
-  return (g * 2 - originChunkCoord) * 48.0;
+  if (level === 3) return (g * 2 - originChunkCoord) * 48.0;
+  return (g * 4 - originChunkCoord) * 48.0;
 }
 
 // Conservative AABB-vs-6-frustum-planes test
@@ -49,6 +54,8 @@ export class FarTerrainClipmap {
     this._cachedSeed = -1;
     this.visibleBlockCount = 0;
     this.lastStripUpdates = 0;
+    this._lastHx = 0.0;
+    this._lastHz = -1.0;
 
     this.levels = [];
     for (let L = 0; L < FAR_CLIPMAP_LEVELS; L++) {
@@ -63,7 +70,7 @@ export class FarTerrainClipmap {
       });
     }
 
-    // 1. Toroidal 4 x 128 x 128 FarCell GPU cache (2.0 MiB total)
+    // 1. Toroidal 5 x 128 x 128 FarCell GPU cache (2.5 MiB total)
     const cacheBytes = FAR_CLIPMAP_LEVELS * FAR_CLIPMAP_CACHE_N * FAR_CLIPMAP_CACHE_N * CELL_BYTES;
     this.farCacheBuffer = device.createBuffer({
       label: 'far-clipmap-cache',
@@ -221,8 +228,10 @@ export class FarTerrainClipmap {
     }
 
     const hLen = Math.hypot(headingX, headingZ);
-    const hx = hLen > 1e-4 ? headingX / hLen : 0.0;
-    const hz = hLen > 1e-4 ? headingZ / hLen : -1.0;
+    const hx = hLen > 1e-4 ? headingX / hLen : this._lastHx;
+    const hz = hLen > 1e-4 ? headingZ / hLen : this._lastHz;
+    this._lastHx = hx;
+    this._lastHz = hz;
 
     // 1. Compute forward-shifted origins from coarsest level down to finest, ensuring exact nesting
     for (let L = FAR_CLIPMAP_LEVELS - 1; L >= 0; L--) {
@@ -330,7 +339,7 @@ export class FarTerrainClipmap {
     pass.end();
   }
 
-  // Frustum-cull all 4 clipmap rings into a compact visible-block list sorted fine-to-coarse
+  // Frustum-cull all 5 clipmap rings into a compact visible-block list sorted fine-to-coarse
   prepareDrawList(originChunkX, originChunkY, originChunkZ, frustumPlanes, camLocal, voxelEdge, farHorizonEnd) {
     let count = 0;
     const camX = camLocal[0];
@@ -338,7 +347,7 @@ export class FarTerrainClipmap {
     const originYWorld = originChunkY * CHUNK_WORLD_SIZE;
     const innerSkipR = 85.0;
     const innerSkipRSq = innerSkipR * innerSkipR;
-    const outerMaxR = farHorizonEnd + 550.0;
+    const outerMaxR = farHorizonEnd + 600.0;
     const outerMaxRSq = outerMaxR * outerMaxR;
     const curveStart = voxelEdge * 0.85;
     const invTwoR = 1.0 / (2.0 * FAR_PLANET_RADIUS);
@@ -347,6 +356,8 @@ export class FarTerrainClipmap {
       const lv = this.levels[L];
       const step = lv.step;
       const blockWorld = FAR_CLIPMAP_BLOCK_QUADS * step;
+      const smoothCenterRelX = camX + this._lastHx * (LEAD_QUADS * step);
+      const smoothCenterRelZ = camZ + this._lastHz * (LEAD_QUADS * step);
 
       let holeMinBx = -1;
       let holeMinBz = -1;
@@ -395,8 +406,8 @@ export class FarTerrainClipmap {
           this._blocksI32[base + 2] = L;
           this._blocksI32[base + 3] = 0;
           this._blocksF32[base + 4] = step;
-          this._blocksF32[base + 5] = lv.originGx;
-          this._blocksF32[base + 6] = lv.originGz;
+          this._blocksF32[base + 5] = smoothCenterRelX;
+          this._blocksF32[base + 6] = smoothCenterRelZ;
           this._blocksF32[base + 7] = 0;
           count++;
         }

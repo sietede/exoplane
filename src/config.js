@@ -44,11 +44,11 @@ export const ALTITUDE_LIMITS = {
 };
 
 // Forward-shifted, GPU-cached 2.5D far-terrain & ocean clipmap constants
-export const FAR_CLIPMAP_LEVELS = 4;
+export const FAR_CLIPMAP_LEVELS = 5;
 export const FAR_CLIPMAP_CACHE_N = 128;      // 128x128 toroidal GPU cache per level (power-of-2 bitmask wrap)
 export const FAR_CLIPMAP_BLOCK_QUADS = 8;    // 8x8 quads per frustum-cullable patch block
 export const FAR_CLIPMAP_BLOCKS_PER_SIDE = 14; // 14x14 blocks = 112x112 quads per level (child = exact 7x7 parent blocks)
-export const FAR_CLIPMAP_BASE_STEP = 12.0;   // meters (levels: 12 m, 24 m, 48 m, 96 m -> up to ~7.5 km ahead)
+export const FAR_CLIPMAP_BASE_STEP = 12.0;   // meters (levels: 12/24/48/96/192 m -> >9.2 km min forward/corner reach)
 export const FAR_PLANET_RADIUS = 165000.0;   // gentle planetary curvature drop beyond voxel handoff (m)
 
 // Decoupled View Distance presets (forward-shifted 3D voxel streaming bubble + multi-km far clipmap)

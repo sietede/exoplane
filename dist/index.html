@@ -571,11 +571,11 @@ const ALTITUDE_LIMITS = {
 };
 
 // Forward-shifted, GPU-cached 2.5D far-terrain & ocean clipmap constants
-const FAR_CLIPMAP_LEVELS = 4;
+const FAR_CLIPMAP_LEVELS = 5;
 const FAR_CLIPMAP_CACHE_N = 128;      // 128x128 toroidal GPU cache per level (power-of-2 bitmask wrap)
 const FAR_CLIPMAP_BLOCK_QUADS = 8;    // 8x8 quads per frustum-cullable patch block
 const FAR_CLIPMAP_BLOCKS_PER_SIDE = 14; // 14x14 blocks = 112x112 quads per level (child = exact 7x7 parent blocks)
-const FAR_CLIPMAP_BASE_STEP = 12.0;   // meters (levels: 12 m, 24 m, 48 m, 96 m -> up to ~7.5 km ahead)
+const FAR_CLIPMAP_BASE_STEP = 12.0;   // meters (levels: 12/24/48/96/192 m -> >9.2 km min forward/corner reach)
 const FAR_PLANET_RADIUS = 165000.0;   // gentle planetary curvature drop beyond voxel handoff (m)
 
 // Decoupled View Distance presets (forward-shifted 3D voxel streaming bubble + multi-km far clipmap)
@@ -3805,8 +3805,8 @@ function evalVoltaicFlash(time, cellHash, lightningIntensity) {
   const p2 = dt > 0.065 ? Math.exp(-(dt - 0.065) * 32.0) * 0.72 : 0.0;
   return Math.min(1.0, (p1 + p2) * lightningIntensity);
 }
-const MAX_DISTANT_EFFECTS = 8;
-const DISTANT_EFFECTS_BUFFER_BYTES = 16 + MAX_DISTANT_EFFECTS * 48; // 400 bytes (25 x vec4)
+const MAX_DISTANT_EFFECTS = 24;
+const DISTANT_EFFECTS_BUFFER_BYTES = 16 + MAX_DISTANT_EFFECTS * 48; // 1168 bytes (73 x vec4)
 
 const EFFECT_BEACON_HEIGHTS = {
   'dust-maelstrom':   [480.0, 180.0],
@@ -3817,7 +3817,7 @@ const EFFECT_BEACON_HEIGHTS = {
   'cinderfall-drift': [520.0, 190.0],
 };
 
-// Scan 7x7 lattices of BOTH Fixed Regional Anomalies and Slow-Drifting Moving Fronts around (wx, wz)
+// Scan dynamic lattices of BOTH Fixed Regional Anomalies and Slow-Drifting Moving Fronts around (wx, wz)
 // to locate distant sky-reaching storms & anomalies up to ~4.2 km away (view-aware, sorted farthest-to-nearest).
 // Optional outMeta receives { anyMovingNearTerrain: boolean } for fast GPU terrain shader branching.
 function gatherDistantEffects(
@@ -3870,8 +3870,11 @@ function gatherDistantEffects(
     const rSeed = (layerSeed ^ 0x5D7F91AB) >>> 0;
     const hSeed = (layerSeed ^ 0x8E10B3CD) >>> 0;
 
-    for (let dz = -3; dz <= 3; dz++) {
-      for (let dx = -3; dx <= 3; dx++) {
+    // Scale lattice scan radius to cellSize + max warp + max storm radius so no phenomenon ever clips in at < maxRange
+    const scanR = Math.min(7, Math.max(4, Math.ceil((maxRange + cellSize * 1.75) / cellSize)));
+
+    for (let dz = -scanR; dz <= scanR; dz++) {
+      for (let dx = -scanR; dx <= scanR; dx++) {
         const cx = gx + dx;
         const cz = gz + dz;
         const occ = hashToFloat01(hash2i(cx, cz, occSeed));
@@ -3951,11 +3954,12 @@ function gatherDistantEffects(
         if (localCellW >= 0.94) continue;
         if (edgeDist > maxRange) continue;
 
-        // Cull cells strictly behind the camera frustum (with generous angular margin) so slots never waste on rear cells
-        if (hasFwd && centerDist > rad * 1.15) {
+        // Focus slots on the forward hemisphere (>35 deg outside the ~52 deg screen edge) so invisible
+        // storms behind the camera never steal slots from visible phenomena ahead!
+        if (hasFwd && centerDist > rad * 1.18) {
           const cosAng = (relX * nFwdX + relZ * nFwdZ) / centerDist;
-          const angMargin = Math.min(0.95, (rad * 1.15) / centerDist);
-          if (cosAng < -0.35 - angMargin) continue;
+          const angMargin = Math.min(0.95, (rad * 1.18) / centerDist);
+          if (cosAng < 0.05 - angMargin) continue;
         }
 
         // Per-cell distant storm pulse (lightning flashes for Voltaic Squalls, harmonic shimmer for others)
@@ -3993,22 +3997,32 @@ function gatherDistantEffects(
   scanLayer(false);
   scanLayer(true);
 
-  if (candidates.length === 0) return [];
+  if (candidates.length === 0) {
+    const empty = [];
+    empty.farFadeEnd = maxRange;
+    return empty;
+  }
 
-  // Keep the nearest MAX_DISTANT_EFFECTS by elliptical edge distance, then sort farthest-to-nearest for compositing
+  // Keep the nearest MAX_DISTANT_EFFECTS by elliptical edge distance; if capped, set farFadeEnd to
+  // the first evicted candidate's edgeDist so outer phenomena fade smoothly to 0 before eviction!
   candidates.sort((a, b) => a.edgeDist - b.edgeDist);
+  const farFadeEnd = candidates.length > MAX_DISTANT_EFFECTS
+    ? Math.min(maxRange, candidates[MAX_DISTANT_EFFECTS].edgeDist)
+    : maxRange;
   const selected = candidates.slice(0, MAX_DISTANT_EFFECTS);
   selected.sort((a, b) => b.centerDist - a.centerDist);
+  selected.farFadeEnd = farFadeEnd;
   return selected;
 }
 
-// Pack gathered distant effects into the 400-byte GPU uniform buffer (DistantEffectsUniforms)
-function packDistantEffectsBuffer(items, daylight, nightVis, baseFogEnd, f32) {
+// Pack gathered distant effects into the 784-byte GPU uniform buffer (DistantEffectsUniforms)
+function packDistantEffectsBuffer(items, daylight, nightVis, fallbackFarEnd, f32) {
   const count = Math.min(MAX_DISTANT_EFFECTS, items.length);
+  const farFadeEnd = typeof items.farFadeEnd === 'number' ? items.farFadeEnd : (fallbackFarEnd || 4200.0);
   f32[0] = count;
   f32[1] = daylight;
   f32[2] = nightVis;
-  f32[3] = baseFogEnd;
+  f32[3] = farFadeEnd;
 
   for (let i = 0; i < MAX_DISTANT_EFFECTS; i++) {
     const o = 4 + i * 12;
@@ -6391,11 +6405,11 @@ class StatefulEntityPool {
   _updateHorizonRadii(fogEnd) {
     const effFog = Math.max(180.0, fogEnd || 340.0);
     this.fogEnd = effFog;
-    // Live-spawn ring sits deep in the sky-matched horizon mist (94%..102% of fogEnd)
-    // where applyAerialFog dissolves objects 98%..100% into the sky backdrop.
-    this.spawnMinRadius = effFog * 0.94;
-    this.spawnRadius = effFog * 1.02;
-    this.despawnRadius = effFog * 1.12;
+    // Live-spawn ring sits strictly outside instances.wgsl.js's 1.02 * fogEnd zero-alpha dissolve cutoff
+    // so flying creatures & Astral Spindles always enter completely invisible and dissolve in smoothly.
+    this.spawnMinRadius = effFog * 1.03;
+    this.spawnRadius = effFog * 1.09;
+    this.despawnRadius = effFog * 1.16;
   }
 
   _spawnOne(playerX, playerY, playerZ, seed, forwardDir = null, initial = false, time = 0.0) {
@@ -7207,7 +7221,7 @@ struct GlobalUniforms {
   effectElectric: vec4<f32>,     // xyz = active strike relPos, w = lightningRate (0..1)
 };
 
-const MAX_DISTANT_EFFECTS: u32 = 8u;
+const MAX_DISTANT_EFFECTS: u32 = 24u;
 
 struct DistantEffectSlot {
   posRadType: vec4<f32>, // x = relX (m from cam), y = relZ (m from cam), z = radius (m), w = effectIndex (0..5)
@@ -7216,8 +7230,8 @@ struct DistantEffectSlot {
 };
 
 struct DistantEffectsUniforms {
-  header: vec4<f32>, // x = count (0..8), y = daylight (0..1), z = nightVis (0..1), w = baseFogEnd (m)
-  items: array<DistantEffectSlot, 8>,
+  header: vec4<f32>, // x = count (0..24), y = daylight (0..1), z = nightVis (0..1), w = dynamicFarFadeEnd (m)
+  items: array<DistantEffectSlot, 24>,
 };
 
 struct BiomeGpuData {
@@ -9544,8 +9558,8 @@ class ChunkPool {
     const shadowVisible = [];
     let anyWaterChunk = false;
     const fadeStep = dt / CHUNK_FADE_DURATION;
-    // Any chunk whose farthest corner lies strictly inside (fogEnd - 14 m) needs zero Bayer distance-fade discard
-    const opaqueSafeDist = Math.max(0.0, fogEnd - 64.0);
+    // Any chunk whose farthest horizontal corner lies strictly inside (fogEnd - 36 m) needs zero Bayer distance-fade discard
+    const opaqueSafeDist = Math.max(0.0, fogEnd - 86.0);
     const opaqueSafeDistSq = opaqueSafeDist * opaqueSafeDist;
 
     for (const entry of this.active.values()) {
@@ -9586,9 +9600,10 @@ class ChunkPool {
       const inTerrainFrustum = sphereInFrustum(cx, cy, cz, 44.0, frustumPlanes);
       if (inTerrainFrustum) {
         const distSq = dx * dx + dy * dy + dz * dz;
+        const hDistSq = dx * dx + dz * dz;
         const item = { ...entry, ox, oy, oz, distSq };
         if (entry.hasWater) anyWaterChunk = true;
-        if (entry.fade >= 0.999 && distSq < opaqueSafeDistSq) {
+        if (entry.fade >= 0.999 && hDistSq < opaqueSafeDistSq) {
           visibleOpaque.push(item);
         } else {
           visibleFade.push(item);
@@ -9689,8 +9704,9 @@ fn cs_update_far(@builtin(global_invocation_id) gid: vec3<u32>) {
   let tp = blendTerrain(bl);
   let macroH = evalMacroHeightWithParams(wx, wz, tp, seed);
 
-  // Scale-matched central-difference normal & valley concavity AO (reuses blended tp: zero extra Voronoi!)
-  let eps = max(4.0, step * 0.48);
+  // Level-independent central-difference normal & concavity AO (eps=12 m) so every shared (wx, wz)
+  // vertex between adjacent LOD levels is bit-for-bit identical (zero shading/albedo pop on LOD swaps!)
+  let eps: f32 = 12.0;
   let hL = evalMacroHeightWithParams(wx - eps, wz, tp, seed);
   let hR = evalMacroHeightWithParams(wx + eps, wz, tp, seed);
   let hD = evalMacroHeightWithParams(wx, wz - eps, tp, seed);
@@ -9698,7 +9714,7 @@ fn cs_update_far(@builtin(global_invocation_id) gid: vec3<u32>) {
   let nrm = normalize(vec3<f32>(hL - hR, 2.0 * eps, hD - hU));
 
   let avgNbr = (hL + hR + hD + hU) * 0.25;
-  let concav = clamp((macroH - avgNbr) / max(eps * 0.42, 2.0), -1.0, 1.0);
+  let concav = clamp((macroH - avgNbr) / (eps * 0.42), -1.0, 1.0);
   let ao = clamp(0.76 + concav * 0.22, 0.46, 1.0);
 
   // Pre-blend 4-way biome geological palette matching terrain.wgsl.js for seamless handoff
@@ -9745,8 +9761,8 @@ ${COMMON_WGSL}
 ${FAR_SHARED_STRUCTS_WGSL}
 
 struct FarBlockDraw {
-  gridOriginAndLevel: vec4<i32>, // x = blockGx0, y = blockGz0, z = level (0..3), w = unused
-  stepAndLevelOrigin: vec4<f32>, // x = stepMeters, y = levelOriginGx, z = levelOriginGz, w = unused
+  gridOriginAndLevel: vec4<i32>,  // x = blockGx0, y = blockGz0, z = level (0..4), w = unused
+  stepAndSmoothCenter: vec4<f32>, // x = stepMeters, y = smoothCenterRelX, z = smoothCenterRelZ, w = unused
 };
 
 @group(0) @binding(0) var<uniform> u: GlobalUniforms;
@@ -9772,7 +9788,7 @@ fn readFarCell(level: u32, gx: i32, gz: i32) -> FarCell {
   return farCache[level * FAR_CACHE_STRIDE + cz * FAR_CACHE_N + cx];
 }
 
-// Precision-safe horizontal coordinate relative to originChunk (steps 12, 24, 48, 96 are exact multiples/divisors of 48 m)
+// Precision-safe horizontal coordinate relative to originChunk (steps 12, 24, 48, 96, 192 are exact multiples/divisors of 48 m)
 fn gridToRelCoord(g: i32, originChunkCoord: i32, level: u32) -> f32 {
   if (level == 0u) {
     return f32(g - originChunkCoord * 4) * 12.0;
@@ -9780,8 +9796,10 @@ fn gridToRelCoord(g: i32, originChunkCoord: i32, level: u32) -> f32 {
     return f32(g - originChunkCoord * 2) * 24.0;
   } else if (level == 2u) {
     return f32(g - originChunkCoord) * 48.0;
+  } else if (level == 3u) {
+    return f32(g * 2 - originChunkCoord) * 48.0;
   }
-  return f32(g * 2 - originChunkCoord) * 48.0;
+  return f32(g * 4 - originChunkCoord) * 48.0;
 }
 
 @vertex
@@ -9790,18 +9808,20 @@ fn vs_far(v: FarVSIn, @builtin(instance_index) instIdx: u32) -> FarVSOut {
   let level = u32(blk.gridOriginAndLevel.z);
   let gx = blk.gridOriginAndLevel.x + i32(v.localXZ.x + 0.5);
   let gz = blk.gridOriginAndLevel.y + i32(v.localXZ.y + 0.5);
-  let step = blk.stepAndLevelOrigin.x;
+  let step = blk.stepAndSmoothCenter.x;
+
+  let relX = gridToRelCoord(gx, u.originChunk.x, level);
+  let relZ = gridToRelCoord(gz, u.originChunk.z, level);
 
   let c0 = readFarCell(level, gx, gz);
   var geom = c0.geom;
   var albedoAO = c0.albedoAO;
 
-  // Seamless Losasso-Hoppe geomorphing near outer boundary of level L onto coarse level L+1
-  // (zero T-junctions or popping between nested clipmap rings!)
-  let relGx = f32(gx) - blk.stepAndLevelOrigin.y;
-  let relGz = f32(gz) - blk.stepAndLevelOrigin.z;
-  let edgeNorm = max(abs(relGx / FAR_GRID_QUADS - 0.5), abs(relGz / FAR_GRID_QUADS - 0.5)) * 2.0;
-  let morph = select(0.0, smoothstep(0.76, 0.99, edgeNorm), level < (FAR_LEVELS - 1u));
+  // Continuous camera-relative geomorphing (driven by un-snapped smoothCenter, NOT snapped grid box!):
+  // Inner child hole always has dBox <= 40*step (morph = 0), while outer snapped boundary always has
+  // dBox >= 48*step (morph = 1) => 0.000 m height/normal/color jump whenever a ring snaps!
+  let dBox = max(abs(relX - blk.stepAndSmoothCenter.y), abs(relZ - blk.stepAndSmoothCenter.z));
+  let morph = select(0.0, smoothstep(41.0 * step, 47.0 * step, dBox), level < (FAR_LEVELS - 1u));
   if (morph > 0.001) {
     let oddX = (bitcast<u32>(gx) & 1u) != 0u;
     let oddZ = (bitcast<u32>(gz) & 1u) != 0u;
@@ -9823,17 +9843,15 @@ fn vs_far(v: FarVSIn, @builtin(instance_index) instIdx: u32) -> FarVSOut {
     }
   }
 
-  let relX = gridToRelCoord(gx, u.originChunk.x, level);
-  let relZ = gridToRelCoord(gz, u.originChunk.z, level);
   let hDist = length(vec2<f32>(relX - u.cameraLocal.x, relZ - u.cameraLocal.z));
 
   let rawH = geom.x;
   let displayH = max(rawH, SEA_LEVEL);
 
-  // Downward tuck inside the near voxel bubble so loaded 3D voxel cliffs, overhangs & high-res ocean
-  // always win Early-Z without Z-fighting, while any still-streaming distant chunks never expose a sky gap!
+  // Gentle downward tuck inside the solid voxel interior (fading smoothly to 0 right before the
+  // voxel Bayer handoff finishes) so voxel hills & far clipmap meet at matching altitude with zero pop!
   let voxelEdge = u.fogParams.y;
-  let overlapTuck = (1.0 - smoothstep(voxelEdge - 48.0, voxelEdge + 36.0, hDist)) * 6.5;
+  let overlapTuck = (1.0 - smoothstep(voxelEdge - 58.0, voxelEdge + 8.0, hDist)) * 4.2;
   let planetDrop = evalPlanetDrop(hDist, voxelEdge);
   let finalWorldY = displayH - overlapTuck - planetDrop;
   let relY = finalWorldY - f32(u.originChunk.y) * CHUNK_WORLD_SIZE;
@@ -9999,20 +10017,25 @@ const { CHUNK_WORLD_SIZE, SEA_LEVEL, FAR_CLIPMAP_LEVELS, FAR_CLIPMAP_CACHE_N, FA
 const { FAR_CLIPMAP_UPDATE_WGSL, FAR_TERRAIN_RENDER_WGSL } = __req(38);
 
 const UNIFORM_ALIGN = 256;
-const MAX_STRIP_DISPATCHES = 16;
-const MAX_VISIBLE_BLOCKS = FAR_CLIPMAP_LEVELS * FAR_CLIPMAP_BLOCKS_PER_SIDE * FAR_CLIPMAP_BLOCKS_PER_SIDE; // 784
+const MAX_STRIP_DISPATCHES = 20;
+const MAX_VISIBLE_BLOCKS = FAR_CLIPMAP_LEVELS * FAR_CLIPMAP_BLOCKS_PER_SIDE * FAR_CLIPMAP_BLOCKS_PER_SIDE; // 980
 const CELL_BYTES = 32; // FarCell = 2 * vec4<f32>
 const BLOCK_DRAW_BYTES = 32; // FarBlockDraw = vec4<i32> + vec4<f32>
 const GRID_QUADS = FAR_CLIPMAP_BLOCK_QUADS * FAR_CLIPMAP_BLOCKS_PER_SIDE; // 112
 const HALF_QUADS = GRID_QUADS * 0.5; // 56
-const LEAD_QUADS = 22.0; // ~39% forward shift along camera heading
+// 16-cell forward lead (~29% of half-extent) strictly guarantees:
+//   - inner child hole boundary <= 40 * step (morph = 0, zero cracks)
+//   - outer snapped boundary >= 48 * step (morph = 1 across 41..47 * step, zero snap pops!)
+//   - Level 4 outer edge >= 9.2 km across the full forward hemisphere (>> 6.6 km farHorizonEnd!)
+const LEAD_QUADS = 16.0;
 
 // Exact chunk-relative horizontal coordinate matching gridToRelCoord() in far-terrain.wgsl.js
 function gridToRelCoord(g, originChunkCoord, level) {
   if (level === 0) return (g - originChunkCoord * 4) * 12.0;
   if (level === 1) return (g - originChunkCoord * 2) * 24.0;
   if (level === 2) return (g - originChunkCoord) * 48.0;
-  return (g * 2 - originChunkCoord) * 48.0;
+  if (level === 3) return (g * 2 - originChunkCoord) * 48.0;
+  return (g * 4 - originChunkCoord) * 48.0;
 }
 
 // Conservative AABB-vs-6-frustum-planes test
@@ -10032,6 +10055,8 @@ class FarTerrainClipmap {
     this._cachedSeed = -1;
     this.visibleBlockCount = 0;
     this.lastStripUpdates = 0;
+    this._lastHx = 0.0;
+    this._lastHz = -1.0;
 
     this.levels = [];
     for (let L = 0; L < FAR_CLIPMAP_LEVELS; L++) {
@@ -10046,7 +10071,7 @@ class FarTerrainClipmap {
       });
     }
 
-    // 1. Toroidal 4 x 128 x 128 FarCell GPU cache (2.0 MiB total)
+    // 1. Toroidal 5 x 128 x 128 FarCell GPU cache (2.5 MiB total)
     const cacheBytes = FAR_CLIPMAP_LEVELS * FAR_CLIPMAP_CACHE_N * FAR_CLIPMAP_CACHE_N * CELL_BYTES;
     this.farCacheBuffer = device.createBuffer({
       label: 'far-clipmap-cache',
@@ -10204,8 +10229,10 @@ class FarTerrainClipmap {
     }
 
     const hLen = Math.hypot(headingX, headingZ);
-    const hx = hLen > 1e-4 ? headingX / hLen : 0.0;
-    const hz = hLen > 1e-4 ? headingZ / hLen : -1.0;
+    const hx = hLen > 1e-4 ? headingX / hLen : this._lastHx;
+    const hz = hLen > 1e-4 ? headingZ / hLen : this._lastHz;
+    this._lastHx = hx;
+    this._lastHz = hz;
 
     // 1. Compute forward-shifted origins from coarsest level down to finest, ensuring exact nesting
     for (let L = FAR_CLIPMAP_LEVELS - 1; L >= 0; L--) {
@@ -10313,7 +10340,7 @@ class FarTerrainClipmap {
     pass.end();
   }
 
-  // Frustum-cull all 4 clipmap rings into a compact visible-block list sorted fine-to-coarse
+  // Frustum-cull all 5 clipmap rings into a compact visible-block list sorted fine-to-coarse
   prepareDrawList(originChunkX, originChunkY, originChunkZ, frustumPlanes, camLocal, voxelEdge, farHorizonEnd) {
     let count = 0;
     const camX = camLocal[0];
@@ -10321,7 +10348,7 @@ class FarTerrainClipmap {
     const originYWorld = originChunkY * CHUNK_WORLD_SIZE;
     const innerSkipR = 85.0;
     const innerSkipRSq = innerSkipR * innerSkipR;
-    const outerMaxR = farHorizonEnd + 550.0;
+    const outerMaxR = farHorizonEnd + 600.0;
     const outerMaxRSq = outerMaxR * outerMaxR;
     const curveStart = voxelEdge * 0.85;
     const invTwoR = 1.0 / (2.0 * FAR_PLANET_RADIUS);
@@ -10330,6 +10357,8 @@ class FarTerrainClipmap {
       const lv = this.levels[L];
       const step = lv.step;
       const blockWorld = FAR_CLIPMAP_BLOCK_QUADS * step;
+      const smoothCenterRelX = camX + this._lastHx * (LEAD_QUADS * step);
+      const smoothCenterRelZ = camZ + this._lastHz * (LEAD_QUADS * step);
 
       let holeMinBx = -1;
       let holeMinBz = -1;
@@ -10378,8 +10407,8 @@ class FarTerrainClipmap {
           this._blocksI32[base + 2] = L;
           this._blocksI32[base + 3] = 0;
           this._blocksF32[base + 4] = step;
-          this._blocksF32[base + 5] = lv.originGx;
-          this._blocksF32[base + 6] = lv.originGz;
+          this._blocksF32[base + 5] = smoothCenterRelX;
+          this._blocksF32[base + 6] = smoothCenterRelZ;
           this._blocksF32[base + 7] = 0;
           count++;
         }
@@ -12188,8 +12217,8 @@ fn fs_main_fade(in: VSOut) -> @location(0) vec4<f32> {
   let hDist = length(toCam.xz);
 
   let chunkFade = in.topCoverAndFade.w;
-  // Cross-dissolve smoothly into the tucked GPU-cached far-terrain clipmap across [voxelEdge - 14, voxelEdge + 16]
-  let distFade = 1.0 - smoothstep(u.fogParams.y - 14.0, u.fogParams.y + 16.0, hDist);
+  // Wide 54 m cross-dissolve into exact-altitude GPU-cached far-terrain clipmap
+  let distFade = 1.0 - smoothstep(u.fogParams.y - 36.0, u.fogParams.y + 18.0, hDist);
   let visAlpha = chunkFade * distFade;
   if (visAlpha < 0.999) {
     if (visAlpha <= bayer4x4(vec2<u32>(in.clipPos.xy))) {
@@ -12750,6 +12779,10 @@ fn cullChunkInstances(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 
   let cm = activeChunks[chunkIdx];
+  let chunkFade = clamp(cm.offsetRel.w, 0.0, 1.0);
+  if (chunkFade <= 0.004) {
+    return;
+  }
   let slot = cm.info.x;
   let instCount = min(slotCounters[slot].instCount, MAX_INSTANCES_PER_SLOT);
   if (localIdx >= instCount) {
@@ -12790,7 +12823,7 @@ fn cullChunkInstances(@builtin(global_invocation_id) gid: vec3<u32>) {
     return;
   }
 
-  inst.posScale = vec4<f32>(relPos, inst.posScale.w);
+  inst.posScale = vec4<f32>(relPos, inst.posScale.w * chunkFade);
   visibleInstances[meshId * MAX_VISIBLE_PER_MESH + outIdx] = inst;
 }
 
@@ -13741,8 +13774,9 @@ fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
   let elecEnv = u.effectElectric.w * openAir;
   let flash = u.effectWindAndFlash.w * openAir;
   let distCount = min(u32(distEff.header.x + 0.5), MAX_DISTANT_EFFECTS);
-  let baseFogEnd = max(distEff.header.w, 120.0);
+  let baseFogEnd = max(u.fogParams.y, 120.0);
   let farHorizonEnd = max(u.skyHorizon.w, baseFogEnd * 2.0);
+  let effFarEnd = min(max(distEff.header.w, 600.0), farHorizonEnd * 0.96);
   let t = u.cameraLocal.w;
   var fgStormOcc: f32 = 0.0;
 
@@ -13773,6 +13807,7 @@ fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
     // Distant clipmap writes real depth out to farHorizonEnd: solid multi-kilometer mountain ranges
     // now genuinely occlude storms behind them, only revealing behind-terrain storms at the far sky dissolve rim.
     let skyReveal = select(evalFarHorizonDissolve(effDist, farHorizonEnd), 1.0, isSky && effDist > farHorizonEnd * 0.85);
+    let depthFeather = max(24.0, min(effDist * 0.04, 160.0));
 
     var hasApproaching = false;
     if (distCount > 0u && openAir > 0.02 && skyReveal <= 0.003) {
@@ -13786,7 +13821,7 @@ fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
         let asp = max(1.0, it.visual.z);
         let qE = length(vec2<f32>(dot(-cXZ, hDir), dot(-cXZ, hPerp) * asp) / rad);
         let edgeD = select((1.0 - 1.0 / max(qE, 1e-4)) * length(cXZ), 0.0, qE <= 1.0);
-        if (edgeD < effDist + 80.0) {
+        if (edgeD < effDist + depthFeather) {
           hasApproaching = true;
           break;
         }
@@ -13830,7 +13865,10 @@ fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
         if (hit.y <= hit.x) { continue; }
 
         let edgeDist = hit.w;
-        let farFade = 1.0 - smoothstep(2600.0, 4200.0, edgeDist);
+        // Dynamic outer fade smoothly hits 0.000 strictly BEFORE slot #24 eviction or maxRange cutoff (zero pop-in!)
+        let farFadeStop = max(effFarEnd - 140.0, 480.0);
+        let farFadeStart = farFadeStop * 0.58;
+        let farFade = 1.0 - smoothstep(farFadeStart, farFadeStop, edgeDist);
         let baseVis = openAir * farFade * enterFade * localDustMask;
         if (baseVis <= 0.004) { continue; }
 
@@ -13858,8 +13896,12 @@ fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
         }
         if (tEnd <= tStart + 1.0) { continue; }
 
-        // Skip effects completely behind opaque foreground terrain
-        if (tStart > effDist + 10.0 && skyReveal <= 0.003) { continue; }
+        // Skip effects completely behind opaque foreground terrain, and focus raymarch steps on the visible front chord
+        if (skyReveal <= 0.003) {
+          if (tStart > effDist + depthFeather) { continue; }
+          tEnd = min(tEnd, effDist + depthFeather * 0.65);
+          if (tEnd <= tStart + 1.0) { continue; }
+        }
 
         let cXZ = item.posRadType.xy;
         let rad = max(item.posRadType.z, 1.0);
@@ -13908,7 +13950,7 @@ fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
           let nearClear = smoothstep(18.0, 85.0, ts);
           if (nearClear <= 0.002) { continue; }
 
-          let behindTerrain = smoothstep(effDist - 8.0, effDist + 8.0, ts);
+          let behindTerrain = smoothstep(effDist - depthFeather, effDist + depthFeather * 0.5, ts);
           let sampleOcc = mix(1.0, skyReveal, behindTerrain);
           let stepW = sampleOcc * nearClear;
           if (stepW <= 0.002) { continue; }
@@ -16432,15 +16474,15 @@ class AlienWorldApp {
     }
     this._structTimer -= dt;
     if (this._structTimer <= 0) {
-      // Keep landmark gather radius well past fogEnd (+ flight travel & multi-tick cell resolution cushion)
-      // so landmarks always enter the scene completely veiled in horizon fog instead of popping in.
-      const structRad = Math.max(128.0, Math.max(fogEnd, viewPreset.fogEnd) * 1.14 + 28.0);
-      const maxNewCells = this._warmupFrames > 0 ? Infinity : 1;
+      // Keep landmark gather radius well past the 1.02 * fogEnd dissolve ring (+ flight travel cushion)
+      // so landmarks always resolve before entering visible range instead of popping in.
+      const structRad = Math.max(140.0, Math.max(fogEnd, viewPreset.fogEnd) * 1.22 + 45.0);
+      const maxNewCells = this._warmupFrames > 0 ? Infinity : 2;
       const progress = { pending: false };
       this._cachedStructures = gatherNearbyStructures(
         wx, wz, structRad, this.worldSeed, this.meshRegistry, maxNewCells, progress
       );
-      this._structTimer = progress.pending ? 0.05 : 0.65;
+      this._structTimer = progress.pending ? 0.04 : 0.25;
     }
 
     // 4. Camera & Shadow matrices (WebGPU [0, 1] clip depth; near=0.5 keeps depth32float crisp out to ~7.8 km)
@@ -16509,7 +16551,7 @@ class AlienWorldApp {
     packCelestialBuffer(celState, this._celestialF32, this._celestialU32);
     this.device.queue.writeBuffer(this.celestialUniformBuffer, 0, this._celestialCpu);
 
-    packDistantEffectsBuffer(distantEffects, celState.daylight, celState.nightVis, viewPreset.fogEnd, this._distantEffectsF32);
+    packDistantEffectsBuffer(distantEffects, celState.daylight, celState.nightVis, 4200.0, this._distantEffectsF32);
     this.device.queue.writeBuffer(this.distantEffectsUniformBuffer, 0, this._distantEffectsCpu);
 
     // 6. Begin GPU Command Encoder
@@ -16540,7 +16582,7 @@ class AlienWorldApp {
       this._activeMetaF32[o + 0] = c.ox;
       this._activeMetaF32[o + 1] = c.oy;
       this._activeMetaF32[o + 2] = c.oz;
-      this._activeMetaF32[o + 3] = 0;
+      this._activeMetaF32[o + 3] = c.fade ?? 1.0;
       this._activeMetaU32[o + 4] = c.slot >>> 0;
       this._activeMetaU32[o + 5] = 0;
       this._activeMetaU32[o + 6] = 0;

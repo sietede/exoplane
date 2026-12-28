@@ -912,8 +912,9 @@ fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
   let elecEnv = u.effectElectric.w * openAir;
   let flash = u.effectWindAndFlash.w * openAir;
   let distCount = min(u32(distEff.header.x + 0.5), MAX_DISTANT_EFFECTS);
-  let baseFogEnd = max(distEff.header.w, 120.0);
+  let baseFogEnd = max(u.fogParams.y, 120.0);
   let farHorizonEnd = max(u.skyHorizon.w, baseFogEnd * 2.0);
+  let effFarEnd = min(max(distEff.header.w, 600.0), farHorizonEnd * 0.96);
   let t = u.cameraLocal.w;
   var fgStormOcc: f32 = 0.0;
 
@@ -944,6 +945,7 @@ fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
     // Distant clipmap writes real depth out to farHorizonEnd: solid multi-kilometer mountain ranges
     // now genuinely occlude storms behind them, only revealing behind-terrain storms at the far sky dissolve rim.
     let skyReveal = select(evalFarHorizonDissolve(effDist, farHorizonEnd), 1.0, isSky && effDist > farHorizonEnd * 0.85);
+    let depthFeather = max(24.0, min(effDist * 0.04, 160.0));
 
     var hasApproaching = false;
     if (distCount > 0u && openAir > 0.02 && skyReveal <= 0.003) {
@@ -957,7 +959,7 @@ fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
         let asp = max(1.0, it.visual.z);
         let qE = length(vec2<f32>(dot(-cXZ, hDir), dot(-cXZ, hPerp) * asp) / rad);
         let edgeD = select((1.0 - 1.0 / max(qE, 1e-4)) * length(cXZ), 0.0, qE <= 1.0);
-        if (edgeD < effDist + 80.0) {
+        if (edgeD < effDist + depthFeather) {
           hasApproaching = true;
           break;
         }
@@ -1001,7 +1003,10 @@ fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
         if (hit.y <= hit.x) { continue; }
 
         let edgeDist = hit.w;
-        let farFade = 1.0 - smoothstep(2600.0, 4200.0, edgeDist);
+        // Dynamic outer fade smoothly hits 0.000 strictly BEFORE slot #24 eviction or maxRange cutoff (zero pop-in!)
+        let farFadeStop = max(effFarEnd - 140.0, 480.0);
+        let farFadeStart = farFadeStop * 0.58;
+        let farFade = 1.0 - smoothstep(farFadeStart, farFadeStop, edgeDist);
         let baseVis = openAir * farFade * enterFade * localDustMask;
         if (baseVis <= 0.004) { continue; }
 
@@ -1029,8 +1034,12 @@ fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
         }
         if (tEnd <= tStart + 1.0) { continue; }
 
-        // Skip effects completely behind opaque foreground terrain
-        if (tStart > effDist + 10.0 && skyReveal <= 0.003) { continue; }
+        // Skip effects completely behind opaque foreground terrain, and focus raymarch steps on the visible front chord
+        if (skyReveal <= 0.003) {
+          if (tStart > effDist + depthFeather) { continue; }
+          tEnd = min(tEnd, effDist + depthFeather * 0.65);
+          if (tEnd <= tStart + 1.0) { continue; }
+        }
 
         let cXZ = item.posRadType.xy;
         let rad = max(item.posRadType.z, 1.0);
@@ -1079,7 +1088,7 @@ fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
           let nearClear = smoothstep(18.0, 85.0, ts);
           if (nearClear <= 0.002) { continue; }
 
-          let behindTerrain = smoothstep(effDist - 8.0, effDist + 8.0, ts);
+          let behindTerrain = smoothstep(effDist - depthFeather, effDist + depthFeather * 0.5, ts);
           let sampleOcc = mix(1.0, skyReveal, behindTerrain);
           let stepW = sampleOcc * nearClear;
           if (stepW <= 0.002) { continue; }

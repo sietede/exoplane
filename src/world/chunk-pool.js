@@ -587,8 +587,8 @@ export class ChunkPool {
     const shadowVisible = [];
     let anyWaterChunk = false;
     const fadeStep = dt / CHUNK_FADE_DURATION;
-    // Any chunk whose farthest corner lies strictly inside (fogEnd - 14 m) needs zero Bayer distance-fade discard
-    const opaqueSafeDist = Math.max(0.0, fogEnd - 64.0);
+    // Any chunk whose farthest horizontal corner lies strictly inside (fogEnd - 36 m) needs zero Bayer distance-fade discard
+    const opaqueSafeDist = Math.max(0.0, fogEnd - 86.0);
     const opaqueSafeDistSq = opaqueSafeDist * opaqueSafeDist;
 
     for (const entry of this.active.values()) {
@@ -629,9 +629,10 @@ export class ChunkPool {
       const inTerrainFrustum = sphereInFrustum(cx, cy, cz, 44.0, frustumPlanes);
       if (inTerrainFrustum) {
         const distSq = dx * dx + dy * dy + dz * dz;
+        const hDistSq = dx * dx + dz * dz;
         const item = { ...entry, ox, oy, oz, distSq };
         if (entry.hasWater) anyWaterChunk = true;
-        if (entry.fade >= 0.999 && distSq < opaqueSafeDistSq) {
+        if (entry.fade >= 0.999 && hDistSq < opaqueSafeDistSq) {
           visibleOpaque.push(item);
         } else {
           visibleFade.push(item);

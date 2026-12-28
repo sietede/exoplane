@@ -76,11 +76,11 @@ export class StatefulEntityPool {
   _updateHorizonRadii(fogEnd) {
     const effFog = Math.max(180.0, fogEnd || 340.0);
     this.fogEnd = effFog;
-    // Live-spawn ring sits deep in the sky-matched horizon mist (94%..102% of fogEnd)
-    // where applyAerialFog dissolves objects 98%..100% into the sky backdrop.
-    this.spawnMinRadius = effFog * 0.94;
-    this.spawnRadius = effFog * 1.02;
-    this.despawnRadius = effFog * 1.12;
+    // Live-spawn ring sits strictly outside instances.wgsl.js's 1.02 * fogEnd zero-alpha dissolve cutoff
+    // so flying creatures & Astral Spindles always enter completely invisible and dissolve in smoothly.
+    this.spawnMinRadius = effFog * 1.03;
+    this.spawnRadius = effFog * 1.09;
+    this.despawnRadius = effFog * 1.16;
   }
 
   _spawnOne(playerX, playerY, playerZ, seed, forwardDir = null, initial = false, time = 0.0) {
