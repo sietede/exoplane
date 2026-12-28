@@ -569,7 +569,11 @@ fn shadeTerrain(in: VSOut, relPos: vec3<f32>, toCam: vec3<f32>, dist: f32) -> ve
     emissive = emissive + emissiveColor * (reefPatch * shelfMask * (0.26 + cel.env.z * 0.34) * emissiveStr * reefPulse);
   }
 
-  var color = albedo * (directLight + ambientLight) + specLight + rimLight + emissive;
+  // Soften surface emissive seams/veins in lockstep with outer horizon dissolve so bright
+  // contours never linger like a translucent wireframe over distant sky-faded peaks.
+  let horizonDiss = evalHorizonDissolve(dist, u.fogParams.x, u.fogParams.y);
+  let emissiveFade = (1.0 - horizonDiss) * (1.0 - horizonDiss);
+  var color = albedo * (directLight + ambientLight) + specLight + rimLight + emissive * emissiveFade;
   color = applyAerialFog(color, dist, viewDir, worldY, u, cel);
 
   return vec4<f32>(color, 1.0);
@@ -592,7 +596,8 @@ fn fs_main_fade(in: VSOut) -> @location(0) vec4<f32> {
   let dist = length(toCam);
 
   let chunkFade = in.topCoverAndFade.w;
-  let distFade = 1.0 - smoothstep(u.fogParams.y - 6.0, u.fogParams.y + 14.0, dist);
+  // Begin Bayer distance discard strictly at fogEnd (after applyAerialFog reaches 100% sky match)
+  let distFade = 1.0 - smoothstep(u.fogParams.y, u.fogParams.y + 18.0, dist);
   let visAlpha = chunkFade * distFade;
   if (visAlpha < 0.999) {
     if (visAlpha <= bayer4x4(vec2<u32>(in.clipPos.xy))) {

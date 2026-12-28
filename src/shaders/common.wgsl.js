@@ -453,6 +453,13 @@ fn evalSkyBackdrop(dir: vec3<f32>, u: GlobalUniforms, cel: CelestialUniforms) ->
   return baseSky;
 }
 
+// Shared outer-horizon dissolve curve: keeps distant mountains solid & opaque across the
+// playable vista, dissolving seamlessly into skyBackdrop only in the outer horizon rim.
+fn evalHorizonDissolve(dist: f32, fogStart: f32, fogEnd: f32) -> f32 {
+  let dissolveStart = mix(fogStart, fogEnd, 0.72);
+  return smoothstep(dissolveStart, max(dissolveStart + 1.0, fogEnd), dist);
+}
+
 fn applyAerialFog(
   color: vec3<f32>,
   dist: f32,
@@ -467,11 +474,12 @@ fn applyAerialFog(
   let openAir = 1.0 - u.skyZenith.w * 0.85;
   let dustEnv = u.effectSkyAndPost.w * openAir;
 
-  // Height-modulated exponential aerial perspective + smooth dissolve reaching 1.0 at fogEnd
+  // Height-modulated exponential aerial perspective (keeps distant peaks solid & sculptural)
+  // plus a compact outer-horizon dissolve reaching 1.0 cleanly at fogEnd.
   let heightFactor = exp(-max(0.0, worldY - 10.0) * 0.0042);
-  let expFog = 1.0 - exp(-max(0.0, dist - fogStart * 0.20) * fogDensity * (0.60 + 0.50 * heightFactor));
-  let rangeFog = smoothstep(fogStart, fogEnd, dist);
-  let dissolve = rangeFog * rangeFog * (1.8 - 0.8 * rangeFog);
+  let expFog = 1.0 - exp(-max(0.0, dist - fogStart * 0.25) * fogDensity * (0.55 + 0.48 * heightFactor));
+  let aerialHaze = min(expFog * mix(0.68, 0.985, dustEnv), mix(0.46, 0.985, dustEnv));
+  let dissolve = evalHorizonDissolve(dist, fogStart, fogEnd);
 
   // Turbulent sandstorm optical extinction: genuinely limits visibility inside Dust Maelstroms
   var dustExt: f32 = 0.0;
@@ -487,16 +495,19 @@ fn applyAerialFog(
     dustExt = 1.0 - exp(-max(0.0, dist - 6.0) * dustRate);
   }
 
-  let expCap = mix(0.72, 0.985, dustEnv);
-  let fogAmt = clamp(max(max(expFog * expCap, dustExt), dissolve), 0.0, 1.0);
+  let fogAmt = clamp(max(max(aerialHaze, dustExt), dissolve), 0.0, 1.0);
 
-  // Match exact sky gradient behind tall peaks so mountains dissolve invisibly instead of popping as silhouettes
+  // Use cohesive biome fogColor across the vista so mountains stay opaque silhouettes,
+  // transitioning to exact skyBackdrop only inside the outer horizon dissolve rim.
   let skyBackdrop = evalSkyBackdrop(viewDir, u, cel);
   let sunDot = max(1e-5, dot(viewDir, normalize(u.sunDir.xyz)));
   let mie = pow(sunDot, 5.0) * 0.50 + pow(sunDot, 24.0) * 0.40 * (1.0 - dustEnv * 0.72);
   let baseFogCol = mix(u.fogColor.rgb, mix(u.fogColor.rgb, u.skyHorizon.rgb, 0.24 + 0.22 * dustBillow), dustEnv * 0.82);
   let nearFogColor = baseFogCol + u.sunTint.rgb * mie * (0.36 - dustEnv * 0.14) * (1.0 - u.skyZenith.w * 0.8);
-  let skyMatchT = smoothstep(fogStart * 0.42, fogEnd * 0.94, dist);
+  let dissolveStart = mix(fogStart, fogEnd, 0.72);
+  let skyMatchStart = max(0.0, dissolveStart - 16.0);
+  let skyMatchEnd = max(skyMatchStart + 1.0, fogEnd * 0.97);
+  let skyMatchT = smoothstep(skyMatchStart, skyMatchEnd, dist);
   let finalFogColor = mix(nearFogColor, skyBackdrop, skyMatchT);
 
   return mix(color, finalFogColor, fogAmt);

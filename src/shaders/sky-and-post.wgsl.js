@@ -940,12 +940,11 @@ fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
       effDist = min(effDist, tWater);
     }
 
-    // Smoothly match applyAerialFog's horizon dissolve and reach 1.0 BEFORE Bayer 4x4 terrain dithering starts (fogEnd - 6 m),
-    // guaranteeing zero checkerboard dither fringe across distant hillcrests silhouetted against glowing phenomena.
+    // Match applyAerialFog's outer horizon dissolve exactly and reach 1.0 BEFORE Bayer 4x4 terrain dithering starts (fogEnd),
+    // so solid distant mountains completely occlude storms/auroras behind them with zero bleed-through or dither fringe.
     let fogStart = u.fogParams.x;
     let fogEnd = u.fogParams.y;
-    let fogRange = smoothstep(fogStart, max(fogStart + 1.0, fogEnd - 7.0), effDist);
-    let skyReveal = select(fogRange * fogRange * (1.8 - 0.8 * fogRange), 1.0, isSky && effDist > fogEnd);
+    let skyReveal = select(evalHorizonDissolve(effDist, fogStart, fogEnd), 1.0, isSky && effDist > fogEnd);
 
     var hasApproaching = false;
     if (distCount > 0u && openAir > 0.02 && skyReveal <= 0.003) {
@@ -1073,7 +1072,7 @@ fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
             let nearClear = smoothstep(18.0, 85.0, ts);
             if (nearClear <= 0.002) { continue; }
 
-            let behindTerrain = smoothstep(effDist - 14.0, effDist + 14.0, ts);
+            let behindTerrain = smoothstep(effDist - 8.0, effDist + 8.0, ts);
             let sampleOcc = mix(1.0, skyReveal, behindTerrain);
             let stepW = sampleOcc * nearClear;
             if (stepW <= 0.002) { continue; }

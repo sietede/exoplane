@@ -587,7 +587,7 @@ export class ChunkPool {
     const shadowVisible = [];
     let anyWaterChunk = false;
     const fadeStep = dt / CHUNK_FADE_DURATION;
-    // Any chunk whose farthest corner lies strictly inside (fogEnd - 6 m) needs zero Bayer distance-fade discard
+    // Any chunk whose farthest corner lies strictly inside fogEnd needs zero Bayer distance-fade discard
     const opaqueSafeDist = Math.max(0.0, fogEnd - 50.0);
     const opaqueSafeDistSq = opaqueSafeDist * opaqueSafeDist;
 

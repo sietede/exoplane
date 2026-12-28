@@ -79,8 +79,8 @@ fn evalInstanceTransform(v: VSIn, instIdx: u32, forShadow: bool) -> InstTransfor
   // Dynamic landmarks & stateful creatures dissolve cleanly via aerial horizon fog instead of inflating/shrinking
   // in clear air; chunk-scattered flora & ambient critters keep smooth outer distance scale-in.
   let fogDissolve = ((instFlags & 1u) != 0u) || (animMode == 6u || animMode == 7u || animMode == 9u || animMode == 14u);
-  let fadeStart = select(u.fogParams.y * 0.66, u.fogParams.y * 1.01, fogDissolve);
-  let fadeEnd = select(u.fogParams.y * 0.90, u.fogParams.y * 1.10, fogDissolve);
+  let fadeStart = select(u.fogParams.y * 0.74, u.fogParams.y * 1.01, fogDissolve);
+  let fadeEnd = select(u.fogParams.y * 0.94, u.fogParams.y * 1.10, fogDissolve);
   let outerFade = 1.0 - smoothstep(fadeStart, fadeEnd, camDist);
   var scale = inst.posScale.w * outerFade;
 
@@ -422,7 +422,8 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
   let hotCore = select(vec3<f32>(0.0), vec3<f32>(0.92, 0.96, 1.00) * ((in.glowInfo.y - 3.6) * 0.65), in.glowInfo.y > 3.6);
   let emissive = (vividTint * glowIntensity + hotCore) * (glowMask * pulse);
 
-  var color = baseLit * (1.0 - glowMask * 0.36) + emissive;
+  let horizonDiss = evalHorizonDissolve(dist, u.fogParams.x, u.fogParams.y);
+  var color = baseLit * (1.0 - glowMask * 0.36) + emissive * (1.0 - horizonDiss);
   color = applyAerialFog(color, dist, viewDir, in.worldY, u, cel);
   return vec4<f32>(color, 1.0);
 }
