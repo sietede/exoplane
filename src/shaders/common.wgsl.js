@@ -15,6 +15,7 @@ import {
   MOVING_EFFECT_OCCUPANCY,
   MOVING_DRIFT_SPEED_MIN,
   MOVING_DRIFT_SPEED_MAX,
+  FAR_PLANET_RADIUS,
 } from '../config.js';
 
 const WGSL_SUN_SLOTS = Math.max(1, MAX_SUNS);
@@ -27,6 +28,7 @@ const CELL_GRID: u32 = 33u;
 const VOXEL_SIZE: f32 = 1.5;
 const CHUNK_WORLD_SIZE: f32 = 48.0;
 const SEA_LEVEL: f32 = ${SEA_LEVEL.toFixed(1)};
+const FAR_PLANET_RADIUS: f32 = ${FAR_PLANET_RADIUS.toFixed(1)};
 const BIOME_CELL_SIZE_MIN: f32 = ${BIOME_CELL_SIZE_MIN.toFixed(1)};
 const BIOME_CELL_SIZE_MAX: f32 = ${BIOME_CELL_SIZE_MAX.toFixed(1)};
 const EFFECT_CELL_SIZE_MIN: f32 = ${EFFECT_CELL_SIZE_MIN.toFixed(1)};
@@ -75,11 +77,11 @@ struct GlobalUniforms {
   cameraLocal: vec4<f32>,        // xyz = pos relative to originChunk, w = time
   originChunk: vec4<i32>,        // xyz = integer render origin chunk, w = effectCount
   sunDir: vec4<f32>,             // xyz = normalized dir TO dominant light, w = lightIntensity
-  fogParams: vec4<f32>,          // x = fogStart, y = fogEnd, z = fogDensity, w = shadowMaxDist
+  fogParams: vec4<f32>,          // x = fogStart, y = voxelHandOffEnd, z = fogDensity, w = shadowMaxDist
   screenParams: vec4<f32>,       // x = width, y = height, z = near, w = far
   worldParams: vec4<u32>,        // x = worldSeed, y = biomeCount, z = ruleCount, w = volumetricsSteps
   skyZenith: vec4<f32>,          // rgb, w = caveEnclosure (0..1)
-  skyHorizon: vec4<f32>,         // rgb, w = voxelLoadRadiusMeters
+  skyHorizon: vec4<f32>,         // rgb, w = farHorizonEndMeters
   fogColor: vec4<f32>,           // rgb, w = shadowEnabled (0/1)
   sunTint: vec4<f32>,            // rgb (effective primary light RGB), w = bloomStrength
   ambientSky: vec4<f32>,         // rgb, w = exposure
@@ -455,11 +457,24 @@ fn evalSkyBackdrop(dir: vec3<f32>, u: GlobalUniforms, cel: CelestialUniforms) ->
   return baseSky;
 }
 
-// Shared outer-horizon dissolve curve: keeps distant mountains solid & opaque across the
-// playable vista, dissolving seamlessly into skyBackdrop only in the outer horizon rim.
+// Local voxel-edge dissolve curve (used for fading fine near-bubble emissives/props at the 3D handoff)
 fn evalHorizonDissolve(dist: f32, fogStart: f32, fogEnd: f32) -> f32 {
   let dissolveStart = mix(fogStart, fogEnd, 0.72);
   return smoothstep(dissolveStart, max(dissolveStart + 1.0, fogEnd), dist);
+}
+
+// Multi-kilometer planetary horizon dissolve curve: keeps distant ranges crisp & layered for kilometers,
+// melting seamlessly into exact evalSkyBackdrop() across the outer continental horizon rim.
+fn evalFarHorizonDissolve(dist: f32, farHorizonEnd: f32) -> f32 {
+  let fEnd = max(farHorizonEnd, 600.0);
+  let fStart = fEnd * 0.44;
+  return smoothstep(fStart, fEnd, dist);
+}
+
+// Gentle planetary curvature drop starting smoothly beyond the near voxel bubble
+fn evalPlanetDrop(horizDist: f32, voxelEdge: f32) -> f32 {
+  let d = max(0.0, horizDist - voxelEdge * 0.85);
+  return (d * d) / (2.0 * FAR_PLANET_RADIUS);
 }
 
 fn applyAerialFog(
@@ -471,17 +486,19 @@ fn applyAerialFog(
   cel: CelestialUniforms
 ) -> vec3<f32> {
   let fogStart = u.fogParams.x;
-  let fogEnd = u.fogParams.y;
   let fogDensity = u.fogParams.z;
+  let farHorizonEnd = max(u.skyHorizon.w, u.fogParams.y * 2.0);
   let openAir = 1.0 - u.skyZenith.w * 0.85;
   let dustEnv = u.effectSkyAndPost.w * openAir;
 
-  // Height-modulated exponential aerial perspective (keeps distant peaks solid & sculptural)
-  // plus a compact outer-horizon dissolve reaching 1.0 cleanly at fogEnd.
-  let heightFactor = exp(-max(0.0, worldY - 10.0) * 0.0042);
-  let expFog = 1.0 - exp(-max(0.0, dist - fogStart * 0.25) * fogDensity * (0.55 + 0.48 * heightFactor));
-  let aerialHaze = min(expFog * mix(0.68, 0.985, dustEnv), mix(0.46, 0.985, dustEnv));
-  let dissolve = evalHorizonDissolve(dist, fogStart, fogEnd);
+  // Height-modulated exponential aerial perspective across the full multi-kilometer vista:
+  // deep valleys gather soft mist while tall sunlit ridges stay sculptural across kilometers.
+  let heightFactor = exp(-max(0.0, worldY - 8.0) * 0.0056);
+  let effDist = max(0.0, dist - fogStart * 0.25);
+  let aerialRate = fogDensity * 0.56 * (0.48 + 0.62 * heightFactor);
+  let expFog = 1.0 - exp(-effDist * aerialRate);
+  let aerialHaze = min(expFog * mix(0.95, 0.99, dustEnv), mix(0.92, 0.99, dustEnv));
+  let farDissolve = evalFarHorizonDissolve(dist, farHorizonEnd);
 
   // Turbulent sandstorm optical extinction: genuinely limits visibility inside Dust Maelstroms
   var dustExt: f32 = 0.0;
@@ -497,17 +514,17 @@ fn applyAerialFog(
     dustExt = 1.0 - exp(-max(0.0, dist - 6.0) * dustRate);
   }
 
-  let fogAmt = clamp(max(max(aerialHaze, dustExt), dissolve), 0.0, 1.0);
+  let fogAmt = clamp(max(max(aerialHaze, dustExt), farDissolve), 0.0, 1.0);
 
-  // Use cohesive biome fogColor across the vista so mountains stay opaque silhouettes,
-  // gently brightening into exact skyBackdrop mist before the outer horizon dissolve rim.
+  // Cohesive biome fogColor in the near/mid ranges transitioning smoothly into exact skyBackdrop
+  // well before the multi-kilometer continental horizon dissolve rim.
   let skyBackdrop = evalSkyBackdrop(viewDir, u, cel);
   let sunDot = max(1e-5, dot(viewDir, normalize(u.sunDir.xyz)));
-  let mie = pow(sunDot, 5.0) * 0.50 + pow(sunDot, 24.0) * 0.40 * (1.0 - dustEnv * 0.72);
+  let mie = pow(sunDot, 5.0) * 0.44 + pow(sunDot, 24.0) * 0.34 * (1.0 - dustEnv * 0.72);
   let baseFogCol = mix(u.fogColor.rgb, mix(u.fogColor.rgb, u.skyHorizon.rgb, 0.24 + 0.22 * dustBillow), dustEnv * 0.82);
-  let nearFogColor = baseFogCol + u.sunTint.rgb * mie * (0.36 - dustEnv * 0.14) * (1.0 - u.skyZenith.w * 0.8);
-  let skyMatchStart = mix(fogStart, fogEnd, 0.48);
-  let skyMatchEnd = max(skyMatchStart + 1.0, fogEnd * 0.96);
+  let nearFogColor = baseFogCol + u.sunTint.rgb * mie * (0.32 - dustEnv * 0.14) * (1.0 - u.skyZenith.w * 0.8);
+  let skyMatchStart = max(fogStart * 1.2, 260.0);
+  let skyMatchEnd = max(skyMatchStart + 200.0, farHorizonEnd * 0.65);
   let skyMatchT = smoothstep(skyMatchStart, skyMatchEnd, dist);
   let finalFogColor = mix(nearFogColor, skyBackdrop, skyMatchT);
 

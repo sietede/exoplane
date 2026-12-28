@@ -588,16 +588,17 @@ fn fs_main_opaque(in: VSOut) -> @location(0) vec4<f32> {
   return shadeTerrain(in, relPos, toCam, dist);
 }
 
-// Fade-path terrain fragment shader (Bayer dither dissolve only for actively spawning / horizon-ring chunks)
+// Fade-path terrain fragment shader (Bayer dither dissolve only for actively spawning / voxel-to-clipmap handoff chunks)
 @fragment
 fn fs_main_fade(in: VSOut) -> @location(0) vec4<f32> {
   let relPos = in.relPosAndAo.xyz;
   let toCam = u.cameraLocal.xyz - relPos;
   let dist = length(toCam);
+  let hDist = length(toCam.xz);
 
   let chunkFade = in.topCoverAndFade.w;
-  // Begin Bayer distance discard strictly at fogEnd (after applyAerialFog reaches 100% sky match)
-  let distFade = 1.0 - smoothstep(u.fogParams.y, u.fogParams.y + 18.0, dist);
+  // Cross-dissolve smoothly into the tucked GPU-cached far-terrain clipmap across [voxelEdge - 14, voxelEdge + 16]
+  let distFade = 1.0 - smoothstep(u.fogParams.y - 14.0, u.fogParams.y + 16.0, hDist);
   let visAlpha = chunkFade * distFade;
   if (visAlpha < 0.999) {
     if (visAlpha <= bayer4x4(vec2<u32>(in.clipPos.xy))) {

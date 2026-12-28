@@ -32,7 +32,7 @@ struct VSOut {
   @location(0) relPos: vec3<f32>,
   @location(1) normal: vec3<f32>,
   @location(2) color: vec3<f32>,
-  @location(3) glowInfo: vec3<f32>, // x = glowMask, y = glowStrength, z = height/rootShade (0..1)
+  @location(3) glowInfo: vec4<f32>, // x = glowMask, y = glowStrength, z = height/rootShade (0..1), w = ditherAlpha
   @location(4) worldY: f32,
 };
 
@@ -41,6 +41,7 @@ struct InstTransform {
   normal: vec3<f32>,
   color: vec3<f32>,
   glow: f32,
+  ditherAlpha: f32,
 };
 
 fn rotY(v: vec3<f32>, a: f32) -> vec3<f32> {
@@ -76,12 +77,13 @@ fn evalInstanceTransform(v: VSIn, instIdx: u32, forShadow: bool) -> InstTransfor
   let orbitR = f32((packedMeta >> 16u) & 0xFFu);
   let instFlags = (packedMeta >> 24u) & 0xFFu;
 
-  // Dynamic landmarks & stateful creatures dissolve cleanly via aerial horizon fog instead of inflating/shrinking
-  // in clear air; chunk-scattered flora & ambient critters keep smooth outer distance scale-in.
+  // Dynamic landmarks & stateful creatures dissolve smoothly via Bayer dither near the voxel handoff
+  // instead of shrinking in clear air; chunk-scattered flora & ambient critters keep smooth distance scale-in.
   let fogDissolve = ((instFlags & 1u) != 0u) || (animMode == 6u || animMode == 7u || animMode == 9u || animMode == 14u);
-  let fadeStart = select(u.fogParams.y * 0.74, u.fogParams.y * 1.01, fogDissolve);
-  let fadeEnd = select(u.fogParams.y * 0.94, u.fogParams.y * 1.10, fogDissolve);
+  let fadeStart = select(u.fogParams.y * 0.74, u.fogParams.y * 1.04, fogDissolve);
+  let fadeEnd = select(u.fogParams.y * 0.94, u.fogParams.y * 1.12, fogDissolve);
   let outerFade = 1.0 - smoothstep(fadeStart, fadeEnd, camDist);
+  let ditherAlpha = select(1.0, 1.0 - smoothstep(u.fogParams.y * 0.84, u.fogParams.y * 1.02, camDist), fogDissolve);
   var scale = inst.posScale.w * outerFade;
 
   if (forShadow) {
@@ -298,7 +300,7 @@ fn evalInstanceTransform(v: VSIn, instIdx: u32, forShadow: bool) -> InstTransfor
   localP = rotY(rotX(rotZ(localP, bankRoll), pitch), yaw) * scale;
   localN = normalize(rotY(rotX(rotZ(localN, bankRoll), pitch), yaw));
 
-  return InstTransform(basePos + worldOffset + localP, localN, inst.colorGlow.rgb, inst.colorGlow.w);
+  return InstTransform(basePos + worldOffset + localP, localN, inst.colorGlow.rgb, inst.colorGlow.w, ditherAlpha);
 }
 
 // Depth-only shadow caster pass for all flora, crystals, structures & animated flying creatures
@@ -319,9 +321,21 @@ fn vs_main(v: VSIn, @builtin(instance_index) instIdx: u32) -> VSOut {
   out.relPos = tr.relPos;
   out.normal = tr.normal;
   out.color = tr.color;
-  out.glowInfo = vec3<f32>(v.glowAnim.x, tr.glow, rootShade);
+  out.glowInfo = vec4<f32>(v.glowAnim.x, tr.glow, rootShade, tr.ditherAlpha);
   out.worldY = worldY;
   return out;
+}
+
+fn instBayer4x4(pos: vec2<u32>) -> f32 {
+  let idx = ((pos.y & 3u) << 2u) | (pos.x & 3u);
+  var m: u32 = 0u;
+  switch (idx) {
+    case 0u:  { m = 0u; }  case 1u:  { m = 8u; }  case 2u:  { m = 2u; }  case 3u:  { m = 10u; }
+    case 4u:  { m = 12u; } case 5u:  { m = 4u; }  case 6u:  { m = 14u; } case 7u:  { m = 6u; }
+    case 8u:  { m = 3u; }  case 9u:  { m = 11u; } case 10u: { m = 1u; }  case 11u: { m = 9u; }
+    case 12u: { m = 15u; } case 13u: { m = 7u; }  case 14u: { m = 13u; } default:  { m = 5u; }
+  }
+  return (f32(m) + 0.5) / 16.0;
 }
 
 fn sampleInstShadow(relPos: vec3<f32>, nrm: vec3<f32>, dist: f32) -> f32 {
@@ -334,6 +348,7 @@ fn sampleInstShadow(relPos: vec3<f32>, nrm: vec3<f32>, dist: f32) -> f32 {
   let ndc = sc.xyz / sc.w;
   let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
   let depth = ndc.z;
+
   let edgeDist = max(abs(ndc.x), abs(ndc.y));
   if (edgeDist >= 0.99 || depth <= 0.0 || depth >= 1.0) {
     return 1.0;
@@ -349,6 +364,11 @@ fn sampleInstShadow(relPos: vec3<f32>, nrm: vec3<f32>, dist: f32) -> f32 {
 
 @fragment
 fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
+  if (in.glowInfo.w < 0.999) {
+    if (in.glowInfo.w <= instBayer4x4(vec2<u32>(in.clipPos.xy))) {
+      discard;
+    }
+  }
   let nrm = normalize(in.normal);
   let toCam = u.cameraLocal.xyz - in.relPos;
   let dist = length(toCam);

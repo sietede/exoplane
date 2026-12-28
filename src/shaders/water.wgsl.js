@@ -194,7 +194,7 @@ fn fs_water(in: WaterVSOut) -> @location(0) vec4<f32> {
   let px = vec2<i32>(in.clipPos.xy);
   let sceneDepth = textureLoad(sceneDepthTex, px, 0);
 
-  let isSkyBehind = sceneDepth >= 0.9994;
+  let isSkyBehind = sceneDepth >= 0.999997;
   // Never bleed water through unloaded or dither-fading distant dry land hills
   if (isSkyBehind && in.seabedH > SEA_LEVEL + 0.8) {
     discard;
@@ -202,17 +202,25 @@ fn fs_water(in: WaterVSOut) -> @location(0) vec4<f32> {
 
   let toCam = u.cameraLocal.xyz - in.relPos;
   let dist = length(toCam);
+  let hDist = length(toCam.xz);
   let viewDir = -toCam / max(dist, 0.001);
   let screenUV = in.clipPos.xy / u.screenParams.xy;
   let t = u.cameraLocal.w;
 
   // Exact pixel-accurate optical water path & vertical depth from wave surface to seabed
   var rayWaterDist: f32 = 30.0;
-  var vertDepth: f32 = max(1.0, SEA_LEVEL - in.seabedH);
+  let macroWaterDepth = max(1.0, SEA_LEVEL - in.seabedH);
+  var vertDepth: f32 = macroWaterDepth;
   if (!isSkyBehind) {
     let sceneRel = reconstructRelPos(screenUV, sceneDepth);
     rayWaterDist = max(0.0, length(sceneRel - in.relPos));
     vertDepth = max(0.0, in.relPos.y - sceneRel.y);
+    // Prevent tucked far-clipmap ocean behind the outer rim from reading as shallow turquoise shoals
+    let farOceanHandoff = smoothstep(u.fogParams.y - 26.0, u.fogParams.y - 6.0, hDist);
+    if (farOceanHandoff > 0.001 && in.seabedH < SEA_LEVEL - 0.5) {
+      vertDepth = max(vertDepth, macroWaterDepth * farOceanHandoff);
+      rayWaterDist = max(rayWaterDist, macroWaterDepth * farOceanHandoff);
+    }
   }
 
   let shallowAtten = smoothstep(0.0, 4.5, vertDepth);
@@ -341,13 +349,18 @@ fn fs_water(in: WaterVSOut) -> @location(0) vec4<f32> {
     waterCol = waterCol + bioCol * ((bioShore + bioCrest) * bioTime * bioDistFade);
   }
 
-  // Seamless sky-matched aerial perspective & horizon dissolve
+  // Seamless sky-matched aerial perspective
   waterCol = applyAerialFog(waterCol, dist, viewDir, in.worldY, u, cel);
 
-  // Soft feather where water meets unloaded/dither-fading distant coastlines (prevents hard triangle-edge cutoff)
-  if (isSkyBehind) {
-    let shoreEdgeFade = 1.0 - smoothstep(-1.0, 0.8, in.seabedH);
-    waterCol = mix(seabedColor, waterCol, shoreEdgeFade);
+  // Smoothly feather the outer rim of the high-res ocean disk into the far clipmap ocean/coastline behind it
+  let outerDiskFade = smoothstep(u.fogParams.y - 20.0, u.fogParams.y + 30.0, hDist);
+  if (outerDiskFade > 0.001 || isSkyBehind) {
+    let sceneBehind = textureSampleLevel(sceneColorTex, linSampler, screenUV, 0.0).rgb;
+    var edgeVis = 1.0 - outerDiskFade;
+    if (isSkyBehind) {
+      edgeVis = edgeVis * (1.0 - smoothstep(-1.0, 0.8, in.seabedH));
+    }
+    waterCol = mix(sceneBehind, waterCol, edgeVis);
   }
 
   return vec4<f32>(waterCol, 1.0);

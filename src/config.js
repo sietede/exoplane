@@ -43,7 +43,15 @@ export const ALTITUDE_LIMITS = {
   softCeilingMax: 160.0,
 };
 
-// Decoupled View Distance presets (forward-shifted 3D voxel streaming bubble)
+// Forward-shifted, GPU-cached 2.5D far-terrain & ocean clipmap constants
+export const FAR_CLIPMAP_LEVELS = 4;
+export const FAR_CLIPMAP_CACHE_N = 128;      // 128x128 toroidal GPU cache per level (power-of-2 bitmask wrap)
+export const FAR_CLIPMAP_BLOCK_QUADS = 8;    // 8x8 quads per frustum-cullable patch block
+export const FAR_CLIPMAP_BLOCKS_PER_SIDE = 14; // 14x14 blocks = 112x112 quads per level (child = exact 7x7 parent blocks)
+export const FAR_CLIPMAP_BASE_STEP = 12.0;   // meters (levels: 12 m, 24 m, 48 m, 96 m -> up to ~7.5 km ahead)
+export const FAR_PLANET_RADIUS = 165000.0;   // gentle planetary curvature drop beyond voxel handoff (m)
+
+// Decoupled View Distance presets (forward-shifted 3D voxel streaming bubble + multi-km far clipmap)
 // Each preset shifts the loading circle forward by `leadChunks` along the camera's heading,
 // giving ~45% farther forward 3D sightline and ~24% farther screen-edge coverage at zero extra VRAM.
 export const VIEW_DISTANCES = {
@@ -53,9 +61,10 @@ export const VIEW_DISTANCES = {
     evictRadiusChunks: 5.8, // 278 m hysteresis
     leadChunks: 2.2,        // +106 m forward shift => ~346 m forward / ~298 m corners / ~134 m rear cushion
     maxSlots: 224,
-    fogStart: 95.0,
-    fogEnd: 255.0,
-    farClip: 420.0,
+    fogStart: 120.0,
+    fogEnd: 255.0,          // high-detail 3D voxel handoff radius (m)
+    farHorizonEnd: 4200.0,  // distant clipmap atmospheric horizon (m)
+    farClip: 5200.0,
     shadowHalfExtent: 175.0,
     shadowLead: 90.0,       // ~265 m forward shadow reach (past fogEnd), ~85 m rear cushion
   },
@@ -65,9 +74,10 @@ export const VIEW_DISTANCES = {
     evictRadiusChunks: 7.0, // 336 m hysteresis
     leadChunks: 2.7,        // +130 m forward shift => ~427 m forward / ~368 m corners / ~168 m rear cushion
     maxSlots: 320,
-    fogStart: 120.0,
-    fogEnd: 325.0,
-    farClip: 520.0,
+    fogStart: 145.0,
+    fogEnd: 325.0,          // high-detail 3D voxel handoff radius (m)
+    farHorizonEnd: 5600.0,  // distant clipmap atmospheric horizon (m)
+    farClip: 6800.0,
     shadowHalfExtent: 185.0,
     shadowLead: 96.0,       // ~281 m forward shadow reach, ~89 m rear cushion
   },
@@ -77,9 +87,10 @@ export const VIEW_DISTANCES = {
     evictRadiusChunks: 8.0, // 384 m hysteresis
     leadChunks: 3.2,        // +154 m forward shift => ~504 m forward / ~434 m corners / ~197 m rear cushion
     maxSlots: 432,
-    fogStart: 145.0,
-    fogEnd: 390.0,
-    farClip: 620.0,
+    fogStart: 170.0,
+    fogEnd: 390.0,          // high-detail 3D voxel handoff radius (m)
+    farHorizonEnd: 6600.0,  // distant clipmap atmospheric horizon (m)
+    farClip: 7800.0,
     shadowHalfExtent: 200.0,
     shadowLead: 104.0,      // ~304 m forward shadow reach, ~96 m rear cushion
   },

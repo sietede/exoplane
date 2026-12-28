@@ -42,6 +42,7 @@ import { registerAllProps } from './props/index.js';
 import { registerAllEntities, StatefulEntityPool } from './entities/index.js';
 import { registerAllStructures, gatherNearbyStructures } from './structures/index.js';
 import { ChunkPool } from './world/chunk-pool.js';
+import { FarTerrainClipmap } from './world/far-clipmap.js';
 import { evalCaveEnclosure, evalMacroHeight } from './world/density.js';
 import { FlightController } from './flight.js';
 import { ProceduralAudio } from './audio.js';
@@ -193,7 +194,15 @@ class AlienWorldApp {
     this._createCoreBuffers();
     this._createPipelines();
 
-    // 4. Create quality-dependent resources (ChunkPool, ShadowMap, HorizonSkirt, Stateful Entities)
+    // 3b. Forward-shifted, GPU-cached far-terrain & distant ocean clipmap (4 nested LOD rings up to ~7.5 km)
+    this.farClipmap = new FarTerrainClipmap(
+      this.device,
+      this.biomeGpuBuffer,
+      this.globalUniformBuffer,
+      this.celestialUniformBuffer
+    );
+
+    // 4. Create quality-dependent resources (ChunkPool, ShadowMap, Stateful Entities)
     this.statefulPool = new StatefulEntityPool(this.meshRegistry, QUALITY_PRESETS[this.qualityKey].statefulCreatures);
     this._applyQualityResources();
 
@@ -948,7 +957,7 @@ class AlienWorldApp {
         btn.classList.toggle('active', btn.dataset.viewDistance === this.viewDistanceKey);
       });
       if (viewDistDesc) {
-        viewDistDesc.textContent = `${vp.label} · ~${Math.round(vp.fogEnd)} m vista`;
+        viewDistDesc.textContent = `${vp.label} · ${(vp.farHorizonEnd / 1000).toFixed(1)} km horizon · ${Math.round(vp.fogEnd)} m 3D`;
       }
     };
     setActiveViewDistBtn();
@@ -963,6 +972,7 @@ class AlienWorldApp {
       this.celestialTime = 0.0;
       updateCelestialSummary();
       this.chunkPool.reset();
+      if (this.farClipmap) this.farClipmap.reset();
       this._teleportTo(0, 0, { syncUrl: false });
       if (syncUrl || this._hasUrlLocation) {
         this._hasUrlLocation = true;
@@ -1156,6 +1166,8 @@ class AlienWorldApp {
         phaseLabel: this._lastCelestial?.phaseLabel ?? 'Day',
         daylight: this._lastCelestial?.daylight ?? 1.0,
         waterRendered: !!this._lastWaterRendered,
+        farVisibleBlocks: this.farClipmap ? this.farClipmap.visibleBlockCount : 0,
+        farStripUpdates: this.farClipmap ? this.farClipmap.lastStripUpdates : 0,
         wakeLockWanted: !!this._wakeLockWanted,
         wakeLockActive: !!(this._wakeLock && !this._wakeLock.released),
       }),
@@ -1806,12 +1818,13 @@ class AlienWorldApp {
     effectState.audio.lightningFlash = effectiveFlash;
     this.audio.update(dt, this.flight.speed, biomeBlend, this.caveEnclosureSmooth, wy, effectState.audio);
 
-    // 3. Compute effective horizon fog range, then update hybrid stateful creatures & sparse deterministic structures
+    // 3. Compute stable 3D voxel handoff radius + multi-kilometer planetary horizon range
     const effRangeScale = 1.0 + (effectState.fogRangeScale - 1.0) * (1.0 - this.caveEnclosureSmooth * 0.7);
     const dustNearPull = 1.0 - (effectState.dustHaze || 0) * 0.52 * openAir;
-    const fogStart = viewPreset.fogStart * Math.max(0.16, effRangeScale * dustNearPull);
-    const fogEnd = viewPreset.fogEnd * Math.max(0.32, effRangeScale);
-    const fogDensity = atm.fogDensity * 1.15;
+    const fogStart = viewPreset.fogStart * Math.max(0.45, effRangeScale * dustNearPull);
+    const fogEnd = viewPreset.fogEnd; // rock-steady 3D voxel-to-clipmap handoff radius (m)
+    const fogDensity = (atm.fogDensity * 1.15) / Math.max(0.55, effRangeScale);
+    const farHorizonEnd = viewPreset.farHorizonEnd * Math.max(0.55, effRangeScale);
 
     if (!paused || this.statefulPool.entities.length === 0) {
       this.statefulPool.update(paused ? 0 : dt, this.time, wx, wy, wz, this.worldSeed, forward, fogEnd);
@@ -1829,8 +1842,8 @@ class AlienWorldApp {
       this._structTimer = progress.pending ? 0.05 : 0.65;
     }
 
-    // 4. Camera & Shadow matrices (WebGPU [0, 1] clip depth)
-    const near = 0.4;
+    // 4. Camera & Shadow matrices (WebGPU [0, 1] clip depth; near=0.5 keeps depth32float crisp out to ~7.8 km)
+    const near = 0.5;
     const far = viewPreset.farClip;
     const aspect = this.width / Math.max(1, this.height);
     const proj = mat4PerspectiveZO((64 * Math.PI) / 180, aspect, near, far);
@@ -1878,7 +1891,7 @@ class AlienWorldApp {
     gu[68] = this.worldSeed >>> 0; gu[69] = this.biomeCount >>> 0; gu[70] = this.ruleCount >>> 0; gu[71] = preset.volumetricsSteps >>> 0;
 
     gf[72] = atm.skyZenith[0];    gf[73] = atm.skyZenith[1];    gf[74] = atm.skyZenith[2];    gf[75] = this.caveEnclosureSmooth;
-    gf[76] = atm.skyHorizon[0];   gf[77] = atm.skyHorizon[1];   gf[78] = atm.skyHorizon[2];   gf[79] = forwardReachMeters;
+    gf[76] = atm.skyHorizon[0];   gf[77] = atm.skyHorizon[1];   gf[78] = atm.skyHorizon[2];   gf[79] = farHorizonEnd;
     gf[80] = atm.fogColor[0];     gf[81] = atm.fogColor[1];     gf[82] = atm.fogColor[2];     gf[83] = celState.shadowEnabled ? 1.0 : 0.0;
     gf[84] = atm.sunTint[0];      gf[85] = atm.sunTint[1];      gf[86] = atm.sunTint[2];      gf[87] = atm.bloomStrength;
     gf[88] = atm.ambientSky[0];   gf[89] = atm.ambientSky[1];   gf[90] = atm.ambientSky[2];   gf[91] = atm.exposure;
@@ -1906,9 +1919,15 @@ class AlienWorldApp {
     if (this._warmupFrames > 0) this._warmupFrames--;
     this.chunkPool.update(encoder, originX, originY, originZ, forward, this.worldSeed, dt, boostBuild);
 
-    // 6b. Frustum-cull active chunks & prepare front-to-back opaque + fade draw lists
+    // 6a2. Forward-Shifted Far-Terrain & Distant Ocean Clipmap (incremental toroidal compute strip updates)
+    this.farClipmap.update(encoder, wx, wz, forward[0], forward[2], this.worldSeed, this.biomeCount);
+
+    // 6b. Frustum-cull active chunks & far-clipmap patch blocks
     const { visibleOpaque, visibleFade, instVisible: instChunks, shadowVisible, anyWaterChunk } = this.chunkPool.prepareDrawList(
       originX, originY, originZ, frustumPlanes, dt, camLocal, fogEnd, shadowFrustumPlanes
+    );
+    this.farClipmap.prepareDrawList(
+      originX, originY, originZ, frustumPlanes, camLocal, fogEnd, farHorizonEnd
     );
 
     // 6c. GPU Instance Culling & Compaction (uses wider 84 m instChunks so orbiting/elevated creatures never vanish mid-air)
@@ -2046,7 +2065,12 @@ class AlienWorldApp {
       mainPass.drawIndexedIndirect(this.meshIndirectBuffer, m * 20);
     }
 
-    // 8d. Alien Sky Dome (depthCompare: less-equal at z = 0.99999)
+    // 8c. Forward-Shifted Far-Terrain & Distant Ocean Clipmap (single instanced draw call, Early-Z behind voxels)
+    if (this.farClipmap) {
+      this.farClipmap.draw(mainPass);
+    }
+
+    // 8d. Alien Sky Dome (depthCompare: less-equal at z = 1.0)
     mainPass.setPipeline(this.skyPipeline);
     mainPass.setBindGroup(0, this.skyBG);
     mainPass.draw(3);

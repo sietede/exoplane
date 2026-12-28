@@ -25,7 +25,7 @@ fn vs_fullscreen(@builtin(vertex_index) vid: u32) -> SkyVSOut {
   );
   let p = verts[vid];
   var out: SkyVSOut;
-  out.pos = vec4<f32>(p, 0.99999, 1.0);
+  out.pos = vec4<f32>(p, 1.0, 1.0);
   out.uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
   return out;
 }
@@ -878,7 +878,7 @@ fn fs_blur_and_shafts(in: PostVSOut) -> @location(0) vec4<f32> {
       if (uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0) {
         let px = vec2<i32>(clamp(uv * depthDims, vec2<f32>(0.0), depthDims - vec2<f32>(1.0)));
         let d = textureLoad(depthTex, px, 0);
-        if (d >= 0.9994) {
+        if (d >= 0.999997) {
           illum = illum + decay;
         }
       }
@@ -913,6 +913,7 @@ fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
   let flash = u.effectWindAndFlash.w * openAir;
   let distCount = min(u32(distEff.header.x + 0.5), MAX_DISTANT_EFFECTS);
   let baseFogEnd = max(distEff.header.w, 120.0);
+  let farHorizonEnd = max(u.skyHorizon.w, baseFogEnd * 2.0);
   let t = u.cameraLocal.w;
   var fgStormOcc: f32 = 0.0;
 
@@ -925,7 +926,7 @@ fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
     let depthDims = vec2<f32>(textureDimensions(depthTex));
     let px = vec2<i32>(clamp(in.uv * depthDims, vec2<f32>(0.0), depthDims - vec2<f32>(1.0)));
     let sceneDepth = textureLoad(depthTex, px, 0);
-    let isSky = sceneDepth >= 0.9994;
+    let isSky = sceneDepth >= 0.999997;
     var sceneDist: f32 = u.screenParams.w;
     if (!isSky) {
       let pScene = u.invViewProj * vec4<f32>(ndc, sceneDepth, 1.0);
@@ -940,11 +941,9 @@ fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
       effDist = min(effDist, tWater);
     }
 
-    // Match applyAerialFog's outer horizon dissolve exactly and reach 1.0 BEFORE Bayer 4x4 terrain dithering starts (fogEnd),
-    // so solid distant mountains completely occlude storms/auroras behind them with zero bleed-through or dither fringe.
-    let fogStart = u.fogParams.x;
-    let fogEnd = u.fogParams.y;
-    let skyReveal = select(evalHorizonDissolve(effDist, fogStart, fogEnd), 1.0, isSky && effDist > fogEnd);
+    // Distant clipmap writes real depth out to farHorizonEnd: solid multi-kilometer mountain ranges
+    // now genuinely occlude storms behind them, only revealing behind-terrain storms at the far sky dissolve rim.
+    let skyReveal = select(evalFarHorizonDissolve(effDist, farHorizonEnd), 1.0, isSky && effDist > farHorizonEnd * 0.85);
 
     var hasApproaching = false;
     if (distCount > 0u && openAir > 0.02 && skyReveal <= 0.003) {
@@ -958,7 +957,7 @@ fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
         let asp = max(1.0, it.visual.z);
         let qE = length(vec2<f32>(dot(-cXZ, hDir), dot(-cXZ, hPerp) * asp) / rad);
         let edgeD = select((1.0 - 1.0 / max(qE, 1e-4)) * length(cXZ), 0.0, qE <= 1.0);
-        if (edgeD < baseFogEnd * 1.25) {
+        if (edgeD < effDist + 80.0) {
           hasApproaching = true;
           break;
         }
@@ -967,8 +966,7 @@ fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
 
     // Unified Depth-Aware 3D Volumetric Distant & Approaching Regional Phenomena
     // Sculpted in normalized local 3D (ex, h, ez) space with soft outer radial falloff,
-    // directional volumetric self-shadowing, and low-angle sub-horizon mist grounding
-    // (zero bleed over solid mountains, zero floating gaps, zero flat bottom cutoffs!).
+    // directional volumetric self-shadowing, and real multi-kilometer mountain occlusion.
     if (distCount > 0u && openAir > 0.02 && (skyReveal > 0.003 || hasApproaching) && viewDir.y > -0.62 && viewDir.y < 0.94) {
       let daylight = distEff.header.y;
       let nightVis = distEff.header.z;
@@ -1010,12 +1008,10 @@ fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
         let effIdx = u32(item.posRadType.w + 0.5);
         let isSkyOnly = (effIdx == 2u);
         let topH = max(item.visual.x, 100.0);
-        // At low horizon viewing angles, extend a soft hazy grounding skirt below groundY so distant
-        // phenomena tuck seamlessly behind rendered hills instead of hovering above the terrain horizon;
-        // at steep downward high-altitude views, retract smoothly back near groundY.
+        // Gentle sub-horizon grounding cushion to cover planetary curvature drop on distant ranges
         let lowViewBoost = 1.0 - smoothstep(0.055, 0.15, -viewDir.y);
-        let skirtMeters = max(175.0, 0.36 * topH);
-        let subFloorMeters = mix(18.0, skirtMeters, lowViewBoost);
+        let skirtMeters = max(110.0, 0.26 * topH);
+        let subFloorMeters = mix(16.0, skirtMeters, lowViewBoost);
         let minY = select(groundY - subFloorMeters, groundY + 0.04 * topH, isSkyOnly);
         let maxY = groundY + 1.06 * topH;
 
