@@ -22,6 +22,7 @@ import { CHUNK_SCATTER_WGSL } from '../shaders/chunk-scatter.wgsl.js';
 const MAX_CHUNKS_PER_FRAME = 12;
 const UNIFORM_ALIGN = 256; // WebGPU minUniformBufferOffsetAlignment
 const CHUNK_FADE_DURATION = 0.65; // seconds for smooth newly-built chunk dissolve
+const FAR_CLEAR_DURATION = 0.30;  // seconds to dissolve tucked far-terrain once a chunk is 100% opaque
 
 function chunkKey(cx, cy, cz) {
   return `${cx},${cy},${cz}`;
@@ -51,10 +52,16 @@ export class ChunkPool {
       this.freeSlots.push(i);
     }
 
-    // Active chunks map: key -> { cx, cy, cz, slot, fade }
+    // Active chunks map: key -> { cx, cy, cz, slot, fade, farClear, hasWater }
     this.active = new Map();
     // Known empty chunks (pure sky or pure bedrock) occupying 0 GPU slots
     this.emptySet = new Set();
+    // Cached per-(cx, cz) 5-point macro height bounds { hMin, hMax } shared by chunk bounds & coverage mask
+    this._colHeightBounds = new Map();
+    // Scratch buffers for 32x32 loaded-column coverage grid (zero per-frame GC allocations)
+    this._colMask = new Uint8Array(32 * 32);
+    this._colMinClearSurf = new Float32Array(32 * 32);
+    this._colMinClearSub = new Float32Array(32 * 32);
     // Telemetry
     this.recycledCount = 0;
     this.totalGenerated = 0;
@@ -288,6 +295,7 @@ export class ChunkPool {
   reset() {
     this.active.clear();
     this.emptySet.clear();
+    this._colHeightBounds.clear();
     this._pendingQueue.length = 0;
     this.freeSlots.length = 0;
     for (let i = this.maxSlots - 1; i >= 0; i--) {
@@ -300,14 +308,15 @@ export class ChunkPool {
     this._zeroAllSlotHeaders();
   }
 
-  // Fast conservative CPU sky/bedrock skip + water-presence probe (returns { empty, hasWater })
-  _inspectChunkBounds(cx, cy, cz, seed, distSqFromPlayer = 0, playerChunkY = 0) {
-    const minY = cy * CHUNK_WORLD_SIZE;
-    const maxY = (cy + 1) * CHUNK_WORLD_SIZE;
-    if (maxY < -42.0) return { empty: true, hasWater: false }; // strictly solid bedrock
-    if (minY > 144.0) return { empty: true, hasWater: false }; // strictly open sky
+  // Cached 5-point macro height bounds { hMin, hMax } per horizontal (cx, cz) chunk column
+  _getColumnHeightBounds(cx, cz, seed) {
+    const key = `${cx},${cz}`;
+    const cached = this._colHeightBounds.get(key);
+    if (cached) return cached;
 
-    // Sample macro height at chunk center + 4 corners
+    if (this._colHeightBounds.size > 4096) {
+      this._colHeightBounds.clear();
+    }
     const x0 = cx * CHUNK_WORLD_SIZE;
     const z0 = cz * CHUNK_WORLD_SIZE;
     const x1 = x0 + CHUNK_WORLD_SIZE;
@@ -320,8 +329,22 @@ export class ChunkPool {
     const h2 = evalMacroHeight(x0, z1, seed).height;
     const h3 = evalMacroHeight(x1, z1, seed).height;
     const hm = evalMacroHeight(xm, zm, seed).height;
-    const hMax = Math.max(h0, h1, h2, h3, hm);
-    const hMin = Math.min(h0, h1, h2, h3, hm);
+    const bounds = {
+      hMin: Math.min(h0, h1, h2, h3, hm),
+      hMax: Math.max(h0, h1, h2, h3, hm),
+    };
+    this._colHeightBounds.set(key, bounds);
+    return bounds;
+  }
+
+  // Fast conservative CPU sky/bedrock skip + water-presence probe (returns { empty, hasWater })
+  _inspectChunkBounds(cx, cy, cz, seed, distSqFromPlayer = 0, playerChunkY = 0) {
+    const minY = cy * CHUNK_WORLD_SIZE;
+    const maxY = (cy + 1) * CHUNK_WORLD_SIZE;
+    if (maxY < -42.0) return { empty: true, hasWater: false }; // strictly solid bedrock
+    if (minY > 144.0) return { empty: true, hasWater: false }; // strictly open sky
+
+    const { hMin, hMax } = this._getColumnHeightBounds(cx, cz, seed);
 
     // Pure open air above highest nearby ridge/spire (generous +26 m margin for 3D overhangs)
     if (minY > hMax + 26.0) return { empty: true, hasWater: false };
@@ -498,6 +521,7 @@ export class ChunkPool {
         cz: item.cz,
         slot,
         fade: boostBudget ? 1.0 : 0.0,
+        farClear: boostBudget ? 1.0 : 0.0,
         hasWater: bounds.hasWater,
       };
       this.active.set(item.key, entry);
@@ -587,6 +611,7 @@ export class ChunkPool {
     const shadowVisible = [];
     let anyWaterChunk = false;
     const fadeStep = dt / CHUNK_FADE_DURATION;
+    const clearStep = dt / FAR_CLEAR_DURATION;
     // Any chunk whose farthest horizontal corner lies strictly inside (fogEnd - 36 m) needs zero Bayer distance-fade discard
     const opaqueSafeDist = Math.max(0.0, fogEnd - 86.0);
     const opaqueSafeDistSq = opaqueSafeDist * opaqueSafeDist;
@@ -594,6 +619,8 @@ export class ChunkPool {
     for (const entry of this.active.values()) {
       if (entry.fade < 1.0) {
         entry.fade = Math.min(1.0, entry.fade + fadeStep);
+      } else if (entry.farClear < 1.0) {
+        entry.farClear = Math.min(1.0, entry.farClear + clearStep);
       }
 
       const ox = (entry.cx - originChunkX) * CHUNK_WORLD_SIZE;
@@ -652,6 +679,67 @@ export class ChunkPool {
     }
 
     return { visibleOpaque, visibleFade, instVisible, shadowVisible, anyWaterChunk };
+  }
+
+  // Populate a 32x32 Float32Array (centered on originChunkX/Z with +16 offset) with per-column
+  // loaded-and-opaque 3D voxel coverage [0..1], so far-terrain discards cleanly behind loaded 3D
+  // terrain (eliminating 2.5D filling inside arches, caves & overhangs) while continuing to
+  // seamlessly backstop any unloaded or still-spawning chunks.
+  fillColumnCoverageGrid(outGrid, originChunkX, originChunkZ, seed) {
+    const N = 32;
+    const HALF = 16;
+    const colMask = this._colMask;
+    const colMinClearSurf = this._colMinClearSurf;
+    const colMinClearSub = this._colMinClearSub;
+    colMask.fill(0);
+    colMinClearSurf.fill(1.0);
+    colMinClearSub.fill(1.0);
+    outGrid.fill(0.0);
+
+    for (const entry of this.active.values()) {
+      const gx = entry.cx - originChunkX + HALF;
+      const gz = entry.cz - originChunkZ + HALF;
+      if (gx < 0 || gx >= N || gz < 0 || gz >= N) continue;
+      const idx = (gz << 5) | gx;
+      colMask[idx] |= (1 << (entry.cy - MIN_CHUNK_Y));
+      const c = entry.fade >= 0.999 ? entry.farClear : 0.0;
+      if (entry.cy < 0) {
+        if (c < colMinClearSub[idx]) colMinClearSub[idx] = c;
+      } else if (c < colMinClearSurf[idx]) {
+        colMinClearSurf[idx] = c;
+      }
+    }
+
+    for (let idx = 0; idx < 1024; idx++) {
+      const mask = colMask[idx];
+      if (mask === 0) continue;
+
+      const cx = originChunkX + (idx & 31) - HALF;
+      const cz = originChunkZ + (idx >> 5) - HALF;
+      const { hMin, hMax } = this._getColumnHeightBounds(cx, cz, seed);
+      const needSub = hMin <= 10.0;
+      const clearVal = needSub
+        ? Math.min(colMinClearSurf[idx], colMinClearSub[idx])
+        : colMinClearSurf[idx];
+      if (clearVal <= 0.0) continue;
+
+      // Required surface-covering vertical chunks (independent of camera distance so coverage never flickers):
+      // - cy = -1 ([-48..0]) only when terrain dips near/below sea level (hMin <= 10 m)
+      // - cy >= 0 whenever chunk base minY <= hMax + 26 m (matching _inspectChunkBounds)
+      let reqMask = 0;
+      for (let cy = MIN_CHUNK_Y; cy <= MAX_CHUNK_Y; cy++) {
+        const minY = cy * CHUNK_WORLD_SIZE;
+        const maxY = (cy + 1) * CHUNK_WORLD_SIZE;
+        if (maxY < -42.0 || minY > 144.0) continue;
+        if (minY > hMax + 26.0) continue;
+        if (cy < 0 && !needSub) continue;
+        reqMask |= (1 << (cy - MIN_CHUNK_Y));
+      }
+
+      if (reqMask !== 0 && (mask & reqMask) === reqMask) {
+        outGrid[idx] = clearVal;
+      }
+    }
   }
 }
 

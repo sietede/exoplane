@@ -99,6 +99,16 @@ export class FarTerrainClipmap {
     this._blocksI32 = new Int32Array(this._blocksCpu);
     this._blocksF32 = new Float32Array(this._blocksCpu);
 
+    // 3b. 32x32 per-column loaded-voxel coverage mask uniform (4096 bytes) so far-terrain
+    // discards cleanly behind fully loaded 3D voxel columns (preventing 2.5D filling in arches/caves)
+    this.voxelCovBuffer = device.createBuffer({
+      label: 'far-clipmap-voxel-cov',
+      size: 32 * 32 * 4,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this._voxelCovCpu = new Float32Array(32 * 32);
+    device.queue.writeBuffer(this.voxelCovBuffer, 0, this._voxelCovCpu);
+
     // 4. Static 8x8-quad patch vertex & index buffers (shared across all instanced blocks)
     const vertsPerSide = FAR_CLIPMAP_BLOCK_QUADS + 1; // 9
     const verts = new Float32Array(vertsPerSide * vertsPerSide * 2);
@@ -178,6 +188,7 @@ export class FarTerrainClipmap {
         { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
         { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
         { binding: 3, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+        { binding: 4, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
       ],
     });
     this.renderPipeline = device.createRenderPipeline({
@@ -207,6 +218,7 @@ export class FarTerrainClipmap {
         { binding: 1, resource: { buffer: celestialUniformBuffer } },
         { binding: 2, resource: { buffer: this.farCacheBuffer } },
         { binding: 3, resource: { buffer: this.visibleBlocksBuffer } },
+        { binding: 4, resource: { buffer: this.voxelCovBuffer } },
       ],
     });
   }
@@ -216,6 +228,13 @@ export class FarTerrainClipmap {
     for (let L = 0; L < this.levels.length; L++) {
       this.levels[L].valid = false;
     }
+    this._voxelCovCpu.fill(0);
+    this.device.queue.writeBuffer(this.voxelCovBuffer, 0, this._voxelCovCpu);
+  }
+
+  updateVoxelCoverage(chunkPool, originChunkX, originChunkZ, worldSeed) {
+    chunkPool.fillColumnCoverageGrid(this._voxelCovCpu, originChunkX, originChunkZ, worldSeed);
+    this.device.queue.writeBuffer(this.voxelCovBuffer, 0, this._voxelCovCpu);
   }
 
   // Update forward-shifted snapped clipmap origins and dispatch minimal toroidal strip compute updates

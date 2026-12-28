@@ -131,10 +131,17 @@ struct FarBlockDraw {
   stepAndSmoothCenter: vec4<f32>, // x = stepMeters, y = smoothCenterRelX, z = smoothCenterRelZ, w = unused
 };
 
+struct VoxelCoverageUniform {
+  // 32x32 grid of per-column loaded-and-opaque 3D voxel coverage [0..1] centered on originChunk:
+  // cell (gx, gz) corresponds to chunk (originChunk.x + gx - 16, originChunk.z + gz - 16).
+  cells: array<vec4<f32>, 256>,
+};
+
 @group(0) @binding(0) var<uniform> u: GlobalUniforms;
 @group(0) @binding(1) var<uniform> cel: CelestialUniforms;
 @group(0) @binding(2) var<storage, read> farCache: array<FarCell>;
 @group(0) @binding(3) var<storage, read> visibleBlocks: array<FarBlockDraw>;
+@group(0) @binding(4) var<uniform> voxelCov: VoxelCoverageUniform;
 
 struct FarVSIn {
   @location(0) localXZ: vec2<f32>, // integer cell coords in [0..8] within an 8x8 quad block
@@ -152,6 +159,26 @@ fn readFarCell(level: u32, gx: i32, gz: i32) -> FarCell {
   let cx = bitcast<u32>(gx) & FAR_CACHE_MASK;
   let cz = bitcast<u32>(gz) & FAR_CACHE_MASK;
   return farCache[level * FAR_CACHE_STRIDE + cz * FAR_CACHE_N + cx];
+}
+
+fn readVoxelCovCell(gx: i32, gz: i32) -> f32 {
+  if (gx < 0 || gx >= 32 || gz < 0 || gz >= 32) {
+    return 0.0;
+  }
+  let idx = u32(gz * 32 + gx);
+  return voxelCov.cells[idx >> 2u][idx & 3u];
+}
+
+fn bayer4x4Far(pos: vec2<u32>) -> f32 {
+  let idx = ((pos.y & 3u) << 2u) | (pos.x & 3u);
+  var m: u32 = 0u;
+  switch (idx) {
+    case 0u:  { m = 0u; }  case 1u:  { m = 8u; }  case 2u:  { m = 2u; }  case 3u:  { m = 10u; }
+    case 4u:  { m = 12u; } case 5u:  { m = 4u; }  case 6u:  { m = 14u; } case 7u:  { m = 6u; }
+    case 8u:  { m = 3u; }  case 9u:  { m = 11u; } case 10u: { m = 1u; }  case 11u: { m = 9u; }
+    case 12u: { m = 15u; } case 13u: { m = 7u; }  case 14u: { m = 13u; } default:  { m = 5u; }
+  }
+  return (f32(m) + 0.5) / 16.0;
 }
 
 // Precision-safe horizontal coordinate relative to originChunk (steps 12, 24, 48, 96, 192 are exact multiples/divisors of 48 m)
@@ -243,17 +270,44 @@ fn vs_far(v: FarVSIn, @builtin(instance_index) instIdx: u32) -> FarVSOut {
 
 @fragment
 fn fs_far(in: FarVSOut) -> @location(0) vec4<f32> {
-  let hDist = in.relPosAndHDist.w;
+  let relPos = in.relPosAndHDist.xyz;
+  let hDist = length(relPos.xz - u.cameraLocal.xz);
   let voxelEdge = u.fogParams.y;
 
-  // Protect close-range caves/arches/overhangs while letting tucked far terrain seamlessly backstop
-  // any mid-range voxel chunks still streaming in (expanding discard radius when deep inside a cave).
+  // Protect close-range caves/arches/overhangs unconditionally (expanding discard radius inside caves)
   let innerCut = mix(95.0, max(95.0, voxelEdge - 24.0), u.skyZenith.w);
   if (hDist < innerCut) {
     discard;
   }
 
-  let relPos = in.relPosAndHDist.xyz;
+  // Discard tucked 2.5D far-terrain wherever loaded, 100%-opaque 3D voxel chunks already cover the column,
+  // preventing smooth 2.5D heightfield "filling" inside mid-range arches, caves, tunnels & overhangs while
+  // keeping a 100% solid backstop behind unloaded/spawning chunks and across the outer Bayer handoff ring.
+  let handoffStart = voxelEdge - 36.0;
+  if (hDist < handoffStart) {
+    let fx = relPos.x * (1.0 / CHUNK_WORLD_SIZE) + 15.5;
+    let fz = relPos.z * (1.0 / CHUNK_WORLD_SIZE) + 15.5;
+    let ix = i32(floor(fx));
+    let iz = i32(floor(fz));
+    let tx = fx - f32(ix);
+    let tz = fz - f32(iz);
+    let c00 = readVoxelCovCell(ix,     iz    );
+    let c10 = readVoxelCovCell(ix + 1, iz    );
+    let c01 = readVoxelCovCell(ix,     iz + 1);
+    let c11 = readVoxelCovCell(ix + 1, iz + 1);
+    let cov = mix(mix(c00, c10, tx), mix(c01, c11, tx), tz);
+    let covClear = smoothstep(0.70, 0.98, cov);
+    let distClear = 1.0 - smoothstep(handoffStart - 24.0, handoffStart, hDist);
+    let farDiscardAmt = covClear * distClear;
+    if (farDiscardAmt >= 0.999) {
+      discard;
+    } else if (farDiscardAmt > 0.001) {
+      if (1.0 - farDiscardAmt <= bayer4x4Far(vec2<u32>(in.clipPos.xy))) {
+        discard;
+      }
+    }
+  }
+
   let toCam = u.cameraLocal.xyz - relPos;
   let dist = length(toCam);
   let viewDir = -toCam / max(dist, 0.001);

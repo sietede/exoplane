@@ -8994,6 +8994,7 @@ const { CHUNK_SCATTER_WGSL } = __req(36);
 const MAX_CHUNKS_PER_FRAME = 12;
 const UNIFORM_ALIGN = 256; // WebGPU minUniformBufferOffsetAlignment
 const CHUNK_FADE_DURATION = 0.65; // seconds for smooth newly-built chunk dissolve
+const FAR_CLEAR_DURATION = 0.30;  // seconds to dissolve tucked far-terrain once a chunk is 100% opaque
 
 function chunkKey(cx, cy, cz) {
   return `${cx},${cy},${cz}`;
@@ -9022,10 +9023,16 @@ class ChunkPool {
       this.freeSlots.push(i);
     }
 
-    // Active chunks map: key -> { cx, cy, cz, slot, fade }
+    // Active chunks map: key -> { cx, cy, cz, slot, fade, farClear, hasWater }
     this.active = new Map();
     // Known empty chunks (pure sky or pure bedrock) occupying 0 GPU slots
     this.emptySet = new Set();
+    // Cached per-(cx, cz) 5-point macro height bounds { hMin, hMax } shared by chunk bounds & coverage mask
+    this._colHeightBounds = new Map();
+    // Scratch buffers for 32x32 loaded-column coverage grid (zero per-frame GC allocations)
+    this._colMask = new Uint8Array(32 * 32);
+    this._colMinClearSurf = new Float32Array(32 * 32);
+    this._colMinClearSub = new Float32Array(32 * 32);
     // Telemetry
     this.recycledCount = 0;
     this.totalGenerated = 0;
@@ -9259,6 +9266,7 @@ class ChunkPool {
   reset() {
     this.active.clear();
     this.emptySet.clear();
+    this._colHeightBounds.clear();
     this._pendingQueue.length = 0;
     this.freeSlots.length = 0;
     for (let i = this.maxSlots - 1; i >= 0; i--) {
@@ -9271,14 +9279,15 @@ class ChunkPool {
     this._zeroAllSlotHeaders();
   }
 
-  // Fast conservative CPU sky/bedrock skip + water-presence probe (returns { empty, hasWater })
-  _inspectChunkBounds(cx, cy, cz, seed, distSqFromPlayer = 0, playerChunkY = 0) {
-    const minY = cy * CHUNK_WORLD_SIZE;
-    const maxY = (cy + 1) * CHUNK_WORLD_SIZE;
-    if (maxY < -42.0) return { empty: true, hasWater: false }; // strictly solid bedrock
-    if (minY > 144.0) return { empty: true, hasWater: false }; // strictly open sky
+  // Cached 5-point macro height bounds { hMin, hMax } per horizontal (cx, cz) chunk column
+  _getColumnHeightBounds(cx, cz, seed) {
+    const key = `${cx},${cz}`;
+    const cached = this._colHeightBounds.get(key);
+    if (cached) return cached;
 
-    // Sample macro height at chunk center + 4 corners
+    if (this._colHeightBounds.size > 4096) {
+      this._colHeightBounds.clear();
+    }
     const x0 = cx * CHUNK_WORLD_SIZE;
     const z0 = cz * CHUNK_WORLD_SIZE;
     const x1 = x0 + CHUNK_WORLD_SIZE;
@@ -9291,8 +9300,22 @@ class ChunkPool {
     const h2 = evalMacroHeight(x0, z1, seed).height;
     const h3 = evalMacroHeight(x1, z1, seed).height;
     const hm = evalMacroHeight(xm, zm, seed).height;
-    const hMax = Math.max(h0, h1, h2, h3, hm);
-    const hMin = Math.min(h0, h1, h2, h3, hm);
+    const bounds = {
+      hMin: Math.min(h0, h1, h2, h3, hm),
+      hMax: Math.max(h0, h1, h2, h3, hm),
+    };
+    this._colHeightBounds.set(key, bounds);
+    return bounds;
+  }
+
+  // Fast conservative CPU sky/bedrock skip + water-presence probe (returns { empty, hasWater })
+  _inspectChunkBounds(cx, cy, cz, seed, distSqFromPlayer = 0, playerChunkY = 0) {
+    const minY = cy * CHUNK_WORLD_SIZE;
+    const maxY = (cy + 1) * CHUNK_WORLD_SIZE;
+    if (maxY < -42.0) return { empty: true, hasWater: false }; // strictly solid bedrock
+    if (minY > 144.0) return { empty: true, hasWater: false }; // strictly open sky
+
+    const { hMin, hMax } = this._getColumnHeightBounds(cx, cz, seed);
 
     // Pure open air above highest nearby ridge/spire (generous +26 m margin for 3D overhangs)
     if (minY > hMax + 26.0) return { empty: true, hasWater: false };
@@ -9469,6 +9492,7 @@ class ChunkPool {
         cz: item.cz,
         slot,
         fade: boostBudget ? 1.0 : 0.0,
+        farClear: boostBudget ? 1.0 : 0.0,
         hasWater: bounds.hasWater,
       };
       this.active.set(item.key, entry);
@@ -9558,6 +9582,7 @@ class ChunkPool {
     const shadowVisible = [];
     let anyWaterChunk = false;
     const fadeStep = dt / CHUNK_FADE_DURATION;
+    const clearStep = dt / FAR_CLEAR_DURATION;
     // Any chunk whose farthest horizontal corner lies strictly inside (fogEnd - 36 m) needs zero Bayer distance-fade discard
     const opaqueSafeDist = Math.max(0.0, fogEnd - 86.0);
     const opaqueSafeDistSq = opaqueSafeDist * opaqueSafeDist;
@@ -9565,6 +9590,8 @@ class ChunkPool {
     for (const entry of this.active.values()) {
       if (entry.fade < 1.0) {
         entry.fade = Math.min(1.0, entry.fade + fadeStep);
+      } else if (entry.farClear < 1.0) {
+        entry.farClear = Math.min(1.0, entry.farClear + clearStep);
       }
 
       const ox = (entry.cx - originChunkX) * CHUNK_WORLD_SIZE;
@@ -9623,6 +9650,67 @@ class ChunkPool {
     }
 
     return { visibleOpaque, visibleFade, instVisible, shadowVisible, anyWaterChunk };
+  }
+
+  // Populate a 32x32 Float32Array (centered on originChunkX/Z with +16 offset) with per-column
+  // loaded-and-opaque 3D voxel coverage [0..1], so far-terrain discards cleanly behind loaded 3D
+  // terrain (eliminating 2.5D filling inside arches, caves & overhangs) while continuing to
+  // seamlessly backstop any unloaded or still-spawning chunks.
+  fillColumnCoverageGrid(outGrid, originChunkX, originChunkZ, seed) {
+    const N = 32;
+    const HALF = 16;
+    const colMask = this._colMask;
+    const colMinClearSurf = this._colMinClearSurf;
+    const colMinClearSub = this._colMinClearSub;
+    colMask.fill(0);
+    colMinClearSurf.fill(1.0);
+    colMinClearSub.fill(1.0);
+    outGrid.fill(0.0);
+
+    for (const entry of this.active.values()) {
+      const gx = entry.cx - originChunkX + HALF;
+      const gz = entry.cz - originChunkZ + HALF;
+      if (gx < 0 || gx >= N || gz < 0 || gz >= N) continue;
+      const idx = (gz << 5) | gx;
+      colMask[idx] |= (1 << (entry.cy - MIN_CHUNK_Y));
+      const c = entry.fade >= 0.999 ? entry.farClear : 0.0;
+      if (entry.cy < 0) {
+        if (c < colMinClearSub[idx]) colMinClearSub[idx] = c;
+      } else if (c < colMinClearSurf[idx]) {
+        colMinClearSurf[idx] = c;
+      }
+    }
+
+    for (let idx = 0; idx < 1024; idx++) {
+      const mask = colMask[idx];
+      if (mask === 0) continue;
+
+      const cx = originChunkX + (idx & 31) - HALF;
+      const cz = originChunkZ + (idx >> 5) - HALF;
+      const { hMin, hMax } = this._getColumnHeightBounds(cx, cz, seed);
+      const needSub = hMin <= 10.0;
+      const clearVal = needSub
+        ? Math.min(colMinClearSurf[idx], colMinClearSub[idx])
+        : colMinClearSurf[idx];
+      if (clearVal <= 0.0) continue;
+
+      // Required surface-covering vertical chunks (independent of camera distance so coverage never flickers):
+      // - cy = -1 ([-48..0]) only when terrain dips near/below sea level (hMin <= 10 m)
+      // - cy >= 0 whenever chunk base minY <= hMax + 26 m (matching _inspectChunkBounds)
+      let reqMask = 0;
+      for (let cy = MIN_CHUNK_Y; cy <= MAX_CHUNK_Y; cy++) {
+        const minY = cy * CHUNK_WORLD_SIZE;
+        const maxY = (cy + 1) * CHUNK_WORLD_SIZE;
+        if (maxY < -42.0 || minY > 144.0) continue;
+        if (minY > hMax + 26.0) continue;
+        if (cy < 0 && !needSub) continue;
+        reqMask |= (1 << (cy - MIN_CHUNK_Y));
+      }
+
+      if (reqMask !== 0 && (mask & reqMask) === reqMask) {
+        outGrid[idx] = clearVal;
+      }
+    }
   }
 }
 
@@ -9765,10 +9853,17 @@ struct FarBlockDraw {
   stepAndSmoothCenter: vec4<f32>, // x = stepMeters, y = smoothCenterRelX, z = smoothCenterRelZ, w = unused
 };
 
+struct VoxelCoverageUniform {
+  // 32x32 grid of per-column loaded-and-opaque 3D voxel coverage [0..1] centered on originChunk:
+  // cell (gx, gz) corresponds to chunk (originChunk.x + gx - 16, originChunk.z + gz - 16).
+  cells: array<vec4<f32>, 256>,
+};
+
 @group(0) @binding(0) var<uniform> u: GlobalUniforms;
 @group(0) @binding(1) var<uniform> cel: CelestialUniforms;
 @group(0) @binding(2) var<storage, read> farCache: array<FarCell>;
 @group(0) @binding(3) var<storage, read> visibleBlocks: array<FarBlockDraw>;
+@group(0) @binding(4) var<uniform> voxelCov: VoxelCoverageUniform;
 
 struct FarVSIn {
   @location(0) localXZ: vec2<f32>, // integer cell coords in [0..8] within an 8x8 quad block
@@ -9786,6 +9881,26 @@ fn readFarCell(level: u32, gx: i32, gz: i32) -> FarCell {
   let cx = bitcast<u32>(gx) & FAR_CACHE_MASK;
   let cz = bitcast<u32>(gz) & FAR_CACHE_MASK;
   return farCache[level * FAR_CACHE_STRIDE + cz * FAR_CACHE_N + cx];
+}
+
+fn readVoxelCovCell(gx: i32, gz: i32) -> f32 {
+  if (gx < 0 || gx >= 32 || gz < 0 || gz >= 32) {
+    return 0.0;
+  }
+  let idx = u32(gz * 32 + gx);
+  return voxelCov.cells[idx >> 2u][idx & 3u];
+}
+
+fn bayer4x4Far(pos: vec2<u32>) -> f32 {
+  let idx = ((pos.y & 3u) << 2u) | (pos.x & 3u);
+  var m: u32 = 0u;
+  switch (idx) {
+    case 0u:  { m = 0u; }  case 1u:  { m = 8u; }  case 2u:  { m = 2u; }  case 3u:  { m = 10u; }
+    case 4u:  { m = 12u; } case 5u:  { m = 4u; }  case 6u:  { m = 14u; } case 7u:  { m = 6u; }
+    case 8u:  { m = 3u; }  case 9u:  { m = 11u; } case 10u: { m = 1u; }  case 11u: { m = 9u; }
+    case 12u: { m = 15u; } case 13u: { m = 7u; }  case 14u: { m = 13u; } default:  { m = 5u; }
+  }
+  return (f32(m) + 0.5) / 16.0;
 }
 
 // Precision-safe horizontal coordinate relative to originChunk (steps 12, 24, 48, 96, 192 are exact multiples/divisors of 48 m)
@@ -9877,17 +9992,44 @@ fn vs_far(v: FarVSIn, @builtin(instance_index) instIdx: u32) -> FarVSOut {
 
 @fragment
 fn fs_far(in: FarVSOut) -> @location(0) vec4<f32> {
-  let hDist = in.relPosAndHDist.w;
+  let relPos = in.relPosAndHDist.xyz;
+  let hDist = length(relPos.xz - u.cameraLocal.xz);
   let voxelEdge = u.fogParams.y;
 
-  // Protect close-range caves/arches/overhangs while letting tucked far terrain seamlessly backstop
-  // any mid-range voxel chunks still streaming in (expanding discard radius when deep inside a cave).
+  // Protect close-range caves/arches/overhangs unconditionally (expanding discard radius inside caves)
   let innerCut = mix(95.0, max(95.0, voxelEdge - 24.0), u.skyZenith.w);
   if (hDist < innerCut) {
     discard;
   }
 
-  let relPos = in.relPosAndHDist.xyz;
+  // Discard tucked 2.5D far-terrain wherever loaded, 100%-opaque 3D voxel chunks already cover the column,
+  // preventing smooth 2.5D heightfield "filling" inside mid-range arches, caves, tunnels & overhangs while
+  // keeping a 100% solid backstop behind unloaded/spawning chunks and across the outer Bayer handoff ring.
+  let handoffStart = voxelEdge - 36.0;
+  if (hDist < handoffStart) {
+    let fx = relPos.x * (1.0 / CHUNK_WORLD_SIZE) + 15.5;
+    let fz = relPos.z * (1.0 / CHUNK_WORLD_SIZE) + 15.5;
+    let ix = i32(floor(fx));
+    let iz = i32(floor(fz));
+    let tx = fx - f32(ix);
+    let tz = fz - f32(iz);
+    let c00 = readVoxelCovCell(ix,     iz    );
+    let c10 = readVoxelCovCell(ix + 1, iz    );
+    let c01 = readVoxelCovCell(ix,     iz + 1);
+    let c11 = readVoxelCovCell(ix + 1, iz + 1);
+    let cov = mix(mix(c00, c10, tx), mix(c01, c11, tx), tz);
+    let covClear = smoothstep(0.70, 0.98, cov);
+    let distClear = 1.0 - smoothstep(handoffStart - 24.0, handoffStart, hDist);
+    let farDiscardAmt = covClear * distClear;
+    if (farDiscardAmt >= 0.999) {
+      discard;
+    } else if (farDiscardAmt > 0.001) {
+      if (1.0 - farDiscardAmt <= bayer4x4Far(vec2<u32>(in.clipPos.xy))) {
+        discard;
+      }
+    }
+  }
+
   let toCam = u.cameraLocal.xyz - relPos;
   let dist = length(toCam);
   let viewDir = -toCam / max(dist, 0.001);
@@ -10100,6 +10242,16 @@ class FarTerrainClipmap {
     this._blocksI32 = new Int32Array(this._blocksCpu);
     this._blocksF32 = new Float32Array(this._blocksCpu);
 
+    // 3b. 32x32 per-column loaded-voxel coverage mask uniform (4096 bytes) so far-terrain
+    // discards cleanly behind fully loaded 3D voxel columns (preventing 2.5D filling in arches/caves)
+    this.voxelCovBuffer = device.createBuffer({
+      label: 'far-clipmap-voxel-cov',
+      size: 32 * 32 * 4,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this._voxelCovCpu = new Float32Array(32 * 32);
+    device.queue.writeBuffer(this.voxelCovBuffer, 0, this._voxelCovCpu);
+
     // 4. Static 8x8-quad patch vertex & index buffers (shared across all instanced blocks)
     const vertsPerSide = FAR_CLIPMAP_BLOCK_QUADS + 1; // 9
     const verts = new Float32Array(vertsPerSide * vertsPerSide * 2);
@@ -10179,6 +10331,7 @@ class FarTerrainClipmap {
         { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
         { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
         { binding: 3, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+        { binding: 4, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
       ],
     });
     this.renderPipeline = device.createRenderPipeline({
@@ -10208,6 +10361,7 @@ class FarTerrainClipmap {
         { binding: 1, resource: { buffer: celestialUniformBuffer } },
         { binding: 2, resource: { buffer: this.farCacheBuffer } },
         { binding: 3, resource: { buffer: this.visibleBlocksBuffer } },
+        { binding: 4, resource: { buffer: this.voxelCovBuffer } },
       ],
     });
   }
@@ -10217,6 +10371,13 @@ class FarTerrainClipmap {
     for (let L = 0; L < this.levels.length; L++) {
       this.levels[L].valid = false;
     }
+    this._voxelCovCpu.fill(0);
+    this.device.queue.writeBuffer(this.voxelCovBuffer, 0, this._voxelCovCpu);
+  }
+
+  updateVoxelCoverage(chunkPool, originChunkX, originChunkZ, worldSeed) {
+    chunkPool.fillColumnCoverageGrid(this._voxelCovCpu, originChunkX, originChunkZ, worldSeed);
+    this.device.queue.writeBuffer(this.voxelCovBuffer, 0, this._voxelCovCpu);
   }
 
   // Update forward-shifted snapped clipmap origins and dispatch minimal toroidal strip compute updates
@@ -16575,6 +16736,7 @@ class AlienWorldApp {
     const { visibleOpaque, visibleFade, instVisible: instChunks, shadowVisible, anyWaterChunk } = this.chunkPool.prepareDrawList(
       originX, originY, originZ, frustumPlanes, dt, camLocal, fogEnd, shadowFrustumPlanes
     );
+    this.farClipmap.updateVoxelCoverage(this.chunkPool, originX, originZ, this.worldSeed);
     this.farClipmap.prepareDrawList(
       originX, originY, originZ, frustumPlanes, camLocal, fogEnd, farHorizonEnd
     );

@@ -1932,6 +1932,7 @@ class AlienWorldApp {
     const { visibleOpaque, visibleFade, instVisible: instChunks, shadowVisible, anyWaterChunk } = this.chunkPool.prepareDrawList(
       originX, originY, originZ, frustumPlanes, dt, camLocal, fogEnd, shadowFrustumPlanes
     );
+    this.farClipmap.updateVoxelCoverage(this.chunkPool, originX, originZ, this.worldSeed);
     this.farClipmap.prepareDrawList(
       originX, originY, originZ, frustumPlanes, camLocal, fogEnd, farHorizonEnd
     );
