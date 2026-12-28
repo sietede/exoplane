@@ -34,6 +34,7 @@ struct VSOut {
   @location(2) color: vec3<f32>,
   @location(3) glowInfo: vec4<f32>, // x = glowMask, y = glowStrength, z = height/rootShade (0..1), w = ditherAlpha
   @location(4) worldY: f32,
+  @location(5) emissiveTint: vec3<f32>,
 };
 
 struct InstTransform {
@@ -351,6 +352,8 @@ fn vs_main(v: VSIn, @builtin(instance_index) instIdx: u32) -> VSOut {
   let tr = evalInstanceTransform(v, instIdx, false);
   let worldY = tr.relPos.y + f32(u.originChunk.y) * CHUNK_WORLD_SIZE;
   let rootShade = clamp(abs(v.pos.y) * 0.55 + 0.28, 0.22, 1.0);
+  let flashSurge = select(1.0, 1.0 + u.effectWindAndFlash.w * 0.95, tr.glow > 2.6);
+  let vividTint = pow(max(tr.color, vec3<f32>(0.02)), vec3<f32>(1.15));
 
   var out: VSOut;
   out.clipPos = u.viewProj * vec4<f32>(tr.relPos, 1.0);
@@ -359,6 +362,7 @@ fn vs_main(v: VSIn, @builtin(instance_index) instIdx: u32) -> VSOut {
   out.color = tr.color;
   out.glowInfo = vec4<f32>(v.glowAnim.x, tr.glow, rootShade, tr.ditherAlpha);
   out.worldY = worldY;
+  out.emissiveTint = vividTint * (min(tr.glow, 6.0) * 0.62 * flashSurge);
   return out;
 }
 
@@ -413,11 +417,13 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
   let sunDir = u.sunDir.xyz;
   let shadow = sampleInstShadow(in.relPos, nrm, dist);
   let wrap = max(0.0, (dot(nrm, sunDir) + 0.38) / 1.38);
-  let backlit = pow(max(1e-5, dot(viewDir, sunDir)), 3.2) * 0.34;
-
-  // Crisp specular glint on crystal facets & glossy alien caps (occluded in shadow!)
-  let halfVec = normalize(sunDir - viewDir);
-  let spec = pow(max(1e-5, dot(nrm, halfVec)), 44.0) * 0.58 * shadow;
+  var backlit: f32 = 0.0;
+  var spec: f32 = 0.0;
+  if (shadow > 0.005) {
+    backlit = pow(max(1e-5, dot(viewDir, sunDir)), 3.2) * 0.34;
+    let halfVec = normalize(sunDir - viewDir);
+    spec = pow(max(1e-5, dot(nrm, halfVec)), 44.0) * 0.58 * shadow;
+  }
 
   // Soft translucent rim light gives sky-rays, jellyfish & flora dimensional silhouettes from below
   let fresnel = pow(max(1e-5, 1.0 - abs(dot(nrm, -viewDir))), 2.8);
@@ -472,11 +478,8 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
   let glowMask = pow(max(1e-5, in.glowInfo.x), 2.15);
   let pulse = 0.86 + 0.14 * sin(u.cameraLocal.w * 2.0 + in.relPos.x * 0.22);
   let nightLift = 1.0 + cel.env.z * 0.30;
-  let flashSurge = select(1.0, 1.0 + u.effectWindAndFlash.w * 0.95, in.glowInfo.y > 2.6);
-  let glowIntensity = min(in.glowInfo.y, 6.0) * 0.62 * nightLift * flashSurge;
-  let vividTint = pow(max(in.color, vec3<f32>(0.02)), vec3<f32>(1.15));
   let hotCore = select(vec3<f32>(0.0), vec3<f32>(0.92, 0.96, 1.00) * ((in.glowInfo.y - 3.6) * 0.65), in.glowInfo.y > 3.6);
-  let emissive = (vividTint * glowIntensity + hotCore) * (glowMask * pulse);
+  let emissive = (in.emissiveTint * nightLift + hotCore) * (glowMask * pulse);
 
   let instEnd = max(u.farInstanceParams.x, u.fogParams.y);
   let horizonDiss = evalHorizonDissolve(dist, u.fogParams.x, instEnd);

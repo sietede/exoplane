@@ -4404,20 +4404,51 @@ class MeshBuilder {
     };
   }
 }
+
+// Ensure every triangle's geometric winding (p1-p0)x(p2-p0) aligns with its averaged outward vertex normal (CCW).
+function orientOutwardCCW(vertices, indices) {
+  for (let i = 0; i < indices.length; i += 3) {
+    const i0 = indices[i] * 8;
+    const i1 = indices[i + 1] * 8;
+    const i2 = indices[i + 2] * 8;
+    const e1x = vertices[i1] - vertices[i0];
+    const e1y = vertices[i1 + 1] - vertices[i0 + 1];
+    const e1z = vertices[i1 + 2] - vertices[i0 + 2];
+    const e2x = vertices[i2] - vertices[i0];
+    const e2y = vertices[i2 + 1] - vertices[i0 + 1];
+    const e2z = vertices[i2 + 2] - vertices[i0 + 2];
+    const gx = e1y * e2z - e1z * e2y;
+    const gy = e1z * e2x - e1x * e2z;
+    const gz = e1x * e2y - e1y * e2x;
+    const nx = vertices[i0 + 3] + vertices[i1 + 3] + vertices[i2 + 3];
+    const ny = vertices[i0 + 4] + vertices[i1 + 4] + vertices[i2 + 4];
+    const nz = vertices[i0 + 5] + vertices[i1 + 5] + vertices[i2 + 5];
+    if (gx * nx + gy * ny + gz * nz < 0) {
+      const tmp = indices[i + 1];
+      indices[i + 1] = indices[i + 2];
+      indices[i + 2] = tmp;
+    }
+  }
+}
 class MeshRegistry {
   constructor() {
     this.byId = new Map();
     this.list = [];
   }
 
-  register(id, animMode, buildFn) {
+  register(id, animMode, buildFn, options = {}) {
     if (this.byId.has(id)) return this.byId.get(id);
     const meshId = this.list.length;
     const cpuData = buildFn();
+    const cullBack = Boolean(options.cullBack);
+    if (cullBack) {
+      orientOutwardCCW(cpuData.vertices, cpuData.indices);
+    }
     const handle = {
       id,
       meshId,
       animMode,
+      cullBack,
       cpuData,
       vertexBuffer: null,
       indexBuffer: null,
@@ -4749,18 +4780,18 @@ function buildVoltaicSpire() {
   return m.build();
 }
 function registerAllProps(meshRegistry) {
-  meshRegistry.register('glowFungus',     ANIM_MODE.WIND_SWAY,     buildGlowFungus);
+  meshRegistry.register('glowFungus',     ANIM_MODE.WIND_SWAY,     buildGlowFungus,     { cullBack: true });
   meshRegistry.register('alienFrond',     ANIM_MODE.WIND_SWAY,     buildAlienFrond);
-  meshRegistry.register('crystalCluster', ANIM_MODE.STATIC,        buildCrystalCluster);
+  meshRegistry.register('crystalCluster', ANIM_MODE.STATIC,        buildCrystalCluster, { cullBack: true });
   meshRegistry.register('hangingTendril', ANIM_MODE.CEILING_SWAY,  buildHangingTendril);
-  meshRegistry.register('sporeVent',      ANIM_MODE.STATIC,        buildSporeVent);
+  meshRegistry.register('sporeVent',      ANIM_MODE.STATIC,        buildSporeVent,      { cullBack: true });
   meshRegistry.register('giantKelp',      ANIM_MODE.WIND_SWAY,     buildGiantKelp);
   meshRegistry.register('coralFan',       ANIM_MODE.STATIC,        buildCoralFan);
-  meshRegistry.register('abyssalVent',    ANIM_MODE.STATIC,        buildAbyssalVent);
-  meshRegistry.register('ichorBlister',   ANIM_MODE.SURFACE_PULSE, buildIchorBlister);
+  meshRegistry.register('abyssalVent',    ANIM_MODE.STATIC,        buildAbyssalVent,    { cullBack: true });
+  meshRegistry.register('ichorBlister',   ANIM_MODE.SURFACE_PULSE, buildIchorBlister,   { cullBack: true });
   meshRegistry.register('slimeDrip',      ANIM_MODE.CEILING_SWAY,  buildSlimeDrip);
-  meshRegistry.register('floatingShard',  ANIM_MODE.GRAV_FLOAT,    buildFloatingShard);
-  meshRegistry.register('ashCairn',       ANIM_MODE.STATIC,        buildAshCairn);
+  meshRegistry.register('floatingShard',  ANIM_MODE.GRAV_FLOAT,    buildFloatingShard,  { cullBack: true });
+  meshRegistry.register('ashCairn',       ANIM_MODE.STATIC,        buildAshCairn,       { cullBack: true });
   meshRegistry.register('voltaicSpire',   ANIM_MODE.VOLTAIC_ARC,   buildVoltaicSpire);
 }
 
@@ -6382,7 +6413,8 @@ const REGISTERED_ENTITIES = [
 const ENTITY_MAP = new Map(REGISTERED_ENTITIES.map((e) => [e.id, e]));
 function registerAllEntities(meshRegistry) {
   for (const ent of REGISTERED_ENTITIES) {
-    meshRegistry.register(ent.id, ent.ambientAnimMode, () => ent.buildMesh());
+    const cullBack = ent.id === 'sporeMote' || ent.id === 'cinderEmber';
+    meshRegistry.register(ent.id, ent.ambientAnimMode, () => ent.buildMesh(), { cullBack });
   }
 }
 
@@ -6831,11 +6863,11 @@ function extractBuriedCheckPoints(meshHandle, maxLocalY) {
 
 const buriedChecksById = new Map();
 function registerAllStructures(meshRegistry) {
-  const obelisk = meshRegistry.register('alienObelisk',    ANIM_MODE.STATIC, buildAlienObelisk);
-  const ring    = meshRegistry.register('stoneRing',       ANIM_MODE.STATIC, buildStoneRing);
-  const crystal = meshRegistry.register('crystalMonolith', ANIM_MODE.STATIC, buildCrystalMonolith);
-  const beacon  = meshRegistry.register('seaBeacon',       ANIM_MODE.STATIC, buildSeaBeacon);
-  const archway = meshRegistry.register('tidalArchway',    ANIM_MODE.STATIC, buildTidalArchway);
+  const obelisk = meshRegistry.register('alienObelisk',    ANIM_MODE.STATIC, buildAlienObelisk,    { cullBack: true });
+  const ring    = meshRegistry.register('stoneRing',       ANIM_MODE.STATIC, buildStoneRing,       { cullBack: true });
+  const crystal = meshRegistry.register('crystalMonolith', ANIM_MODE.STATIC, buildCrystalMonolith, { cullBack: true });
+  const beacon  = meshRegistry.register('seaBeacon',       ANIM_MODE.STATIC, buildSeaBeacon,       { cullBack: true });
+  const archway = meshRegistry.register('tidalArchway',    ANIM_MODE.STATIC, buildTidalArchway,    { cullBack: true });
 
   buriedChecksById.set('stoneRing',       extractBuriedCheckPoints(ring,    0.0));
   buriedChecksById.set('alienObelisk',    extractBuriedCheckPoints(obelisk, -0.3));
@@ -7364,10 +7396,15 @@ fn noise2D(x: f32, z: f32, seed: u32) -> f32 {
   let ux = fadeCurve(x - fx0);
   let uz = fadeCurve(z - fz0);
 
-  let a = hashToSigned(hash2i(ix,     iz,     seed));
-  let b = hashToSigned(hash2i(ix + 1, iz,     seed));
-  let c = hashToSigned(hash2i(ix,     iz + 1, seed));
-  let d = hashToSigned(hash2i(ix + 1, iz + 1, seed));
+  let hx0 = pcg32(seed ^ (bitcast<u32>(ix) * 374761393u));
+  let hx1 = pcg32(seed ^ (bitcast<u32>(ix + 1) * 374761393u));
+  let z0 = bitcast<u32>(iz) * 668265263u;
+  let z1 = bitcast<u32>(iz + 1) * 668265263u;
+
+  let a = hashToSigned(pcg32(hx0 ^ z0));
+  let b = hashToSigned(pcg32(hx1 ^ z0));
+  let c = hashToSigned(pcg32(hx0 ^ z1));
+  let d = hashToSigned(pcg32(hx1 ^ z1));
   return mix(mix(a, b, ux), mix(c, d, ux), uz);
 }
 
@@ -7384,10 +7421,15 @@ fn noise2DGrad(x: f32, z: f32, seed: u32) -> vec3<f32> {
   let dux = fadeDeriv(tx);
   let duz = fadeDeriv(tz);
 
-  let a = hashToSigned(hash2i(ix,     iz,     seed));
-  let b = hashToSigned(hash2i(ix + 1, iz,     seed));
-  let c = hashToSigned(hash2i(ix,     iz + 1, seed));
-  let d = hashToSigned(hash2i(ix + 1, iz + 1, seed));
+  let hx0 = pcg32(seed ^ (bitcast<u32>(ix) * 374761393u));
+  let hx1 = pcg32(seed ^ (bitcast<u32>(ix + 1) * 374761393u));
+  let z0 = bitcast<u32>(iz) * 668265263u;
+  let z1 = bitcast<u32>(iz + 1) * 668265263u;
+
+  let a = hashToSigned(pcg32(hx0 ^ z0));
+  let b = hashToSigned(pcg32(hx1 ^ z0));
+  let c = hashToSigned(pcg32(hx0 ^ z1));
+  let d = hashToSigned(pcg32(hx1 ^ z1));
 
   let k0 = a;
   let k1 = b - a;
@@ -7411,14 +7453,25 @@ fn noise3D(x: f32, y: f32, z: f32, seed: u32) -> f32 {
   let uy = fadeCurve(y - fy0);
   let uz = fadeCurve(z - fz0);
 
-  let n000 = hashToSigned(hash3i(ix,     iy,     iz,     seed));
-  let n100 = hashToSigned(hash3i(ix + 1, iy,     iz,     seed));
-  let n010 = hashToSigned(hash3i(ix,     iy + 1, iz,     seed));
-  let n110 = hashToSigned(hash3i(ix + 1, iy + 1, iz,     seed));
-  let n001 = hashToSigned(hash3i(ix,     iy,     iz + 1, seed));
-  let n101 = hashToSigned(hash3i(ix + 1, iy,     iz + 1, seed));
-  let n011 = hashToSigned(hash3i(ix,     iy + 1, iz + 1, seed));
-  let n111 = hashToSigned(hash3i(ix + 1, iy + 1, iz + 1, seed));
+  let hx0 = pcg32(seed ^ (bitcast<u32>(ix) * 374761393u));
+  let hx1 = pcg32(seed ^ (bitcast<u32>(ix + 1) * 374761393u));
+  let y0 = bitcast<u32>(iy) * 668265263u;
+  let y1 = bitcast<u32>(iy + 1) * 668265263u;
+  let h00 = pcg32(hx0 ^ y0);
+  let h10 = pcg32(hx1 ^ y0);
+  let h01 = pcg32(hx0 ^ y1);
+  let h11 = pcg32(hx1 ^ y1);
+  let z0 = bitcast<u32>(iz) * 2147483647u;
+  let z1 = bitcast<u32>(iz + 1) * 2147483647u;
+
+  let n000 = hashToSigned(pcg32(h00 ^ z0));
+  let n100 = hashToSigned(pcg32(h10 ^ z0));
+  let n010 = hashToSigned(pcg32(h01 ^ z0));
+  let n110 = hashToSigned(pcg32(h11 ^ z0));
+  let n001 = hashToSigned(pcg32(h00 ^ z1));
+  let n101 = hashToSigned(pcg32(h10 ^ z1));
+  let n011 = hashToSigned(pcg32(h01 ^ z1));
+  let n111 = hashToSigned(pcg32(h11 ^ z1));
 
   let nx00 = mix(n000, n100, ux);
   let nx10 = mix(n010, n110, ux);
@@ -7445,14 +7498,25 @@ fn noise3DGrad(x: f32, y: f32, z: f32, seed: u32) -> vec4<f32> {
   let duy = fadeDeriv(ty);
   let duz = fadeDeriv(tz);
 
-  let n000 = hashToSigned(hash3i(ix,     iy,     iz,     seed));
-  let n100 = hashToSigned(hash3i(ix + 1, iy,     iz,     seed));
-  let n010 = hashToSigned(hash3i(ix,     iy + 1, iz,     seed));
-  let n110 = hashToSigned(hash3i(ix + 1, iy + 1, iz,     seed));
-  let n001 = hashToSigned(hash3i(ix,     iy,     iz + 1, seed));
-  let n101 = hashToSigned(hash3i(ix + 1, iy,     iz + 1, seed));
-  let n011 = hashToSigned(hash3i(ix,     iy + 1, iz + 1, seed));
-  let n111 = hashToSigned(hash3i(ix + 1, iy + 1, iz + 1, seed));
+  let hx0 = pcg32(seed ^ (bitcast<u32>(ix) * 374761393u));
+  let hx1 = pcg32(seed ^ (bitcast<u32>(ix + 1) * 374761393u));
+  let y0 = bitcast<u32>(iy) * 668265263u;
+  let y1 = bitcast<u32>(iy + 1) * 668265263u;
+  let h00 = pcg32(hx0 ^ y0);
+  let h10 = pcg32(hx1 ^ y0);
+  let h01 = pcg32(hx0 ^ y1);
+  let h11 = pcg32(hx1 ^ y1);
+  let z0 = bitcast<u32>(iz) * 2147483647u;
+  let z1 = bitcast<u32>(iz + 1) * 2147483647u;
+
+  let n000 = hashToSigned(pcg32(h00 ^ z0));
+  let n100 = hashToSigned(pcg32(h10 ^ z0));
+  let n010 = hashToSigned(pcg32(h01 ^ z0));
+  let n110 = hashToSigned(pcg32(h11 ^ z0));
+  let n001 = hashToSigned(pcg32(h00 ^ z1));
+  let n101 = hashToSigned(pcg32(h10 ^ z1));
+  let n011 = hashToSigned(pcg32(h01 ^ z1));
+  let n111 = hashToSigned(pcg32(h11 ^ z1));
 
   let k0 = n000;
   let k1 = n100 - n000;
@@ -9374,7 +9438,7 @@ class ChunkPool {
       return { empty: true, hasWater: false };
     }
 
-    return { empty: false, hasWater: hMin < 5.0 };
+    return { empty: false, hasWater: hMin < 2.5 };
   }
 
   // Steal the single least-valuable slot (farthest behind the forward-shifted center) when pool is full
@@ -9640,6 +9704,11 @@ class ChunkPool {
     const shRayX = hasShadowRay ? -shadowDir[0] * shadowCastLen : 0.0;
     const shRayY = hasShadowRay ? -shadowDir[1] * shadowCastLen : 0.0;
     const shRayZ = hasShadowRay ? -shadowDir[2] * shadowCastLen : 0.0;
+    // Generous mountain shadow throw (up to 140 m drop / 340 m throw) for culling off-screen terrain shadow casters
+    const terrCastLen = hasShadowRay ? Math.min(140.0 / Math.max(shadowDir[1], 0.16), 340.0) : 0.0;
+    const tRayX = hasShadowRay ? -shadowDir[0] * terrCastLen : 0.0;
+    const tRayY = hasShadowRay ? -shadowDir[1] * terrCastLen : 0.0;
+    const tRayZ = hasShadowRay ? -shadowDir[2] * terrCastLen : 0.0;
 
     for (const entry of this.active.values()) {
       if (entry.fade < 1.0) {
@@ -9672,13 +9741,18 @@ class ChunkPool {
       const dy = cy - camLocal[1];
       const dz = cz - camLocal[2];
 
-      // Exact orthographic shadow-frustum culling: tracks the forward-shifted shadow box + full 370 m
-      // upwind sun reach so tall peaks never pop in mid-view while skipping off-frustum chunks.
-      if (shadowFrustumPlanes && sphereInFrustum(cx, cy, cz, 44.0, shadowFrustumPlanes)) {
+      const inTerrainFrustum = sphereInFrustum(cx, cy, cz, 44.0, frustumPlanes);
+
+      // Orthographic shadow-frustum + downwind shadow-ray culling: skips off-camera terrain chunks
+      // whose cast shadow cannot possibly enter the visible camera frustum.
+      if (
+        shadowFrustumPlanes &&
+        sphereInFrustum(cx, cy, cz, 44.0, shadowFrustumPlanes) &&
+        (inTerrainFrustum || !hasShadowRay || segmentInFrustum(cx, cy, cz, cx + tRayX, cy + tRayY, cz + tRayZ, 48.0, frustumPlanes))
+      ) {
         shadowVisible.push(entry);
       }
 
-      const inTerrainFrustum = sphereInFrustum(cx, cy, cz, 44.0, frustumPlanes);
       if (inTerrainFrustum) {
         const distSq = dx * dx + dy * dy + dz * dz;
         const hDistSq = dx * dx + dz * dz;
@@ -11301,6 +11375,29 @@ class FarTerrainClipmap {
           const farDistSq = farDx * farDx + farDz * farDz;
           if (L === 0 && farDistSq < innerSkipRSq) continue;
 
+          // Skip Level 0 blocks strictly inside the opaque 3D voxel coverage zone (guaranteed discard in fs_far)
+          const covSafeR = voxelEdge - 62.0;
+          if (L === 0 && covSafeR > 0 && farDistSq < covSafeR * covSafeR) {
+            const gxMin = Math.floor(minX / CHUNK_WORLD_SIZE + 15.5);
+            const gxMax = Math.floor(maxX / CHUNK_WORLD_SIZE + 15.5) + 1;
+            const gzMin = Math.floor(minZ / CHUNK_WORLD_SIZE + 15.5);
+            const gzMax = Math.floor(maxZ / CHUNK_WORLD_SIZE + 15.5) + 1;
+            if (gxMin >= 0 && gxMax < 32 && gzMin >= 0 && gzMax < 32) {
+              let fullyCovered = true;
+              const cov = this._voxelCovCpu;
+              for (let cz = gzMin; cz <= gzMax && fullyCovered; cz++) {
+                const row = cz << 5;
+                for (let cx = gxMin; cx <= gxMax; cx++) {
+                  if (cov[row | cx] < 0.999) {
+                    fullyCovered = false;
+                    break;
+                  }
+                }
+              }
+              if (fullyCovered) continue;
+            }
+          }
+
           // Skip blocks strictly beyond outer atmospheric horizon dissolve
           const nearDx = Math.max(0.0, Math.max(minX - camX, camX - maxX));
           const nearDz = Math.max(0.0, Math.max(minZ - camZ, camZ - maxZ));
@@ -12720,7 +12817,7 @@ fn vs_main(v: VSIn) -> VSOut {
   return out;
 }
 
-// Fast 4-tap bilinear PCF shadow sampling with wide radial + NDC fade (zero pop-in)
+// Distance-LOD PCF shadow sampling: 4-tap bilinear near (<135 m), 1-tap hardware bilinear mid-range
 fn sampleShadow(relPos: vec3<f32>, nrm: vec3<f32>, dist: f32) -> f32 {
   let shadowMaxDist = u.fogParams.w;
   if (u.fogColor.w < 0.5 || dist >= shadowMaxDist) {
@@ -12737,15 +12834,20 @@ fn sampleShadow(relPos: vec3<f32>, nrm: vec3<f32>, dist: f32) -> f32 {
     return 1.0;
   }
 
-  let texel = 1.0 / vec2<f32>(textureDimensions(shadowMap));
-  let o = texel * 0.95;
   let dRef = depth - 0.0016;
-  var sum: f32 = 0.0;
-  sum = sum + textureSampleCompareLevel(shadowMap, shadowSampler, clamp(uv + vec2<f32>(-o.x, -o.y), vec2<f32>(0.0), vec2<f32>(1.0)), dRef);
-  sum = sum + textureSampleCompareLevel(shadowMap, shadowSampler, clamp(uv + vec2<f32>( o.x, -o.y), vec2<f32>(0.0), vec2<f32>(1.0)), dRef);
-  sum = sum + textureSampleCompareLevel(shadowMap, shadowSampler, clamp(uv + vec2<f32>(-o.x,  o.y), vec2<f32>(0.0), vec2<f32>(1.0)), dRef);
-  sum = sum + textureSampleCompareLevel(shadowMap, shadowSampler, clamp(uv + vec2<f32>( o.x,  o.y), vec2<f32>(0.0), vec2<f32>(1.0)), dRef);
-  let shadow = sum * 0.25;
+  var shadow: f32 = 1.0;
+  if (dist < 135.0) {
+    let texel = 1.0 / vec2<f32>(textureDimensions(shadowMap));
+    let o = texel * 0.95;
+    var sum: f32 = 0.0;
+    sum = sum + textureSampleCompareLevel(shadowMap, shadowSampler, clamp(uv + vec2<f32>(-o.x, -o.y), vec2<f32>(0.0), vec2<f32>(1.0)), dRef);
+    sum = sum + textureSampleCompareLevel(shadowMap, shadowSampler, clamp(uv + vec2<f32>( o.x, -o.y), vec2<f32>(0.0), vec2<f32>(1.0)), dRef);
+    sum = sum + textureSampleCompareLevel(shadowMap, shadowSampler, clamp(uv + vec2<f32>(-o.x,  o.y), vec2<f32>(0.0), vec2<f32>(1.0)), dRef);
+    sum = sum + textureSampleCompareLevel(shadowMap, shadowSampler, clamp(uv + vec2<f32>( o.x,  o.y), vec2<f32>(0.0), vec2<f32>(1.0)), dRef);
+    shadow = sum * 0.25;
+  } else {
+    shadow = textureSampleCompareLevel(shadowMap, shadowSampler, clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)), dRef);
+  }
   let edgeFade = smoothstep(0.75, 0.98, edgeDist);
   let distFade = smoothstep(shadowMaxDist * 0.68, shadowMaxDist * 0.97, dist);
   let depthFade = smoothstep(0.95, 1.0, depth);
@@ -12833,11 +12935,12 @@ fn shadeTerrain(in: VSOut, relPos: vec3<f32>, toCam: vec3<f32>, dist: f32) -> ve
       rawG = rawG + vec3<f32>(gritG.y, gritG.z, gritG.w) * (2.35 * gw);
     }
 
-    // Animated oozing membrane ripples inside Xenomycelial Ichor Bloom
-    if (ichorW > 0.02) {
+    // Animated oozing membrane ripples inside Xenomycelial Ichor Bloom (distance-LOD past 135 m)
+    let oozeFade = 1.0 - smoothstep(75.0, 135.0, dist);
+    if (ichorW > 0.02 && oozeFade > 0.01) {
       let oozeY = matPos.y + u.cameraLocal.w * max(0.18, in.effColorBAndOoze.w);
       let oozeG = noise3DGrad(matPos.x * 0.42, oozeY * 0.32, matPos.z * 0.42, 8317u);
-      rawG = mix(rawG, vec3<f32>(oozeG.y * 0.42, oozeG.z * 0.32, oozeG.w * 0.42) * 1.15, ichorW * 0.72);
+      rawG = mix(rawG, vec3<f32>(oozeG.y * 0.42, oozeG.z * 0.32, oozeG.w * 0.42) * 1.15, ichorW * 0.72 * oozeFade);
     }
   }
   let bumpGrad = rawG - nrm * dot(rawG, nrm);
@@ -12876,116 +12979,130 @@ fn shadeTerrain(in: VSOut, relPos: vec3<f32>, toCam: vec3<f32>, dist: f32) -> ve
 
   // Mode 2: Xenomycelial Ichor Bloom (ultra-glossy oozing alien goo + organic pulsing bioluminescent veins)
   if (ichorW > 0.01) {
-    let oozeT = u.cameraLocal.w * max(0.18, in.effColorBAndOoze.w);
-    let patchN = noise3D(matPos.x * 0.09, matPos.y * 0.08, matPos.z * 0.09, 6421u);
+    let patchN = macroVar;
     let gooMask = smoothstep(0.08, 0.62, ichorW * 1.15 + patchN * 0.34) * smoothstep(SEA_LEVEL - 1.5, SEA_LEVEL + 0.5, worldY);
+    let gooAlbedo = mix(in.effColorAAndRough.rgb, in.effColorBAndOoze.rgb, smoothstep(-0.35, 0.45, patchN));
+    var veinHalo: f32 = 0.0;
+    let veinDistFade = 1.0 - smoothstep(200.0, 275.0, dist);
 
-    // Non-axial rotation + smooth diffeomorphic 3D warp breaks cubic noise lattice alignment
-    let pRot = rotNonAxial(matPos);
-    let nRot = rotNonAxial(nrm);
-    let wp = pRot * 0.072;
-    let warpV = vec3<f32>(
-      noise3D(wp.x,        wp.y,        wp.z,        2311u),
-      noise3D(wp.x + 17.3, wp.y - 9.1,  wp.z + 5.7,  5743u),
-      noise3D(wp.x - 11.4, wp.y + 13.7, wp.z - 8.2,  8191u)
-    );
+    if (gooMask > 0.005 && veinDistFade > 0.01) {
+      let oozeT = u.cameraLocal.w * max(0.18, in.effColorBAndOoze.w);
 
-    // 2-octave vascular field normalized by surface-tangent gradient (constant width, zero saddle/grazing blobs)
-    let q1 = pRot * 0.175 + warpV * 0.64 + vec3<f32>(0.0, oozeT * 0.09, 0.0);
-    let v1a = noise3DGrad(q1.x, q1.y, q1.z, 3793u);
-    let v1b = noise3DGrad(q1.x * 2.13 + 5.2, q1.y * 2.13 - 3.7, q1.z * 2.13 + 8.1, 6197u);
-    let f1 = v1a.x + v1b.x * 0.34;
-    let g1 = v1a.yzw + v1b.yzw * (0.34 * 2.13);
-    let g1Len = max(length(g1), 1e-4);
-    let g1Tan = g1 - nRot * dot(g1, nRot);
-    let g1TanLen = length(g1Tan);
-    let slice1 = smoothstep(0.20, 0.56, g1TanLen / g1Len) * smoothstep(0.28, 0.72, g1TanLen);
-    let d1 = abs(f1) / max(g1TanLen, 0.34);
+      // Non-axial rotation + single-tap 3D gradient warp (replaces 3 noise3D lookups with 1)
+      let pRot = rotNonAxial(matPos);
+      let nRot = rotNonAxial(nrm);
+      let wp = pRot * 0.072;
+      let warpVG = noise3DGrad(wp.x, wp.y, wp.z, 2311u);
+      let warpV = clamp(warpVG.yzw * 0.55, vec3<f32>(-1.0), vec3<f32>(1.0));
 
-    let clusterMask = smoothstep(-0.28, 0.40, patchN + (1.0 - cragCavity) * 0.28 + warpV.x * 0.22);
-    let widthScale = 0.78 + 0.52 * clusterMask;
-    let pxMeters = dist * (1.35 / max(u.screenParams.y, 480.0));
-    let aa1 = pxMeters * 0.19;
-    let coreW1 = 0.030 * widthScale;
-    let haloW1 = 0.110 * widthScale;
-    let core1 = (1.0 - smoothstep(coreW1 * 0.30, coreW1 + aa1 * 1.7, d1)) * (coreW1 / (coreW1 + aa1 * 1.7)) * slice1;
-    let halo1 = (1.0 - smoothstep(coreW1 * 0.50, haloW1 + aa1 * 2.4, d1)) * (haloW1 / (haloW1 + aa1 * 2.4)) * slice1;
+      // Distance-LOD vascular field normalized by surface-tangent gradient (constant width, zero grazing blobs)
+      let q1 = pRot * 0.175 + warpV * 0.64 + vec3<f32>(0.0, oozeT * 0.09, 0.0);
+      let v1a = noise3DGrad(q1.x, q1.y, q1.z, 3793u);
+      var f1 = v1a.x;
+      var g1 = v1a.yzw;
+      let v1bFade = 1.0 - smoothstep(95.0, 155.0, dist);
+      if (v1bFade > 0.01) {
+        let v1b = noise3DGrad(q1.x * 2.13 + 5.2, q1.y * 2.13 - 3.7, q1.z * 2.13 + 8.1, 6197u);
+        let bW = 0.34 * v1bFade;
+        f1 = f1 + v1b.x * bW;
+        g1 = g1 + v1b.yzw * (bW * 2.13);
+      }
+      let g1Len = max(length(g1), 1e-4);
+      let g1Tan = g1 - nRot * dot(g1, nRot);
+      let g1TanLen = length(g1Tan);
+      let slice1 = smoothstep(0.20, 0.56, g1TanLen / g1Len) * smoothstep(0.28, 0.72, g1TanLen);
+      let d1 = abs(f1) / max(g1TanLen, 0.34);
 
-    // Fine branching secondary capillaries clustered near primary vessels & crevices (distance-culled)
-    var capCore: f32 = 0.0;
-    var capHalo: f32 = 0.0;
-    let capFade = 1.0 - smoothstep(48.0, 98.0, dist);
-    if (capFade > 0.01) {
-      let pRot2 = vec3<f32>(pRot.z, -pRot.x, pRot.y);
-      let nRot2 = vec3<f32>(nRot.z, -nRot.x, nRot.y);
-      let q2 = pRot2 * 0.38 + warpV.yzx * 0.88 + vec3<f32>(0.0, oozeT * 0.13, 0.0);
-      let v2G = noise3DGrad(q2.x, q2.y, q2.z, 7351u);
-      let g2Len = max(length(v2G.yzw), 1e-4);
-      let g2Tan = v2G.yzw - nRot2 * dot(v2G.yzw, nRot2);
-      let g2TanLen = length(g2Tan);
-      let slice2 = smoothstep(0.22, 0.58, g2TanLen / g2Len) * smoothstep(0.26, 0.68, g2TanLen);
-      let d2 = abs(v2G.x) / max(g2TanLen, 0.34);
-      let aa2 = pxMeters * 0.40;
-      let coreW2 = 0.024;
-      let haloW2 = 0.072;
-      let branchZone = (1.0 - smoothstep(0.02, 0.36, d1)) * 0.80 + (1.0 - cragCavity) * 0.30;
-      let capGate = clamp(branchZone, 0.0, 1.0) * slice2 * capFade;
-      capCore = (1.0 - smoothstep(coreW2 * 0.30, coreW2 + aa2 * 1.7, d2)) * (coreW2 / (coreW2 + aa2 * 1.7)) * capGate;
-      capHalo = (1.0 - smoothstep(coreW2 * 0.50, haloW2 + aa2 * 2.4, d2)) * (haloW2 / (haloW2 + aa2 * 2.4)) * capGate;
+      let clusterMask = smoothstep(-0.28, 0.40, patchN + (1.0 - cragCavity) * 0.28 + warpV.x * 0.22);
+      let widthScale = 0.78 + 0.52 * clusterMask;
+      let pxMeters = dist * (1.35 / max(u.screenParams.y, 480.0));
+      let aa1 = pxMeters * 0.19;
+      let coreW1 = 0.030 * widthScale;
+      let haloW1 = 0.110 * widthScale;
+      let core1 = (1.0 - smoothstep(coreW1 * 0.30, coreW1 + aa1 * 1.7, d1)) * (coreW1 / (coreW1 + aa1 * 1.7)) * slice1;
+      let halo1 = (1.0 - smoothstep(coreW1 * 0.50, haloW1 + aa1 * 2.4, d1)) * (haloW1 / (haloW1 + aa1 * 2.4)) * slice1;
+
+      // Fine branching secondary capillaries clustered near primary vessels & crevices (distance-culled)
+      var capCore: f32 = 0.0;
+      var capHalo: f32 = 0.0;
+      let capFade = 1.0 - smoothstep(48.0, 98.0, dist);
+      if (capFade > 0.01) {
+        let pRot2 = vec3<f32>(pRot.z, -pRot.x, pRot.y);
+        let nRot2 = vec3<f32>(nRot.z, -nRot.x, nRot.y);
+        let q2 = pRot2 * 0.38 + warpV.yzx * 0.88 + vec3<f32>(0.0, oozeT * 0.13, 0.0);
+        let v2G = noise3DGrad(q2.x, q2.y, q2.z, 7351u);
+        let g2Len = max(length(v2G.yzw), 1e-4);
+        let g2Tan = v2G.yzw - nRot2 * dot(v2G.yzw, nRot2);
+        let g2TanLen = length(g2Tan);
+        let slice2 = smoothstep(0.22, 0.58, g2TanLen / g2Len) * smoothstep(0.26, 0.68, g2TanLen);
+        let d2 = abs(v2G.x) / max(g2TanLen, 0.34);
+        let aa2 = pxMeters * 0.40;
+        let coreW2 = 0.024;
+        let haloW2 = 0.072;
+        let branchZone = (1.0 - smoothstep(0.02, 0.36, d1)) * 0.80 + (1.0 - cragCavity) * 0.30;
+        let capGate = clamp(branchZone, 0.0, 1.0) * slice2 * capFade;
+        capCore = (1.0 - smoothstep(coreW2 * 0.30, coreW2 + aa2 * 1.7, d2)) * (coreW2 / (coreW2 + aa2 * 1.7)) * capGate;
+        capHalo = (1.0 - smoothstep(coreW2 * 0.50, haloW2 + aa2 * 2.4, d2)) * (haloW2 / (haloW2 + aa2 * 2.4)) * capGate;
+      }
+
+      let veinVis = (0.38 + 0.62 * clusterMask) * veinDistFade;
+      let veinCore = min(1.0, (core1 + capCore * 0.62) * veinVis);
+      veinHalo = min(1.0, (halo1 * 0.62 + capHalo * 0.38) * veinVis);
+
+      // Peristaltic bioluminescent pulse traveling organically along the warped vascular coordinates
+      let wavePhase = u.cameraLocal.w * 2.1 - (q1.x * 1.4 + q1.z * 1.1 - q1.y * 0.9) * 1.8;
+      let pulse = 0.65 + 0.35 * (0.5 + 0.5 * sin(wavePhase));
+      let dayNightScale = mix(0.98, 1.40, cel.env.z);
+
+      let emBase = in.effEmissiveAndStr.rgb;
+      let emHaloCol = emBase * vec3<f32>(0.30, 0.80, 0.48);
+      let emCoreCol = mix(emBase, vec3<f32>(0.88, 1.00, 0.64), veinCore * 0.34);
+      let veinGlow = emHaloCol * (veinHalo * 0.52) + emCoreCol * (veinCore * 1.12);
+      effEmissive = effEmissive + veinGlow * (gooMask * in.effEmissiveAndStr.w * pulse * dayNightScale);
     }
 
-    let veinVis = 0.38 + 0.62 * clusterMask;
-    let veinCore = min(1.0, (core1 + capCore * 0.62) * veinVis);
-    let veinHalo = min(1.0, (halo1 * 0.62 + capHalo * 0.38) * veinVis);
-
-    // Peristaltic bioluminescent pulse traveling organically along the warped vascular coordinates
-    let wavePhase = u.cameraLocal.w * 2.1 - (q1.x * 1.4 + q1.z * 1.1 - q1.y * 0.9) * 1.8;
-    let pulse = 0.65 + 0.35 * (0.5 + 0.5 * sin(wavePhase));
-    let dayNightScale = mix(0.98, 1.40, cel.env.z);
-
-    let gooAlbedo = mix(in.effColorAAndRough.rgb, in.effColorBAndOoze.rgb, smoothstep(-0.35, 0.45, patchN));
     // Darken the wet membrane slightly along the vascular sheath for natural organic depth in daylight
     let gooShaded = gooAlbedo * (1.0 - veinHalo * 0.40);
     albedo = mix(albedo, gooShaded, gooMask * 0.92);
     effRoughness = mix(effRoughness, 0.10, gooMask * 0.95);
-
-    let emBase = in.effEmissiveAndStr.rgb;
-    let emHaloCol = emBase * vec3<f32>(0.30, 0.80, 0.48);
-    let emCoreCol = mix(emBase, vec3<f32>(0.88, 1.00, 0.64), veinCore * 0.34);
-    let veinGlow = emHaloCol * (veinHalo * 0.52) + emCoreCol * (veinCore * 1.12);
-    effEmissive = effEmissive + veinGlow * (gooMask * in.effEmissiveAndStr.w * pulse * dayNightScale);
   }
 
   // Mode 3: Grav-Shear / Voltaic ionized crevice seams + optional rain-slick sheen
   if (seamW > 0.01) {
-    let pRotS = rotNonAxial(matPos);
-    let nRotS = rotNonAxial(nrm);
-    let swp = pRotS * 0.095;
-    let sWarp = vec3<f32>(
-      noise3D(swp.x,       swp.y,       swp.z,       4129u),
-      noise3D(swp.x + 9.4, swp.y - 6.2, swp.z + 3.8, 6733u),
-      noise3D(swp.x - 5.1, swp.y + 8.7, swp.z - 7.3, 8821u)
-    );
-    let qs = pRotS * 0.22 + sWarp * 0.58;
-    let s1a = noise3DGrad(qs.x, qs.y, qs.z, 9277u);
-    let s1b = noise3DGrad(qs.x * 2.25 - 4.1, qs.y * 2.25 + 6.3, qs.z * 2.25 - 2.9, 5417u);
-    let fs = s1a.x + s1b.x * 0.30;
-    let gs = s1a.yzw + s1b.yzw * (0.30 * 2.25);
-    let sgLen = max(length(gs), 1e-4);
-    let sgTan = gs - nRotS * dot(gs, nRotS);
-    let sgTanLen = length(sgTan);
-    let sSlice = smoothstep(0.20, 0.56, sgTanLen / sgLen) * smoothstep(0.26, 0.70, sgTanLen);
-    let ds = abs(fs) / max(sgTanLen, 0.32);
-    let aaS = dist * (1.35 / max(u.screenParams.y, 480.0)) * 0.24;
-    let seamCore = (1.0 - smoothstep(0.008, 0.028 + aaS * 1.7, ds)) * (0.028 / (0.028 + aaS * 1.7));
-    let seamHalo = (1.0 - smoothstep(0.016, 0.082 + aaS * 2.4, ds)) * (0.082 / (0.082 + aaS * 2.4));
-    let seamLine = (seamCore * 1.18 + seamHalo * 0.38) * sSlice * (1.0 - cragCavity * 0.48);
-    let snapElec = floor(u.cameraLocal.w * 14.0);
-    let elecCrackle = 0.72 + 0.28 * sin(u.cameraLocal.w * 4.2 + qs.y * 1.8 + qs.x * 1.3)
-      + 0.35 * u.effectElectric.w * pow(max(1e-5, 0.5 + 0.5 * sin(snapElec * 7.1 + qs.x * 5.2 - qs.z * 4.7)), 6.0);
-    let elecSurge = 1.0 + u.effectWindAndFlash.w * 2.35;
-    let seamCol = mix(in.effEmissiveAndStr.rgb, vec3<f32>(0.85, 0.96, 1.00), clamp(u.effectWindAndFlash.w * 0.75 + seamCore * 0.30, 0.0, 0.85));
-    effEmissive = effEmissive + seamCol * (seamLine * seamW * in.effEmissiveAndStr.w * elecCrackle * elecSurge);
+    let seamDistFade = 1.0 - smoothstep(200.0, 275.0, dist);
+    if (seamDistFade > 0.01) {
+      let pRotS = rotNonAxial(matPos);
+      let nRotS = rotNonAxial(nrm);
+      let swp = pRotS * 0.095;
+      let sWarpG = noise3DGrad(swp.x, swp.y, swp.z, 4129u);
+      let sWarp = clamp(sWarpG.yzw * 0.55, vec3<f32>(-1.0), vec3<f32>(1.0));
+      let qs = pRotS * 0.22 + sWarp * 0.58;
+      let s1a = noise3DGrad(qs.x, qs.y, qs.z, 9277u);
+      var fs = s1a.x;
+      var gs = s1a.yzw;
+      let s1bFade = 1.0 - smoothstep(95.0, 155.0, dist);
+      if (s1bFade > 0.01) {
+        let s1b = noise3DGrad(qs.x * 2.25 - 4.1, qs.y * 2.25 + 6.3, qs.z * 2.25 - 2.9, 5417u);
+        let sbW = 0.30 * s1bFade;
+        fs = fs + s1b.x * sbW;
+        gs = gs + s1b.yzw * (sbW * 2.25);
+      }
+      let sgLen = max(length(gs), 1e-4);
+      let sgTan = gs - nRotS * dot(gs, nRotS);
+      let sgTanLen = length(sgTan);
+      let sSlice = smoothstep(0.20, 0.56, sgTanLen / sgLen) * smoothstep(0.26, 0.70, sgTanLen);
+      let ds = abs(fs) / max(sgTanLen, 0.32);
+      let aaS = dist * (1.35 / max(u.screenParams.y, 480.0)) * 0.24;
+      let seamCore = (1.0 - smoothstep(0.008, 0.028 + aaS * 1.7, ds)) * (0.028 / (0.028 + aaS * 1.7));
+      let seamHalo = (1.0 - smoothstep(0.016, 0.082 + aaS * 2.4, ds)) * (0.082 / (0.082 + aaS * 2.4));
+      let seamLine = (seamCore * 1.18 + seamHalo * 0.38) * sSlice * (1.0 - cragCavity * 0.48) * seamDistFade;
+      let snapElec = floor(u.cameraLocal.w * 14.0);
+      let elecCrackle = 0.72 + 0.28 * sin(u.cameraLocal.w * 4.2 + qs.y * 1.8 + qs.x * 1.3)
+        + 0.35 * u.effectElectric.w * pow(max(1e-5, 0.5 + 0.5 * sin(snapElec * 7.1 + qs.x * 5.2 - qs.z * 4.7)), 6.0);
+      let elecSurge = 1.0 + u.effectWindAndFlash.w * 2.35;
+      let seamCol = mix(in.effEmissiveAndStr.rgb, vec3<f32>(0.85, 0.96, 1.00), clamp(u.effectWindAndFlash.w * 0.75 + seamCore * 0.30, 0.0, 0.85));
+      effEmissive = effEmissive + seamCol * (seamLine * seamW * in.effEmissiveAndStr.w * elecCrackle * elecSurge);
+    }
     if (in.effColorAAndRough.w >= 0.0) {
       effRoughness = mix(effRoughness, in.effColorAAndRough.w, seamW * exposed * 0.78);
     }
@@ -13206,6 +13323,7 @@ struct VSOut {
   @location(2) color: vec3<f32>,
   @location(3) glowInfo: vec4<f32>, // x = glowMask, y = glowStrength, z = height/rootShade (0..1), w = ditherAlpha
   @location(4) worldY: f32,
+  @location(5) emissiveTint: vec3<f32>,
 };
 
 struct InstTransform {
@@ -13523,6 +13641,8 @@ fn vs_main(v: VSIn, @builtin(instance_index) instIdx: u32) -> VSOut {
   let tr = evalInstanceTransform(v, instIdx, false);
   let worldY = tr.relPos.y + f32(u.originChunk.y) * CHUNK_WORLD_SIZE;
   let rootShade = clamp(abs(v.pos.y) * 0.55 + 0.28, 0.22, 1.0);
+  let flashSurge = select(1.0, 1.0 + u.effectWindAndFlash.w * 0.95, tr.glow > 2.6);
+  let vividTint = pow(max(tr.color, vec3<f32>(0.02)), vec3<f32>(1.15));
 
   var out: VSOut;
   out.clipPos = u.viewProj * vec4<f32>(tr.relPos, 1.0);
@@ -13531,6 +13651,7 @@ fn vs_main(v: VSIn, @builtin(instance_index) instIdx: u32) -> VSOut {
   out.color = tr.color;
   out.glowInfo = vec4<f32>(v.glowAnim.x, tr.glow, rootShade, tr.ditherAlpha);
   out.worldY = worldY;
+  out.emissiveTint = vividTint * (min(tr.glow, 6.0) * 0.62 * flashSurge);
   return out;
 }
 
@@ -13585,11 +13706,13 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
   let sunDir = u.sunDir.xyz;
   let shadow = sampleInstShadow(in.relPos, nrm, dist);
   let wrap = max(0.0, (dot(nrm, sunDir) + 0.38) / 1.38);
-  let backlit = pow(max(1e-5, dot(viewDir, sunDir)), 3.2) * 0.34;
-
-  // Crisp specular glint on crystal facets & glossy alien caps (occluded in shadow!)
-  let halfVec = normalize(sunDir - viewDir);
-  let spec = pow(max(1e-5, dot(nrm, halfVec)), 44.0) * 0.58 * shadow;
+  var backlit: f32 = 0.0;
+  var spec: f32 = 0.0;
+  if (shadow > 0.005) {
+    backlit = pow(max(1e-5, dot(viewDir, sunDir)), 3.2) * 0.34;
+    let halfVec = normalize(sunDir - viewDir);
+    spec = pow(max(1e-5, dot(nrm, halfVec)), 44.0) * 0.58 * shadow;
+  }
 
   // Soft translucent rim light gives sky-rays, jellyfish & flora dimensional silhouettes from below
   let fresnel = pow(max(1e-5, 1.0 - abs(dot(nrm, -viewDir))), 2.8);
@@ -13644,11 +13767,8 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
   let glowMask = pow(max(1e-5, in.glowInfo.x), 2.15);
   let pulse = 0.86 + 0.14 * sin(u.cameraLocal.w * 2.0 + in.relPos.x * 0.22);
   let nightLift = 1.0 + cel.env.z * 0.30;
-  let flashSurge = select(1.0, 1.0 + u.effectWindAndFlash.w * 0.95, in.glowInfo.y > 2.6);
-  let glowIntensity = min(in.glowInfo.y, 6.0) * 0.62 * nightLift * flashSurge;
-  let vividTint = pow(max(in.color, vec3<f32>(0.02)), vec3<f32>(1.15));
   let hotCore = select(vec3<f32>(0.0), vec3<f32>(0.92, 0.96, 1.00) * ((in.glowInfo.y - 3.6) * 0.65), in.glowInfo.y > 3.6);
-  let emissive = (vividTint * glowIntensity + hotCore) * (glowMask * pulse);
+  let emissive = (in.emissiveTint * nightLift + hotCore) * (glowMask * pulse);
 
   let instEnd = max(u.farInstanceParams.x, u.fogParams.y);
   let horizonDiss = evalHorizonDissolve(dist, u.fogParams.x, instEnd);
@@ -14113,13 +14233,15 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
 
   // Upper-atmosphere alien nebula band & crisp circular pinpoint stars
   // Evaluated in celestial space (celDir) so stars & nebula rotate rigidly with the sky!
+  // Skip expensive 3-octave fbm3D & star hashing during bright daylight when invisible against sky scatter.
   let starElevMask = mix(smoothstep(0.24, 0.68, dir.y), smoothstep(0.01, 0.26, dir.y), nightVis);
   let sunGlareSuppression = 1.0 - smoothstep(0.45, 0.92, maxSunDot);
+  let spaceGate = smoothstep(0.015, 0.14, max(nightVis, twilight * 0.65));
   var starGlow = vec3<f32>(0.0);
-  if (starElevMask > 0.001) {
+  if (starElevMask > 0.001 && spaceGate > 0.001) {
     let neb = fbm3D(celDir.x * 2.6, celDir.y * 2.6, celDir.z * 2.6, u.worldParams.x ^ 0x55AAu, 3);
     let nebSoft = smoothstep(0.06, 0.58, neb);
-    let nebBand = nebSoft * nebSoft * starElevMask * mix(0.02, 0.045, nightVis) * sunGlareSuppression;
+    let nebBand = nebSoft * nebSoft * starElevMask * mix(0.02, 0.045, nightVis) * sunGlareSuppression * spaceGate;
     let nebCol = mix(
       mix(u.skyHorizon.rgb, vec3<f32>(0.62, 0.44, 0.92), 0.5),
       vec3<f32>(0.36, 0.52, 0.92),
@@ -14127,7 +14249,7 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
     );
     baseSky = baseSky + nebCol * nebBand;
 
-    let starIntensity = mix(0.04, 2.25, pow(nightVis, 0.72)) * sunGlareSuppression;
+    let starIntensity = mix(0.04, 2.25, pow(max(1e-5, nightVis), 0.72)) * sunGlareSuppression * spaceGate;
     if (starIntensity > 0.01) {
       let brightStars = evalStarLayer(celDir, 190.0, 0.968, u.worldParams.x ^ 0x9911u, u.cameraLocal.w);
       starGlow = brightStars * (starIntensity * starElevMask);
@@ -14749,6 +14871,7 @@ struct PostParams {
 @group(0) @binding(4) var depthTex: texture_depth_2d;
 @group(0) @binding(5) var linSampler: sampler;
 @group(0) @binding(6) var<uniform> distEff: DistantEffectsUniforms;
+@group(0) @binding(7) var volTex: texture_2d<f32>;
 
 struct PostVSOut {
   @builtin(position) pos: vec4<f32>,
@@ -14781,31 +14904,27 @@ fn fs_bright(in: PostVSOut) -> @location(0) vec4<f32> {
   return vec4<f32>(min(outCol, vec3<f32>(6.0)), 1.0);
 }
 
-// Pass B: Separable 9-tap Gaussian blur
+// Pass B: Separable 5-tap hardware-bilinear Gaussian blur (exact equivalent of 9-tap kernel)
 @fragment
 fn fs_blur(in: PostVSOut) -> @location(0) vec4<f32> {
   let step = post.dirAndStep.xy;
-  let weights = array<f32, 5>(0.227027, 0.1945946, 0.1216216, 0.054054, 0.016216);
-  var acc = textureSample(srcTex, linSampler, in.uv).rgb * weights[0];
-  for (var i: i32 = 1; i < 5; i = i + 1) {
-    let off = step * f32(i);
-    acc = acc + textureSample(srcTex, linSampler, in.uv + off).rgb * weights[i];
-    acc = acc + textureSample(srcTex, linSampler, in.uv - off).rgb * weights[i];
-  }
+  let o1 = step * 1.3846154;
+  let o2 = step * 3.2307692;
+  var acc = textureSample(srcTex, linSampler, in.uv).rgb * 0.227027;
+  acc = acc + (textureSample(srcTex, linSampler, in.uv + o1).rgb + textureSample(srcTex, linSampler, in.uv - o1).rgb) * 0.3162162;
+  acc = acc + (textureSample(srcTex, linSampler, in.uv + o2).rgb + textureSample(srcTex, linSampler, in.uv - o2).rgb) * 0.0702703;
   return vec4<f32>(acc, 1.0);
 }
 
-// Pass B2: Half-res vertical Gaussian blur + half-res radial volumetric sun shafts (4x fewer depth taps!)
+// Pass B2: Quarter-res 5-tap bilinear vertical Gaussian blur + radial volumetric sun shafts
 @fragment
 fn fs_blur_and_shafts(in: PostVSOut) -> @location(0) vec4<f32> {
   let step = post.dirAndStep.xy;
-  let weights = array<f32, 5>(0.227027, 0.1945946, 0.1216216, 0.054054, 0.016216);
-  var acc = textureSample(srcTex, linSampler, in.uv).rgb * weights[0];
-  for (var i: i32 = 1; i < 5; i = i + 1) {
-    let off = step * f32(i);
-    acc = acc + textureSample(srcTex, linSampler, in.uv + off).rgb * weights[i];
-    acc = acc + textureSample(srcTex, linSampler, in.uv - off).rgb * weights[i];
-  }
+  let o1 = step * 1.3846154;
+  let o2 = step * 3.2307692;
+  var acc = textureSample(srcTex, linSampler, in.uv).rgb * 0.227027;
+  acc = acc + (textureSample(srcTex, linSampler, in.uv + o1).rgb + textureSample(srcTex, linSampler, in.uv - o1).rgb) * 0.3162162;
+  acc = acc + (textureSample(srcTex, linSampler, in.uv + o2).rgb + textureSample(srcTex, linSampler, in.uv - o2).rgb) * 0.0702703;
   var outLight = acc * u.sunTint.w;
 
   // Screen-space radial volumetric light shafts streaming past rock arches & spires
@@ -14849,75 +14968,62 @@ fn acesFilm(x: vec3<f32>) -> vec3<f32> {
   return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
-// Pass C: Final Composite (HDR scene + unified depth-aware volumetric distant phenomena + bloom/shafts + weather + ACES)
+// Pass B3: Half-resolution depth-aware 3D volumetric distant & approaching regional phenomena
+// Outputs vec4(premultipliedColorPlusEmit, backgroundTransmittance) at 4x fewer pixels than full-res.
 @fragment
-fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
-  var hdr = textureSample(srcTex, linSampler, in.uv).rgb;
-  let bloomAndShafts = textureSample(bloomTex, linSampler, in.uv).rgb;
-
+fn fs_distant_vol(in: PostVSOut) -> @location(0) vec4<f32> {
   let openAir = 1.0 - u.skyZenith.w * 0.85;
-  let dustEnv = u.effectSkyAndPost.w * openAir;
-  let elecEnv = u.effectElectric.w * openAir;
-  let flash = u.effectWindAndFlash.w * openAir;
   let distCount = min(u32(distEff.header.x + 0.5), MAX_DISTANT_EFFECTS);
+  if (distCount == 0u || openAir <= 0.02) {
+    return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+  }
+
+  let ndc = vec2<f32>(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
+  let pNear = u.invViewProj * vec4<f32>(ndc, 0.0, 1.0);
+  let pFar = u.invViewProj * vec4<f32>(ndc, 1.0, 1.0);
+  let viewDir = normalize(pFar.xyz / pFar.w - pNear.xyz / pNear.w);
+  if (viewDir.y <= -0.62 || viewDir.y >= 0.94) {
+    return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+  }
+
+  // Conservative 2x2 minimum depth prevents distant storms behind mountain ridges from bleeding over silhouettes
+  let depthDimsI = vec2<i32>(textureDimensions(depthTex));
+  let maxPx = depthDimsI - vec2<i32>(1, 1);
+  let basePx = clamp(vec2<i32>(floor(in.uv * vec2<f32>(depthDimsI) - vec2<f32>(0.5))), vec2<i32>(0, 0), maxPx);
+  let d00 = textureLoad(depthTex, basePx, 0);
+  let d10 = textureLoad(depthTex, min(basePx + vec2<i32>(1, 0), maxPx), 0);
+  let d01 = textureLoad(depthTex, min(basePx + vec2<i32>(0, 1), maxPx), 0);
+  let d11 = textureLoad(depthTex, min(basePx + vec2<i32>(1, 1), maxPx), 0);
+  let sceneDepth = min(min(d00, d10), min(d01, d11));
+  let isSky = sceneDepth >= 0.999997;
+  var sceneDist: f32 = u.screenParams.w;
+  if (!isSky) {
+    let pScene = u.invViewProj * vec4<f32>(ndc, sceneDepth, 1.0);
+    sceneDist = length(pScene.xyz / pScene.w - u.cameraLocal.xyz);
+  }
+
+  let camWorldY = u.cameraLocal.y + f32(u.originChunk.y) * CHUNK_WORLD_SIZE;
+  var effDist: f32 = select(sceneDist, 1e6, isSky);
+  if (isSky && camWorldY > SEA_LEVEL + 0.5 && viewDir.y < -0.002) {
+    let tWater = (SEA_LEVEL - camWorldY) / viewDir.y;
+    effDist = min(effDist, tWater);
+  }
+
+  let dustEnv = u.effectSkyAndPost.w * openAir;
   let baseFogEnd = max(u.fogParams.y, 120.0);
   let farHorizonEnd = max(u.skyHorizon.w, baseFogEnd * 2.0);
   let effFarEnd = min(max(distEff.header.w, 600.0), farHorizonEnd * 0.96);
   let t = u.cameraLocal.w;
-  var fgStormOcc: f32 = 0.0;
 
-  if (distCount > 0u || dustEnv > 0.01 || elecEnv > 0.01 || flash > 0.01) {
-    let ndc = vec2<f32>(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
-    let pNear = u.invViewProj * vec4<f32>(ndc, 0.0, 1.0);
-    let pFar = u.invViewProj * vec4<f32>(ndc, 1.0, 1.0);
-    let viewDir = normalize(pFar.xyz / pFar.w - pNear.xyz / pNear.w);
+  let skyReveal = select(evalFarHorizonDissolve(effDist, farHorizonEnd), 1.0, isSky && effDist > farHorizonEnd * 0.85);
+  let depthFeather = max(24.0, min(effDist * 0.04, 160.0));
+  // O(1) CPU-precomputed minimum edge distance skips foreground terrain pixels when all effects lie behind terrain
+  let hasApproaching = (effDist + depthFeather > u.farInstanceParams.w);
 
-    let depthDims = vec2<f32>(textureDimensions(depthTex));
-    let px = vec2<i32>(clamp(in.uv * depthDims, vec2<f32>(0.0), depthDims - vec2<f32>(1.0)));
-    let sceneDepth = textureLoad(depthTex, px, 0);
-    let isSky = sceneDepth >= 0.999997;
-    var sceneDist: f32 = u.screenParams.w;
-    if (!isSky) {
-      let pScene = u.invViewProj * vec4<f32>(ndc, sceneDepth, 1.0);
-      sceneDist = length(pScene.xyz / pScene.w - u.cameraLocal.xyz);
-    }
+  var outRgb = vec3<f32>(0.0);
+  var outTrans: f32 = 1.0;
 
-    let camWorldY = u.cameraLocal.y + f32(u.originChunk.y) * CHUNK_WORLD_SIZE;
-    // Bound ocean-horizon sky pixels by the analytic water plane so distant storms never paint over foreground ocean
-    var effDist: f32 = select(sceneDist, 1e6, isSky);
-    if (isSky && camWorldY > SEA_LEVEL + 0.5 && viewDir.y < -0.002) {
-      let tWater = (SEA_LEVEL - camWorldY) / viewDir.y;
-      effDist = min(effDist, tWater);
-    }
-
-    // Distant clipmap writes real depth out to farHorizonEnd: solid multi-kilometer mountain ranges
-    // now genuinely occlude storms behind them, only revealing behind-terrain storms at the far sky dissolve rim.
-    let skyReveal = select(evalFarHorizonDissolve(effDist, farHorizonEnd), 1.0, isSky && effDist > farHorizonEnd * 0.85);
-    let depthFeather = max(24.0, min(effDist * 0.04, 160.0));
-
-    var hasApproaching = false;
-    if (distCount > 0u && openAir > 0.02 && skyReveal <= 0.003) {
-      for (var di: u32 = 0u; di < distCount; di = di + 1u) {
-        let it = distEff.items[di];
-        if (it.state.z >= 0.88) { continue; }
-        let cXZ = it.posRadType.xy;
-        let rad = max(it.posRadType.z, 1.0);
-        let hDir = vec2<f32>(it.state.x, it.state.y);
-        let hPerp = vec2<f32>(-hDir.y, hDir.x);
-        let asp = max(1.0, it.visual.z);
-        let qE = length(vec2<f32>(dot(-cXZ, hDir), dot(-cXZ, hPerp) * asp) / rad);
-        let edgeD = select((1.0 - 1.0 / max(qE, 1e-4)) * length(cXZ), 0.0, qE <= 1.0);
-        if (edgeD < effDist + depthFeather) {
-          hasApproaching = true;
-          break;
-        }
-      }
-    }
-
-    // Unified Depth-Aware 3D Volumetric Distant & Approaching Regional Phenomena
-    // Sculpted in normalized local 3D (ex, h, ez) space with soft outer radial falloff,
-    // directional volumetric self-shadowing, and real multi-kilometer mountain occlusion.
-    if (distCount > 0u && openAir > 0.02 && (skyReveal > 0.003 || hasApproaching) && viewDir.y > -0.62 && viewDir.y < 0.94) {
+  if (skyReveal > 0.003 || hasApproaching) {
       let daylight = distEff.header.y;
       let nightVis = distEff.header.z;
       let litScale = 0.14 + 0.86 * daylight;
@@ -15306,22 +15412,59 @@ fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
           }
         }
 
-        // Composite this distant phenomenon cleanly onto hdr (with soft emissive self-compression preventing neon blowout)
+        // Accumulate premultiplied distant phenomenon color + background transmittance
         let softEmit = vec3<f32>(1.0) - exp(-accumEmit * baseVis * 1.15);
         let rawAlpha = 1.0 - trans;
         let effAlpha = clamp(rawAlpha * baseVis, 0.0, 0.94);
         let colScale = select(baseVis, effAlpha / max(rawAlpha, 1e-4), rawAlpha > 1e-4);
-        hdr = hdr * (1.0 - effAlpha) + accumCol * colScale + softEmit * 0.92;
-        fgStormOcc = clamp(fgStormOcc + nearOccAcc * baseVis, 0.0, 0.92);
+        outRgb = outRgb * (1.0 - effAlpha) + accumCol * colScale + softEmit * 0.92;
+        outTrans = outTrans * (1.0 - effAlpha);
       }
     }
 
-    // Add scene bloom & volumetric sun shafts after distant sky phenomena so foreground bioluminescent
-    // flora/crystals bloom cleanly over distant storms, while approaching foreground storms dim shafts behind them.
-    hdr = hdr + bloomAndShafts * (1.0 - fgStormOcc * 0.75);
+  return vec4<f32>(outRgb, outTrans);
+}
+
+// Pass C: Final Composite (HDR scene + half-res distant volumetrics + quarter-res bloom/shafts + local weather + ACES)
+@fragment
+fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
+  var hdr = textureSample(srcTex, linSampler, in.uv).rgb;
+  let bloomAndShafts = textureSample(bloomTex, linSampler, in.uv).rgb;
+
+  let openAir = 1.0 - u.skyZenith.w * 0.85;
+  let dustEnv = u.effectSkyAndPost.w * openAir;
+  let elecEnv = u.effectElectric.w * openAir;
+  let flash = u.effectWindAndFlash.w * openAir;
+  let t = u.cameraLocal.w;
+
+  var bloomDim: f32 = 1.0;
+  if (post.dirAndStep.z > 0.5) {
+    let vol = textureSample(volTex, linSampler, in.uv);
+    hdr = hdr * vol.a + vol.rgb;
+    if (u.farInstanceParams.w < u.fogParams.y) {
+      bloomDim = 1.0 - (1.0 - vol.a) * 0.55;
+    }
+  }
+  hdr = hdr + bloomAndShafts * bloomDim;
+
+  // Local foreground storm curtains / rain streaks / lightning glare (skipped completely on clear/calm frames)
+  if (dustEnv > 0.01 || elecEnv > 0.01 || flash > 0.01) {
+    let ndc = vec2<f32>(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
+    let pNear = u.invViewProj * vec4<f32>(ndc, 0.0, 1.0);
+    let pFar = u.invViewProj * vec4<f32>(ndc, 1.0, 1.0);
+    let viewDir = normalize(pFar.xyz / pFar.w - pNear.xyz / pNear.w);
+
+    let depthDims = vec2<f32>(textureDimensions(depthTex));
+    let px = vec2<i32>(clamp(in.uv * depthDims, vec2<f32>(0.0), depthDims - vec2<f32>(1.0)));
+    let sceneDepth = textureLoad(depthTex, px, 0);
+    let isSky = sceneDepth >= 0.999997;
+    var sceneDist: f32 = u.screenParams.w;
+    if (!isSky) {
+      let pScene = u.invViewProj * vec4<f32>(ndc, sceneDepth, 1.0);
+      sceneDist = length(pScene.xyz / pScene.w - u.cameraLocal.xyz);
+    }
 
     // Blowing sandstorm curtains & whipping sunlit grit sheets (thickens rapidly with depth)
-    // Uses rotated 3D view-direction coordinates so curtains wrap seamlessly 360 deg with no azimuth seam
     if (dustEnv > 0.01) {
       let depthMask = smoothstep(4.0, 68.0, sceneDist);
       let nearMask = smoothstep(2.5, 22.0, sceneDist);
@@ -15366,8 +15509,6 @@ fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
       }
       hdr = hdr + vec3<f32>(0.09, 0.12, 0.22) * (flash * 0.85) + vec3<f32>(0.55, 0.68, 1.25) * (flash * strikeGlare);
     }
-  } else {
-    hdr = hdr + bloomAndShafts;
   }
 
   // Subtle regional weather atmosphere vignette & peripheral veil (fades out inside caves)
@@ -16307,9 +16448,10 @@ class AlienWorldApp {
       layout: instMeshBGL,
       entries: [{ binding: 0, resource: { buffer: this.meshDrawUniformBuffer, size: 16 } }],
     });
+    const instShadowPL = dev.createPipelineLayout({ bindGroupLayouts: [instShadowGlobalBGL, instMeshBGL] });
     this.instShadowPipeline = dev.createRenderPipeline({
       label: 'instances-shadow-pipeline',
-      layout: dev.createPipelineLayout({ bindGroupLayouts: [instShadowGlobalBGL, instMeshBGL] }),
+      layout: instShadowPL,
       vertex: {
         module: instMod,
         entryPoint: 'vs_shadow',
@@ -16318,9 +16460,21 @@ class AlienWorldApp {
       primitive: { topology: 'triangle-list', cullMode: 'none' },
       depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' },
     });
+    this.instShadowCullPipeline = dev.createRenderPipeline({
+      label: 'instances-shadow-cull-pipeline',
+      layout: instShadowPL,
+      vertex: {
+        module: instMod,
+        entryPoint: 'vs_shadow',
+        buffers: instVertexLayout,
+      },
+      primitive: { topology: 'triangle-list', cullMode: 'back' },
+      depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' },
+    });
+    const instMainPL = dev.createPipelineLayout({ bindGroupLayouts: [this.instGlobalBGL, instMeshBGL] });
     this.instancesPipeline = dev.createRenderPipeline({
       label: 'instances-pipeline',
-      layout: dev.createPipelineLayout({ bindGroupLayouts: [this.instGlobalBGL, instMeshBGL] }),
+      layout: instMainPL,
       vertex: {
         module: instMod,
         entryPoint: 'vs_main',
@@ -16332,6 +16486,22 @@ class AlienWorldApp {
         targets: [{ format: 'rgba16float' }],
       },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' },
+    });
+    this.instancesCullPipeline = dev.createRenderPipeline({
+      label: 'instances-cull-pipeline',
+      layout: instMainPL,
+      vertex: {
+        module: instMod,
+        entryPoint: 'vs_main',
+        buffers: instVertexLayout,
+      },
+      fragment: {
+        module: instMod,
+        entryPoint: 'fs_main',
+        targets: [{ format: 'rgba16float' }],
+      },
+      primitive: { topology: 'triangle-list', cullMode: 'back' },
       depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' },
     });
 
@@ -16394,7 +16564,7 @@ class AlienWorldApp {
       depthStencil: { format: 'depth32float', depthWriteEnabled: false, depthCompare: 'less' },
     });
 
-    // 8. HDR Post-Processing Pipelines (Bright, BlurH, BlurV+HalfResShafts, Composite)
+    // 8. HDR Post-Processing Pipelines (Quarter-Res Bright/Blur/Shafts, Half-Res Distant Volumetrics, Full-Res Composite)
     const postMod = dev.createShaderModule({ label: 'post-mod', code: POST_WGSL });
     this.postBGL = dev.createBindGroupLayout({
       entries: [
@@ -16405,6 +16575,7 @@ class AlienWorldApp {
         { binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
         { binding: 5, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
         { binding: 6, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 7, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
       ],
     });
     const postPL = dev.createPipelineLayout({ bindGroupLayouts: [this.postBGL] });
@@ -16427,6 +16598,13 @@ class AlienWorldApp {
       layout: postPL,
       vertex: { module: postMod, entryPoint: 'vs_post' },
       fragment: { module: postMod, entryPoint: 'fs_blur_and_shafts', targets: [{ format: 'rgba16float' }] },
+      primitive: { topology: 'triangle-list' },
+    });
+    this.distantVolPipeline = dev.createRenderPipeline({
+      label: 'post-distant-vol',
+      layout: postPL,
+      vertex: { module: postMod, entryPoint: 'vs_post' },
+      fragment: { module: postMod, entryPoint: 'fs_distant_vol', targets: [{ format: 'rgba16float' }] },
       primitive: { topology: 'triangle-list' },
     });
     this.compositePipeline = dev.createRenderPipeline({
@@ -16577,6 +16755,7 @@ class AlienWorldApp {
     if (this.depthTex) this.depthTex.destroy();
     if (this.bloomATex) this.bloomATex.destroy();
     if (this.bloomBTex) this.bloomBTex.destroy();
+    if (this.distVolTex) this.distVolTex.destroy();
 
     this.hdrTex = this.device.createTexture({
       label: 'hdr-color',
@@ -16602,8 +16781,9 @@ class AlienWorldApp {
     });
     this.depthView = this.depthTex.createView();
 
-    this.bloomW = Math.max(160, Math.floor(w / 2));
-    this.bloomH = Math.max(100, Math.floor(h / 2));
+    // Quarter-res bloom & sun shafts (4x fewer pixels vs half-res, wider softer glow via 5-tap bilinear Gaussian)
+    this.bloomW = Math.max(96, Math.floor(w / 4));
+    this.bloomH = Math.max(60, Math.floor(h / 4));
     this.bloomATex = this.device.createTexture({
       label: 'bloom-a',
       size: [this.bloomW, this.bloomH],
@@ -16620,6 +16800,17 @@ class AlienWorldApp {
     });
     this.bloomBView = this.bloomBTex.createView();
 
+    // Half-res distant volumetric phenomena target (4x fewer raymarching pixels with conservative 2x2 depth)
+    this.volW = Math.max(160, Math.floor(w / 2));
+    this.volH = Math.max(100, Math.floor(h / 2));
+    this.distVolTex = this.device.createTexture({
+      label: 'distant-vol-half',
+      size: [this.volW, this.volH],
+      format: 'rgba16float',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    this.distVolView = this.distVolTex.createView();
+
     // Post-processing bind groups (explicitly non-overlapping src/dst textures)
     this.postBrightBG = this.device.createBindGroup({
       layout: this.postBGL,
@@ -16631,6 +16822,7 @@ class AlienWorldApp {
         { binding: 4, resource: this.depthView },
         { binding: 5, resource: this.linearSampler },
         { binding: 6, resource: { buffer: this.distantEffectsUniformBuffer } },
+        { binding: 7, resource: this.dummyView },
       ],
     });
     this.postBlurHBG = this.device.createBindGroup({
@@ -16643,6 +16835,7 @@ class AlienWorldApp {
         { binding: 4, resource: this.depthView },
         { binding: 5, resource: this.linearSampler },
         { binding: 6, resource: { buffer: this.distantEffectsUniformBuffer } },
+        { binding: 7, resource: this.dummyView },
       ],
     });
     this.postBlurVBG = this.device.createBindGroup({
@@ -16655,6 +16848,20 @@ class AlienWorldApp {
         { binding: 4, resource: this.depthView },
         { binding: 5, resource: this.linearSampler },
         { binding: 6, resource: { buffer: this.distantEffectsUniformBuffer } },
+        { binding: 7, resource: this.dummyView },
+      ],
+    });
+    this.postDistVolBG = this.device.createBindGroup({
+      layout: this.postBGL,
+      entries: [
+        { binding: 0, resource: { buffer: this.globalUniformBuffer } },
+        { binding: 1, resource: { buffer: this.postUniformBuffer, size: 32 } },
+        { binding: 2, resource: this.dummyView },
+        { binding: 3, resource: this.dummyView },
+        { binding: 4, resource: this.depthView },
+        { binding: 5, resource: this.linearSampler },
+        { binding: 6, resource: { buffer: this.distantEffectsUniformBuffer } },
+        { binding: 7, resource: this.dummyView },
       ],
     });
     this.postCompositeBG = this.device.createBindGroup({
@@ -16667,6 +16874,7 @@ class AlienWorldApp {
         { binding: 4, resource: this.depthView },
         { binding: 5, resource: this.linearSampler },
         { binding: 6, resource: { buffer: this.distantEffectsUniformBuffer } },
+        { binding: 7, resource: this.distVolView },
       ],
     });
 
@@ -17659,6 +17867,23 @@ class AlienWorldApp {
     const hasMovingNearTerrain = distMeta.anyMovingNearTerrain || (effectBlend.movingW0 > 0.001);
     const fHorizLen = Math.hypot(forward[0], forward[2]) || 1.0;
 
+    // Precompute minimum distance from camera to any non-entered distant effect ellipse once on CPU
+    // (replaces a 24-iteration per-pixel approaching-effect loop in fs_distant_vol)
+    let minDistEffEdge = 1e9;
+    for (let i = 0; i < distantEffects.length; i++) {
+      const it = distantEffects[i];
+      if (it.localCellW >= 0.88) continue;
+      const rad = Math.max(it.radius, 1.0);
+      const asp = Math.max(1.0, it.aspectRatio);
+      const hPerpX = -it.dirZ;
+      const hPerpZ = it.dirX;
+      const along = (-it.relX * it.dirX - it.relZ * it.dirZ) / rad;
+      const across = ((-it.relX * hPerpX - it.relZ * hPerpZ) * asp) / rad;
+      const qE = Math.hypot(along, across);
+      const edgeD = qE <= 1.0 ? 0.0 : (1.0 - 1.0 / Math.max(qE, 1e-4)) * Math.hypot(it.relX, it.relZ);
+      if (edgeD < minDistEffEdge) minDistEffEdge = edgeD;
+    }
+
     const gf = this._globalF32;
     const gi = this._globalI32;
     const gu = this._globalU32;
@@ -17690,7 +17915,7 @@ class AlienWorldApp {
     gf[112] = instanceEnd;
     gf[113] = forward[0] / fHorizLen;
     gf[114] = forward[2] / fHorizLen;
-    gf[115] = 0.0;
+    gf[115] = minDistEffEdge;
     this.device.queue.writeBuffer(this.globalUniformBuffer, 0, this._globalCpu);
 
     packCelestialBuffer(celState, this._celestialF32, this._celestialU32);
@@ -17725,7 +17950,8 @@ class AlienWorldApp {
       originX, originY, originZ, frustumPlanes, camLocal, fogEnd, farHorizonEnd
     );
 
-    // 6c. GPU Instance Culling & Compaction (near 3D chunks + 2x forward-cone far tiles + dynamic entities/landmarks)
+    // 6c. GPU Instance Culling & Compaction (Part 1: near 3D chunks + dynamic entities/landmarks before shadow pass,
+    //     so shadowPass never launches vertex threads for distant far-scatter tiles!)
     const dynCount = this._uploadDynamicInstances(originX, originY, originZ);
     const activeCount = Math.min(512, instChunks.length);
     for (let i = 0; i < activeCount; i++) {
@@ -17774,23 +18000,20 @@ class AlienWorldApp {
 
     this.device.queue.writeBuffer(this.meshIndirectBuffer, 0, this._meshIndirectReset);
 
-    const cullPass = encoder.beginComputePass({ label: 'cull-instances-pass' });
-    if (activeCount > 0) {
-      cullPass.setPipeline(this.cullChunksPipeline);
-      cullPass.setBindGroup(0, this.cullBG);
-      cullPass.dispatchWorkgroups(Math.ceil(MAX_INSTANCES_PER_SLOT / 64), activeCount, 1);
+    if (activeCount > 0 || dynCount > 0) {
+      const cullPass = encoder.beginComputePass({ label: 'cull-near-instances-pass' });
+      if (activeCount > 0) {
+        cullPass.setPipeline(this.cullChunksPipeline);
+        cullPass.setBindGroup(0, this.cullBG);
+        cullPass.dispatchWorkgroups(Math.ceil(MAX_INSTANCES_PER_SLOT / 64), activeCount, 1);
+      }
+      if (dynCount > 0) {
+        cullPass.setPipeline(this.appendDynamicPipeline);
+        cullPass.setBindGroup(0, this.cullBG);
+        cullPass.dispatchWorkgroups(Math.ceil(dynCount / 64), 1, 1);
+      }
+      cullPass.end();
     }
-    if (farVisibleTiles > 0) {
-      cullPass.setPipeline(this.cullFarTilesPipeline);
-      cullPass.setBindGroup(0, this.farCullBG);
-      cullPass.dispatchWorkgroups(Math.ceil(MAX_FAR_INSTANCES_PER_TILE / 64), farVisibleTiles, 1);
-    }
-    if (dynCount > 0) {
-      cullPass.setPipeline(this.appendDynamicPipeline);
-      cullPass.setBindGroup(0, this.cullBG);
-      cullPass.dispatchWorkgroups(Math.ceil(dynCount / 64), 1, 1);
-    }
-    cullPass.end();
 
     // 7. Shadow Depth Pass (skipped automatically on moonless nights when no directional light is up)
     if (celState.shadowEnabled) {
@@ -17816,17 +18039,36 @@ class AlienWorldApp {
         }
       }
       // Cast crisp animated shadows from crystals, fungi, fronds, landmarks & flying creatures (skip tiny glowing dust motes & bolts)
-      shadowPass.setPipeline(this.instShadowPipeline);
+      // Grouped by backface culling (closed solid meshes vs double-sided fronds/wings) for minimal pipeline switches
       shadowPass.setBindGroup(0, this.instShadowGlobalBG);
+      shadowPass.setPipeline(this.instShadowCullPipeline);
       for (let m = 0; m < this.meshCount; m++) {
         const h = this.meshRegistry.list[m];
-        if (h.id === 'sporeMote' || h.id === 'dustWisp' || h.id === 'cinderEmber' || h.id === 'voltaicBolt') continue;
+        if (!h.cullBack || h.id === 'sporeMote' || h.id === 'dustWisp' || h.id === 'cinderEmber' || h.id === 'voltaicBolt') continue;
+        shadowPass.setBindGroup(1, this.instMeshBG, [m * UNIFORM_ALIGN]);
+        shadowPass.setVertexBuffer(0, h.vertexBuffer);
+        shadowPass.setIndexBuffer(h.indexBuffer, 'uint32');
+        shadowPass.drawIndexedIndirect(this.meshIndirectBuffer, m * 20);
+      }
+      shadowPass.setPipeline(this.instShadowPipeline);
+      for (let m = 0; m < this.meshCount; m++) {
+        const h = this.meshRegistry.list[m];
+        if (h.cullBack || h.id === 'sporeMote' || h.id === 'dustWisp' || h.id === 'cinderEmber' || h.id === 'voltaicBolt') continue;
         shadowPass.setBindGroup(1, this.instMeshBG, [m * UNIFORM_ALIGN]);
         shadowPass.setVertexBuffer(0, h.vertexBuffer);
         shadowPass.setIndexBuffer(h.indexBuffer, 'uint32');
         shadowPass.drawIndexedIndirect(this.meshIndirectBuffer, m * 20);
       }
       shadowPass.end();
+    }
+
+    // 7b. GPU Instance Culling Part 2: append 2x forward-cone far-scatter tiles AFTER shadowPass (zero far shadow work!)
+    if (farVisibleTiles > 0) {
+      const farCullPass = encoder.beginComputePass({ label: 'cull-far-tiles-pass' });
+      farCullPass.setPipeline(this.cullFarTilesPipeline);
+      farCullPass.setBindGroup(0, this.farCullBG);
+      farCullPass.dispatchWorkgroups(Math.ceil(MAX_FAR_INSTANCES_PER_TILE / 64), farVisibleTiles, 1);
+      farCullPass.end();
     }
 
     // 8. Main HDR Scene Pass (3D Surface Nets Terrain -> Unified Instances -> Alien Sky Dome)
@@ -17870,11 +18112,21 @@ class AlienWorldApp {
       }
     }
 
-    // 8b. Unified Instanced Flora, Crystals, Structures & Moving Creatures (only M draw calls!)
-    mainPass.setPipeline(this.instancesPipeline);
+    // 8b. Unified Instanced Flora, Crystals, Structures & Moving Creatures (backface-culled closed meshes first, then double-sided)
     mainPass.setBindGroup(0, this.instGlobalBG);
+    mainPass.setPipeline(this.instancesCullPipeline);
     for (let m = 0; m < this.meshCount; m++) {
       const h = this.meshRegistry.list[m];
+      if (!h.cullBack) continue;
+      mainPass.setBindGroup(1, this.instMeshBG, [m * UNIFORM_ALIGN]);
+      mainPass.setVertexBuffer(0, h.vertexBuffer);
+      mainPass.setIndexBuffer(h.indexBuffer, 'uint32');
+      mainPass.drawIndexedIndirect(this.meshIndirectBuffer, m * 20);
+    }
+    mainPass.setPipeline(this.instancesPipeline);
+    for (let m = 0; m < this.meshCount; m++) {
+      const h = this.meshRegistry.list[m];
+      if (h.cullBack) continue;
       mainPass.setBindGroup(1, this.instMeshBG, [m * UNIFORM_ALIGN]);
       mainPass.setVertexBuffer(0, h.vertexBuffer);
       mainPass.setIndexBuffer(h.indexBuffer, 'uint32');
@@ -17922,10 +18174,11 @@ class AlienWorldApp {
       waterPass.end();
     }
 
-    // 9. Post-Processing Passes (Bright -> BlurH -> BlurV+HalfResShafts -> Composite + ACES)
-    this._writePostUniforms(viewProj, camLocal, forward, preset.volumetricsSteps, celState);
+    // 9. Post-Processing Passes (Quarter-Res Bright/Blur/Shafts -> Half-Res Distant Volumetrics -> Full-Res Composite + ACES)
+    const renderDistVol = distantEffects.length > 0 && openAir > 0.02;
+    this._writePostUniforms(viewProj, camLocal, forward, preset.volumetricsSteps, celState, renderDistVol);
 
-    // 9a. Bright extraction
+    // 9a. Quarter-res bright extraction
     const brightPass = encoder.beginRenderPass({
       label: 'bloom-bright',
       colorAttachments: [{ view: this.bloomAView, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 1 } }],
@@ -17935,7 +18188,7 @@ class AlienWorldApp {
     brightPass.draw(3);
     brightPass.end();
 
-    // 9b. Horizontal Gaussian blur
+    // 9b. Quarter-res horizontal 5-tap bilinear Gaussian blur
     const blurHPass = encoder.beginRenderPass({
       label: 'bloom-blur-h',
       colorAttachments: [{ view: this.bloomBView, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 1 } }],
@@ -17945,7 +18198,7 @@ class AlienWorldApp {
     blurHPass.draw(3);
     blurHPass.end();
 
-    // 9c. Vertical Gaussian blur + half-res radial volumetric sun shafts (4x fewer depth taps)
+    // 9c. Quarter-res vertical 5-tap bilinear Gaussian blur + radial volumetric sun shafts
     const blurVPass = encoder.beginRenderPass({
       label: 'bloom-blur-v-shafts',
       colorAttachments: [{ view: this.bloomAView, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 1 } }],
@@ -17954,6 +18207,18 @@ class AlienWorldApp {
     blurVPass.setBindGroup(0, this.postBlurVBG, [2 * UNIFORM_ALIGN]);
     blurVPass.draw(3);
     blurVPass.end();
+
+    // 9c2. Half-res depth-aware distant volumetric storms/anomalies (skipped when none active or deep in cave)
+    if (renderDistVol) {
+      const distVolPass = encoder.beginRenderPass({
+        label: 'distant-vol-half',
+        colorAttachments: [{ view: this.distVolView, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 1 } }],
+      });
+      distVolPass.setPipeline(this.distantVolPipeline);
+      distVolPass.setBindGroup(0, this.postDistVolBG, [3 * UNIFORM_ALIGN]);
+      distVolPass.draw(3);
+      distVolPass.end();
+    }
 
     // 9d. Final Composite to Swapchain
     const swapView = this.context.getCurrentTexture().createView();
@@ -17978,7 +18243,7 @@ class AlienWorldApp {
 
   // Conservative water visibility probe: avoids full-res HDR copy & water pass over purely dry highlands
   _hasPotentialWaterInView(wx, wy, wz, forward, fogEnd, anyWaterChunk) {
-    if (anyWaterChunk || wy < SEA_LEVEL + 12.0 || this.caveEnclosureSmooth > 0.15) return true;
+    if (anyWaterChunk || wy < SEA_LEVEL + 6.0 || this.caveEnclosureSmooth > 0.15) return true;
     const fLen = Math.hypot(forward[0], forward[2]) || 1.0;
     const fx = forward[0] / fLen;
     const fz = forward[2] / fLen;
@@ -17989,7 +18254,7 @@ class AlienWorldApp {
     const midDist = farDist * 0.55;
 
     // Sample under camera + 6 forward frustum fan points out to horizon
-    if (evalMacroHeight(wx, wz, seed).height < SEA_LEVEL + 5.0) return true;
+    if (evalMacroHeight(wx, wz, seed).height < SEA_LEVEL + 2.5) return true;
     const probes = [
       [wx + fx * midDist, wz + fz * midDist],
       [wx + fx * farDist, wz + fz * farDist],
@@ -17999,14 +18264,14 @@ class AlienWorldApp {
       [wx + (fx * 0.64 - rx * 0.77) * farDist, wz + (fz * 0.64 - rz * 0.77) * farDist],
     ];
     for (let i = 0; i < probes.length; i++) {
-      if (evalMacroHeight(probes[i][0], probes[i][1], seed).height < SEA_LEVEL + 5.0) {
+      if (evalMacroHeight(probes[i][0], probes[i][1], seed).height < SEA_LEVEL + 2.5) {
         return true;
       }
     }
     return false;
   }
 
-  _writePostUniforms(viewProj, camLocal, forward, shaftSteps, celState) {
+  _writePostUniforms(viewProj, camLocal, forward, shaftSteps, celState, renderDistVol = false) {
     // Project active shaft-casting sun/moon direction into screen UV for volumetric god rays
     let sunU = 0.5, sunV = 0.5, sunVis = 0.0;
     const shaftDir = celState.shaftDir;
@@ -18031,14 +18296,14 @@ class AlienWorldApp {
     p[s0 + 0] = 0; p[s0 + 1] = 0; p[s0 + 2] = 1.38; p[s0 + 3] = 0;
 
     const s1 = (1 * UNIFORM_ALIGN) / 4;
-    p[s1 + 0] = 1.6 / this.bloomW; p[s1 + 1] = 0; p[s1 + 2] = 0; p[s1 + 3] = 1;
+    p[s1 + 0] = 1.15 / this.bloomW; p[s1 + 1] = 0; p[s1 + 2] = 0; p[s1 + 3] = 1;
 
     const s2 = (2 * UNIFORM_ALIGN) / 4;
-    p[s2 + 0] = 0; p[s2 + 1] = 1.6 / this.bloomH; p[s2 + 2] = 0; p[s2 + 3] = 2;
+    p[s2 + 0] = 0; p[s2 + 1] = 1.15 / this.bloomH; p[s2 + 2] = 0; p[s2 + 3] = 2;
     p[s2 + 4] = sunU; p[s2 + 5] = sunV; p[s2 + 6] = sunVis; p[s2 + 7] = shaftSteps;
 
     const s3 = (3 * UNIFORM_ALIGN) / 4;
-    p[s3 + 0] = 0; p[s3 + 1] = 0; p[s3 + 2] = 0; p[s3 + 3] = 3;
+    p[s3 + 0] = 0; p[s3 + 1] = 0; p[s3 + 2] = renderDistVol ? 1.0 : 0.0; p[s3 + 3] = 3;
 
     this.device.queue.writeBuffer(this.postUniformBuffer, 0, p);
   }

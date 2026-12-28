@@ -40,7 +40,8 @@ const ENTITY_MAP = new Map(REGISTERED_ENTITIES.map((e) => [e.id, e]));
 
 export function registerAllEntities(meshRegistry) {
   for (const ent of REGISTERED_ENTITIES) {
-    meshRegistry.register(ent.id, ent.ambientAnimMode, () => ent.buildMesh());
+    const cullBack = ent.id === 'sporeMote' || ent.id === 'cinderEmber';
+    meshRegistry.register(ent.id, ent.ambientAnimMode, () => ent.buildMesh(), { cullBack });
   }
 }
 

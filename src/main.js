@@ -579,9 +579,10 @@ class AlienWorldApp {
       layout: instMeshBGL,
       entries: [{ binding: 0, resource: { buffer: this.meshDrawUniformBuffer, size: 16 } }],
     });
+    const instShadowPL = dev.createPipelineLayout({ bindGroupLayouts: [instShadowGlobalBGL, instMeshBGL] });
     this.instShadowPipeline = dev.createRenderPipeline({
       label: 'instances-shadow-pipeline',
-      layout: dev.createPipelineLayout({ bindGroupLayouts: [instShadowGlobalBGL, instMeshBGL] }),
+      layout: instShadowPL,
       vertex: {
         module: instMod,
         entryPoint: 'vs_shadow',
@@ -590,9 +591,21 @@ class AlienWorldApp {
       primitive: { topology: 'triangle-list', cullMode: 'none' },
       depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' },
     });
+    this.instShadowCullPipeline = dev.createRenderPipeline({
+      label: 'instances-shadow-cull-pipeline',
+      layout: instShadowPL,
+      vertex: {
+        module: instMod,
+        entryPoint: 'vs_shadow',
+        buffers: instVertexLayout,
+      },
+      primitive: { topology: 'triangle-list', cullMode: 'back' },
+      depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' },
+    });
+    const instMainPL = dev.createPipelineLayout({ bindGroupLayouts: [this.instGlobalBGL, instMeshBGL] });
     this.instancesPipeline = dev.createRenderPipeline({
       label: 'instances-pipeline',
-      layout: dev.createPipelineLayout({ bindGroupLayouts: [this.instGlobalBGL, instMeshBGL] }),
+      layout: instMainPL,
       vertex: {
         module: instMod,
         entryPoint: 'vs_main',
@@ -604,6 +617,22 @@ class AlienWorldApp {
         targets: [{ format: 'rgba16float' }],
       },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' },
+    });
+    this.instancesCullPipeline = dev.createRenderPipeline({
+      label: 'instances-cull-pipeline',
+      layout: instMainPL,
+      vertex: {
+        module: instMod,
+        entryPoint: 'vs_main',
+        buffers: instVertexLayout,
+      },
+      fragment: {
+        module: instMod,
+        entryPoint: 'fs_main',
+        targets: [{ format: 'rgba16float' }],
+      },
+      primitive: { topology: 'triangle-list', cullMode: 'back' },
       depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' },
     });
 
@@ -666,7 +695,7 @@ class AlienWorldApp {
       depthStencil: { format: 'depth32float', depthWriteEnabled: false, depthCompare: 'less' },
     });
 
-    // 8. HDR Post-Processing Pipelines (Bright, BlurH, BlurV+HalfResShafts, Composite)
+    // 8. HDR Post-Processing Pipelines (Quarter-Res Bright/Blur/Shafts, Half-Res Distant Volumetrics, Full-Res Composite)
     const postMod = dev.createShaderModule({ label: 'post-mod', code: POST_WGSL });
     this.postBGL = dev.createBindGroupLayout({
       entries: [
@@ -677,6 +706,7 @@ class AlienWorldApp {
         { binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
         { binding: 5, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
         { binding: 6, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 7, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
       ],
     });
     const postPL = dev.createPipelineLayout({ bindGroupLayouts: [this.postBGL] });
@@ -699,6 +729,13 @@ class AlienWorldApp {
       layout: postPL,
       vertex: { module: postMod, entryPoint: 'vs_post' },
       fragment: { module: postMod, entryPoint: 'fs_blur_and_shafts', targets: [{ format: 'rgba16float' }] },
+      primitive: { topology: 'triangle-list' },
+    });
+    this.distantVolPipeline = dev.createRenderPipeline({
+      label: 'post-distant-vol',
+      layout: postPL,
+      vertex: { module: postMod, entryPoint: 'vs_post' },
+      fragment: { module: postMod, entryPoint: 'fs_distant_vol', targets: [{ format: 'rgba16float' }] },
       primitive: { topology: 'triangle-list' },
     });
     this.compositePipeline = dev.createRenderPipeline({
@@ -849,6 +886,7 @@ class AlienWorldApp {
     if (this.depthTex) this.depthTex.destroy();
     if (this.bloomATex) this.bloomATex.destroy();
     if (this.bloomBTex) this.bloomBTex.destroy();
+    if (this.distVolTex) this.distVolTex.destroy();
 
     this.hdrTex = this.device.createTexture({
       label: 'hdr-color',
@@ -874,8 +912,9 @@ class AlienWorldApp {
     });
     this.depthView = this.depthTex.createView();
 
-    this.bloomW = Math.max(160, Math.floor(w / 2));
-    this.bloomH = Math.max(100, Math.floor(h / 2));
+    // Quarter-res bloom & sun shafts (4x fewer pixels vs half-res, wider softer glow via 5-tap bilinear Gaussian)
+    this.bloomW = Math.max(96, Math.floor(w / 4));
+    this.bloomH = Math.max(60, Math.floor(h / 4));
     this.bloomATex = this.device.createTexture({
       label: 'bloom-a',
       size: [this.bloomW, this.bloomH],
@@ -892,6 +931,17 @@ class AlienWorldApp {
     });
     this.bloomBView = this.bloomBTex.createView();
 
+    // Half-res distant volumetric phenomena target (4x fewer raymarching pixels with conservative 2x2 depth)
+    this.volW = Math.max(160, Math.floor(w / 2));
+    this.volH = Math.max(100, Math.floor(h / 2));
+    this.distVolTex = this.device.createTexture({
+      label: 'distant-vol-half',
+      size: [this.volW, this.volH],
+      format: 'rgba16float',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    this.distVolView = this.distVolTex.createView();
+
     // Post-processing bind groups (explicitly non-overlapping src/dst textures)
     this.postBrightBG = this.device.createBindGroup({
       layout: this.postBGL,
@@ -903,6 +953,7 @@ class AlienWorldApp {
         { binding: 4, resource: this.depthView },
         { binding: 5, resource: this.linearSampler },
         { binding: 6, resource: { buffer: this.distantEffectsUniformBuffer } },
+        { binding: 7, resource: this.dummyView },
       ],
     });
     this.postBlurHBG = this.device.createBindGroup({
@@ -915,6 +966,7 @@ class AlienWorldApp {
         { binding: 4, resource: this.depthView },
         { binding: 5, resource: this.linearSampler },
         { binding: 6, resource: { buffer: this.distantEffectsUniformBuffer } },
+        { binding: 7, resource: this.dummyView },
       ],
     });
     this.postBlurVBG = this.device.createBindGroup({
@@ -927,6 +979,20 @@ class AlienWorldApp {
         { binding: 4, resource: this.depthView },
         { binding: 5, resource: this.linearSampler },
         { binding: 6, resource: { buffer: this.distantEffectsUniformBuffer } },
+        { binding: 7, resource: this.dummyView },
+      ],
+    });
+    this.postDistVolBG = this.device.createBindGroup({
+      layout: this.postBGL,
+      entries: [
+        { binding: 0, resource: { buffer: this.globalUniformBuffer } },
+        { binding: 1, resource: { buffer: this.postUniformBuffer, size: 32 } },
+        { binding: 2, resource: this.dummyView },
+        { binding: 3, resource: this.dummyView },
+        { binding: 4, resource: this.depthView },
+        { binding: 5, resource: this.linearSampler },
+        { binding: 6, resource: { buffer: this.distantEffectsUniformBuffer } },
+        { binding: 7, resource: this.dummyView },
       ],
     });
     this.postCompositeBG = this.device.createBindGroup({
@@ -939,6 +1005,7 @@ class AlienWorldApp {
         { binding: 4, resource: this.depthView },
         { binding: 5, resource: this.linearSampler },
         { binding: 6, resource: { buffer: this.distantEffectsUniformBuffer } },
+        { binding: 7, resource: this.distVolView },
       ],
     });
 
@@ -1931,6 +1998,23 @@ class AlienWorldApp {
     const hasMovingNearTerrain = distMeta.anyMovingNearTerrain || (effectBlend.movingW0 > 0.001);
     const fHorizLen = Math.hypot(forward[0], forward[2]) || 1.0;
 
+    // Precompute minimum distance from camera to any non-entered distant effect ellipse once on CPU
+    // (replaces a 24-iteration per-pixel approaching-effect loop in fs_distant_vol)
+    let minDistEffEdge = 1e9;
+    for (let i = 0; i < distantEffects.length; i++) {
+      const it = distantEffects[i];
+      if (it.localCellW >= 0.88) continue;
+      const rad = Math.max(it.radius, 1.0);
+      const asp = Math.max(1.0, it.aspectRatio);
+      const hPerpX = -it.dirZ;
+      const hPerpZ = it.dirX;
+      const along = (-it.relX * it.dirX - it.relZ * it.dirZ) / rad;
+      const across = ((-it.relX * hPerpX - it.relZ * hPerpZ) * asp) / rad;
+      const qE = Math.hypot(along, across);
+      const edgeD = qE <= 1.0 ? 0.0 : (1.0 - 1.0 / Math.max(qE, 1e-4)) * Math.hypot(it.relX, it.relZ);
+      if (edgeD < minDistEffEdge) minDistEffEdge = edgeD;
+    }
+
     const gf = this._globalF32;
     const gi = this._globalI32;
     const gu = this._globalU32;
@@ -1962,7 +2046,7 @@ class AlienWorldApp {
     gf[112] = instanceEnd;
     gf[113] = forward[0] / fHorizLen;
     gf[114] = forward[2] / fHorizLen;
-    gf[115] = 0.0;
+    gf[115] = minDistEffEdge;
     this.device.queue.writeBuffer(this.globalUniformBuffer, 0, this._globalCpu);
 
     packCelestialBuffer(celState, this._celestialF32, this._celestialU32);
@@ -1997,7 +2081,8 @@ class AlienWorldApp {
       originX, originY, originZ, frustumPlanes, camLocal, fogEnd, farHorizonEnd
     );
 
-    // 6c. GPU Instance Culling & Compaction (near 3D chunks + 2x forward-cone far tiles + dynamic entities/landmarks)
+    // 6c. GPU Instance Culling & Compaction (Part 1: near 3D chunks + dynamic entities/landmarks before shadow pass,
+    //     so shadowPass never launches vertex threads for distant far-scatter tiles!)
     const dynCount = this._uploadDynamicInstances(originX, originY, originZ);
     const activeCount = Math.min(512, instChunks.length);
     for (let i = 0; i < activeCount; i++) {
@@ -2046,23 +2131,20 @@ class AlienWorldApp {
 
     this.device.queue.writeBuffer(this.meshIndirectBuffer, 0, this._meshIndirectReset);
 
-    const cullPass = encoder.beginComputePass({ label: 'cull-instances-pass' });
-    if (activeCount > 0) {
-      cullPass.setPipeline(this.cullChunksPipeline);
-      cullPass.setBindGroup(0, this.cullBG);
-      cullPass.dispatchWorkgroups(Math.ceil(MAX_INSTANCES_PER_SLOT / 64), activeCount, 1);
+    if (activeCount > 0 || dynCount > 0) {
+      const cullPass = encoder.beginComputePass({ label: 'cull-near-instances-pass' });
+      if (activeCount > 0) {
+        cullPass.setPipeline(this.cullChunksPipeline);
+        cullPass.setBindGroup(0, this.cullBG);
+        cullPass.dispatchWorkgroups(Math.ceil(MAX_INSTANCES_PER_SLOT / 64), activeCount, 1);
+      }
+      if (dynCount > 0) {
+        cullPass.setPipeline(this.appendDynamicPipeline);
+        cullPass.setBindGroup(0, this.cullBG);
+        cullPass.dispatchWorkgroups(Math.ceil(dynCount / 64), 1, 1);
+      }
+      cullPass.end();
     }
-    if (farVisibleTiles > 0) {
-      cullPass.setPipeline(this.cullFarTilesPipeline);
-      cullPass.setBindGroup(0, this.farCullBG);
-      cullPass.dispatchWorkgroups(Math.ceil(MAX_FAR_INSTANCES_PER_TILE / 64), farVisibleTiles, 1);
-    }
-    if (dynCount > 0) {
-      cullPass.setPipeline(this.appendDynamicPipeline);
-      cullPass.setBindGroup(0, this.cullBG);
-      cullPass.dispatchWorkgroups(Math.ceil(dynCount / 64), 1, 1);
-    }
-    cullPass.end();
 
     // 7. Shadow Depth Pass (skipped automatically on moonless nights when no directional light is up)
     if (celState.shadowEnabled) {
@@ -2088,17 +2170,36 @@ class AlienWorldApp {
         }
       }
       // Cast crisp animated shadows from crystals, fungi, fronds, landmarks & flying creatures (skip tiny glowing dust motes & bolts)
-      shadowPass.setPipeline(this.instShadowPipeline);
+      // Grouped by backface culling (closed solid meshes vs double-sided fronds/wings) for minimal pipeline switches
       shadowPass.setBindGroup(0, this.instShadowGlobalBG);
+      shadowPass.setPipeline(this.instShadowCullPipeline);
       for (let m = 0; m < this.meshCount; m++) {
         const h = this.meshRegistry.list[m];
-        if (h.id === 'sporeMote' || h.id === 'dustWisp' || h.id === 'cinderEmber' || h.id === 'voltaicBolt') continue;
+        if (!h.cullBack || h.id === 'sporeMote' || h.id === 'dustWisp' || h.id === 'cinderEmber' || h.id === 'voltaicBolt') continue;
+        shadowPass.setBindGroup(1, this.instMeshBG, [m * UNIFORM_ALIGN]);
+        shadowPass.setVertexBuffer(0, h.vertexBuffer);
+        shadowPass.setIndexBuffer(h.indexBuffer, 'uint32');
+        shadowPass.drawIndexedIndirect(this.meshIndirectBuffer, m * 20);
+      }
+      shadowPass.setPipeline(this.instShadowPipeline);
+      for (let m = 0; m < this.meshCount; m++) {
+        const h = this.meshRegistry.list[m];
+        if (h.cullBack || h.id === 'sporeMote' || h.id === 'dustWisp' || h.id === 'cinderEmber' || h.id === 'voltaicBolt') continue;
         shadowPass.setBindGroup(1, this.instMeshBG, [m * UNIFORM_ALIGN]);
         shadowPass.setVertexBuffer(0, h.vertexBuffer);
         shadowPass.setIndexBuffer(h.indexBuffer, 'uint32');
         shadowPass.drawIndexedIndirect(this.meshIndirectBuffer, m * 20);
       }
       shadowPass.end();
+    }
+
+    // 7b. GPU Instance Culling Part 2: append 2x forward-cone far-scatter tiles AFTER shadowPass (zero far shadow work!)
+    if (farVisibleTiles > 0) {
+      const farCullPass = encoder.beginComputePass({ label: 'cull-far-tiles-pass' });
+      farCullPass.setPipeline(this.cullFarTilesPipeline);
+      farCullPass.setBindGroup(0, this.farCullBG);
+      farCullPass.dispatchWorkgroups(Math.ceil(MAX_FAR_INSTANCES_PER_TILE / 64), farVisibleTiles, 1);
+      farCullPass.end();
     }
 
     // 8. Main HDR Scene Pass (3D Surface Nets Terrain -> Unified Instances -> Alien Sky Dome)
@@ -2142,11 +2243,21 @@ class AlienWorldApp {
       }
     }
 
-    // 8b. Unified Instanced Flora, Crystals, Structures & Moving Creatures (only M draw calls!)
-    mainPass.setPipeline(this.instancesPipeline);
+    // 8b. Unified Instanced Flora, Crystals, Structures & Moving Creatures (backface-culled closed meshes first, then double-sided)
     mainPass.setBindGroup(0, this.instGlobalBG);
+    mainPass.setPipeline(this.instancesCullPipeline);
     for (let m = 0; m < this.meshCount; m++) {
       const h = this.meshRegistry.list[m];
+      if (!h.cullBack) continue;
+      mainPass.setBindGroup(1, this.instMeshBG, [m * UNIFORM_ALIGN]);
+      mainPass.setVertexBuffer(0, h.vertexBuffer);
+      mainPass.setIndexBuffer(h.indexBuffer, 'uint32');
+      mainPass.drawIndexedIndirect(this.meshIndirectBuffer, m * 20);
+    }
+    mainPass.setPipeline(this.instancesPipeline);
+    for (let m = 0; m < this.meshCount; m++) {
+      const h = this.meshRegistry.list[m];
+      if (h.cullBack) continue;
       mainPass.setBindGroup(1, this.instMeshBG, [m * UNIFORM_ALIGN]);
       mainPass.setVertexBuffer(0, h.vertexBuffer);
       mainPass.setIndexBuffer(h.indexBuffer, 'uint32');
@@ -2194,10 +2305,11 @@ class AlienWorldApp {
       waterPass.end();
     }
 
-    // 9. Post-Processing Passes (Bright -> BlurH -> BlurV+HalfResShafts -> Composite + ACES)
-    this._writePostUniforms(viewProj, camLocal, forward, preset.volumetricsSteps, celState);
+    // 9. Post-Processing Passes (Quarter-Res Bright/Blur/Shafts -> Half-Res Distant Volumetrics -> Full-Res Composite + ACES)
+    const renderDistVol = distantEffects.length > 0 && openAir > 0.02;
+    this._writePostUniforms(viewProj, camLocal, forward, preset.volumetricsSteps, celState, renderDistVol);
 
-    // 9a. Bright extraction
+    // 9a. Quarter-res bright extraction
     const brightPass = encoder.beginRenderPass({
       label: 'bloom-bright',
       colorAttachments: [{ view: this.bloomAView, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 1 } }],
@@ -2207,7 +2319,7 @@ class AlienWorldApp {
     brightPass.draw(3);
     brightPass.end();
 
-    // 9b. Horizontal Gaussian blur
+    // 9b. Quarter-res horizontal 5-tap bilinear Gaussian blur
     const blurHPass = encoder.beginRenderPass({
       label: 'bloom-blur-h',
       colorAttachments: [{ view: this.bloomBView, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 1 } }],
@@ -2217,7 +2329,7 @@ class AlienWorldApp {
     blurHPass.draw(3);
     blurHPass.end();
 
-    // 9c. Vertical Gaussian blur + half-res radial volumetric sun shafts (4x fewer depth taps)
+    // 9c. Quarter-res vertical 5-tap bilinear Gaussian blur + radial volumetric sun shafts
     const blurVPass = encoder.beginRenderPass({
       label: 'bloom-blur-v-shafts',
       colorAttachments: [{ view: this.bloomAView, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 1 } }],
@@ -2226,6 +2338,18 @@ class AlienWorldApp {
     blurVPass.setBindGroup(0, this.postBlurVBG, [2 * UNIFORM_ALIGN]);
     blurVPass.draw(3);
     blurVPass.end();
+
+    // 9c2. Half-res depth-aware distant volumetric storms/anomalies (skipped when none active or deep in cave)
+    if (renderDistVol) {
+      const distVolPass = encoder.beginRenderPass({
+        label: 'distant-vol-half',
+        colorAttachments: [{ view: this.distVolView, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 1 } }],
+      });
+      distVolPass.setPipeline(this.distantVolPipeline);
+      distVolPass.setBindGroup(0, this.postDistVolBG, [3 * UNIFORM_ALIGN]);
+      distVolPass.draw(3);
+      distVolPass.end();
+    }
 
     // 9d. Final Composite to Swapchain
     const swapView = this.context.getCurrentTexture().createView();
@@ -2250,7 +2374,7 @@ class AlienWorldApp {
 
   // Conservative water visibility probe: avoids full-res HDR copy & water pass over purely dry highlands
   _hasPotentialWaterInView(wx, wy, wz, forward, fogEnd, anyWaterChunk) {
-    if (anyWaterChunk || wy < SEA_LEVEL + 12.0 || this.caveEnclosureSmooth > 0.15) return true;
+    if (anyWaterChunk || wy < SEA_LEVEL + 6.0 || this.caveEnclosureSmooth > 0.15) return true;
     const fLen = Math.hypot(forward[0], forward[2]) || 1.0;
     const fx = forward[0] / fLen;
     const fz = forward[2] / fLen;
@@ -2261,7 +2385,7 @@ class AlienWorldApp {
     const midDist = farDist * 0.55;
 
     // Sample under camera + 6 forward frustum fan points out to horizon
-    if (evalMacroHeight(wx, wz, seed).height < SEA_LEVEL + 5.0) return true;
+    if (evalMacroHeight(wx, wz, seed).height < SEA_LEVEL + 2.5) return true;
     const probes = [
       [wx + fx * midDist, wz + fz * midDist],
       [wx + fx * farDist, wz + fz * farDist],
@@ -2271,14 +2395,14 @@ class AlienWorldApp {
       [wx + (fx * 0.64 - rx * 0.77) * farDist, wz + (fz * 0.64 - rz * 0.77) * farDist],
     ];
     for (let i = 0; i < probes.length; i++) {
-      if (evalMacroHeight(probes[i][0], probes[i][1], seed).height < SEA_LEVEL + 5.0) {
+      if (evalMacroHeight(probes[i][0], probes[i][1], seed).height < SEA_LEVEL + 2.5) {
         return true;
       }
     }
     return false;
   }
 
-  _writePostUniforms(viewProj, camLocal, forward, shaftSteps, celState) {
+  _writePostUniforms(viewProj, camLocal, forward, shaftSteps, celState, renderDistVol = false) {
     // Project active shaft-casting sun/moon direction into screen UV for volumetric god rays
     let sunU = 0.5, sunV = 0.5, sunVis = 0.0;
     const shaftDir = celState.shaftDir;
@@ -2303,14 +2427,14 @@ class AlienWorldApp {
     p[s0 + 0] = 0; p[s0 + 1] = 0; p[s0 + 2] = 1.38; p[s0 + 3] = 0;
 
     const s1 = (1 * UNIFORM_ALIGN) / 4;
-    p[s1 + 0] = 1.6 / this.bloomW; p[s1 + 1] = 0; p[s1 + 2] = 0; p[s1 + 3] = 1;
+    p[s1 + 0] = 1.15 / this.bloomW; p[s1 + 1] = 0; p[s1 + 2] = 0; p[s1 + 3] = 1;
 
     const s2 = (2 * UNIFORM_ALIGN) / 4;
-    p[s2 + 0] = 0; p[s2 + 1] = 1.6 / this.bloomH; p[s2 + 2] = 0; p[s2 + 3] = 2;
+    p[s2 + 0] = 0; p[s2 + 1] = 1.15 / this.bloomH; p[s2 + 2] = 0; p[s2 + 3] = 2;
     p[s2 + 4] = sunU; p[s2 + 5] = sunV; p[s2 + 6] = sunVis; p[s2 + 7] = shaftSteps;
 
     const s3 = (3 * UNIFORM_ALIGN) / 4;
-    p[s3 + 0] = 0; p[s3 + 1] = 0; p[s3 + 2] = 0; p[s3 + 3] = 3;
+    p[s3 + 0] = 0; p[s3 + 1] = 0; p[s3 + 2] = renderDistVol ? 1.0 : 0.0; p[s3 + 3] = 3;
 
     this.device.queue.writeBuffer(this.postUniformBuffer, 0, p);
   }

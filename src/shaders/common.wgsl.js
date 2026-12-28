@@ -213,10 +213,15 @@ fn noise2D(x: f32, z: f32, seed: u32) -> f32 {
   let ux = fadeCurve(x - fx0);
   let uz = fadeCurve(z - fz0);
 
-  let a = hashToSigned(hash2i(ix,     iz,     seed));
-  let b = hashToSigned(hash2i(ix + 1, iz,     seed));
-  let c = hashToSigned(hash2i(ix,     iz + 1, seed));
-  let d = hashToSigned(hash2i(ix + 1, iz + 1, seed));
+  let hx0 = pcg32(seed ^ (bitcast<u32>(ix) * 374761393u));
+  let hx1 = pcg32(seed ^ (bitcast<u32>(ix + 1) * 374761393u));
+  let z0 = bitcast<u32>(iz) * 668265263u;
+  let z1 = bitcast<u32>(iz + 1) * 668265263u;
+
+  let a = hashToSigned(pcg32(hx0 ^ z0));
+  let b = hashToSigned(pcg32(hx1 ^ z0));
+  let c = hashToSigned(pcg32(hx0 ^ z1));
+  let d = hashToSigned(pcg32(hx1 ^ z1));
   return mix(mix(a, b, ux), mix(c, d, ux), uz);
 }
 
@@ -233,10 +238,15 @@ fn noise2DGrad(x: f32, z: f32, seed: u32) -> vec3<f32> {
   let dux = fadeDeriv(tx);
   let duz = fadeDeriv(tz);
 
-  let a = hashToSigned(hash2i(ix,     iz,     seed));
-  let b = hashToSigned(hash2i(ix + 1, iz,     seed));
-  let c = hashToSigned(hash2i(ix,     iz + 1, seed));
-  let d = hashToSigned(hash2i(ix + 1, iz + 1, seed));
+  let hx0 = pcg32(seed ^ (bitcast<u32>(ix) * 374761393u));
+  let hx1 = pcg32(seed ^ (bitcast<u32>(ix + 1) * 374761393u));
+  let z0 = bitcast<u32>(iz) * 668265263u;
+  let z1 = bitcast<u32>(iz + 1) * 668265263u;
+
+  let a = hashToSigned(pcg32(hx0 ^ z0));
+  let b = hashToSigned(pcg32(hx1 ^ z0));
+  let c = hashToSigned(pcg32(hx0 ^ z1));
+  let d = hashToSigned(pcg32(hx1 ^ z1));
 
   let k0 = a;
   let k1 = b - a;
@@ -260,14 +270,25 @@ fn noise3D(x: f32, y: f32, z: f32, seed: u32) -> f32 {
   let uy = fadeCurve(y - fy0);
   let uz = fadeCurve(z - fz0);
 
-  let n000 = hashToSigned(hash3i(ix,     iy,     iz,     seed));
-  let n100 = hashToSigned(hash3i(ix + 1, iy,     iz,     seed));
-  let n010 = hashToSigned(hash3i(ix,     iy + 1, iz,     seed));
-  let n110 = hashToSigned(hash3i(ix + 1, iy + 1, iz,     seed));
-  let n001 = hashToSigned(hash3i(ix,     iy,     iz + 1, seed));
-  let n101 = hashToSigned(hash3i(ix + 1, iy,     iz + 1, seed));
-  let n011 = hashToSigned(hash3i(ix,     iy + 1, iz + 1, seed));
-  let n111 = hashToSigned(hash3i(ix + 1, iy + 1, iz + 1, seed));
+  let hx0 = pcg32(seed ^ (bitcast<u32>(ix) * 374761393u));
+  let hx1 = pcg32(seed ^ (bitcast<u32>(ix + 1) * 374761393u));
+  let y0 = bitcast<u32>(iy) * 668265263u;
+  let y1 = bitcast<u32>(iy + 1) * 668265263u;
+  let h00 = pcg32(hx0 ^ y0);
+  let h10 = pcg32(hx1 ^ y0);
+  let h01 = pcg32(hx0 ^ y1);
+  let h11 = pcg32(hx1 ^ y1);
+  let z0 = bitcast<u32>(iz) * 2147483647u;
+  let z1 = bitcast<u32>(iz + 1) * 2147483647u;
+
+  let n000 = hashToSigned(pcg32(h00 ^ z0));
+  let n100 = hashToSigned(pcg32(h10 ^ z0));
+  let n010 = hashToSigned(pcg32(h01 ^ z0));
+  let n110 = hashToSigned(pcg32(h11 ^ z0));
+  let n001 = hashToSigned(pcg32(h00 ^ z1));
+  let n101 = hashToSigned(pcg32(h10 ^ z1));
+  let n011 = hashToSigned(pcg32(h01 ^ z1));
+  let n111 = hashToSigned(pcg32(h11 ^ z1));
 
   let nx00 = mix(n000, n100, ux);
   let nx10 = mix(n010, n110, ux);
@@ -294,14 +315,25 @@ fn noise3DGrad(x: f32, y: f32, z: f32, seed: u32) -> vec4<f32> {
   let duy = fadeDeriv(ty);
   let duz = fadeDeriv(tz);
 
-  let n000 = hashToSigned(hash3i(ix,     iy,     iz,     seed));
-  let n100 = hashToSigned(hash3i(ix + 1, iy,     iz,     seed));
-  let n010 = hashToSigned(hash3i(ix,     iy + 1, iz,     seed));
-  let n110 = hashToSigned(hash3i(ix + 1, iy + 1, iz,     seed));
-  let n001 = hashToSigned(hash3i(ix,     iy,     iz + 1, seed));
-  let n101 = hashToSigned(hash3i(ix + 1, iy,     iz + 1, seed));
-  let n011 = hashToSigned(hash3i(ix,     iy + 1, iz + 1, seed));
-  let n111 = hashToSigned(hash3i(ix + 1, iy + 1, iz + 1, seed));
+  let hx0 = pcg32(seed ^ (bitcast<u32>(ix) * 374761393u));
+  let hx1 = pcg32(seed ^ (bitcast<u32>(ix + 1) * 374761393u));
+  let y0 = bitcast<u32>(iy) * 668265263u;
+  let y1 = bitcast<u32>(iy + 1) * 668265263u;
+  let h00 = pcg32(hx0 ^ y0);
+  let h10 = pcg32(hx1 ^ y0);
+  let h01 = pcg32(hx0 ^ y1);
+  let h11 = pcg32(hx1 ^ y1);
+  let z0 = bitcast<u32>(iz) * 2147483647u;
+  let z1 = bitcast<u32>(iz + 1) * 2147483647u;
+
+  let n000 = hashToSigned(pcg32(h00 ^ z0));
+  let n100 = hashToSigned(pcg32(h10 ^ z0));
+  let n010 = hashToSigned(pcg32(h01 ^ z0));
+  let n110 = hashToSigned(pcg32(h11 ^ z0));
+  let n001 = hashToSigned(pcg32(h00 ^ z1));
+  let n101 = hashToSigned(pcg32(h10 ^ z1));
+  let n011 = hashToSigned(pcg32(h01 ^ z1));
+  let n111 = hashToSigned(pcg32(h11 ^ z1));
 
   let k0 = n000;
   let k1 = n100 - n000;

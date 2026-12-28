@@ -405,6 +405,29 @@ export class FarTerrainClipmap {
           const farDistSq = farDx * farDx + farDz * farDz;
           if (L === 0 && farDistSq < innerSkipRSq) continue;
 
+          // Skip Level 0 blocks strictly inside the opaque 3D voxel coverage zone (guaranteed discard in fs_far)
+          const covSafeR = voxelEdge - 62.0;
+          if (L === 0 && covSafeR > 0 && farDistSq < covSafeR * covSafeR) {
+            const gxMin = Math.floor(minX / CHUNK_WORLD_SIZE + 15.5);
+            const gxMax = Math.floor(maxX / CHUNK_WORLD_SIZE + 15.5) + 1;
+            const gzMin = Math.floor(minZ / CHUNK_WORLD_SIZE + 15.5);
+            const gzMax = Math.floor(maxZ / CHUNK_WORLD_SIZE + 15.5) + 1;
+            if (gxMin >= 0 && gxMax < 32 && gzMin >= 0 && gzMax < 32) {
+              let fullyCovered = true;
+              const cov = this._voxelCovCpu;
+              for (let cz = gzMin; cz <= gzMax && fullyCovered; cz++) {
+                const row = cz << 5;
+                for (let cx = gxMin; cx <= gxMax; cx++) {
+                  if (cov[row | cx] < 0.999) {
+                    fullyCovered = false;
+                    break;
+                  }
+                }
+              }
+              if (fullyCovered) continue;
+            }
+          }
+
           // Skip blocks strictly beyond outer atmospheric horizon dissolve
           const nearDx = Math.max(0.0, Math.max(minX - camX, camX - maxX));
           const nearDz = Math.max(0.0, Math.max(minZ - camZ, camZ - maxZ));

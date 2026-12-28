@@ -113,20 +113,51 @@ export class MeshBuilder {
   }
 }
 
+// Ensure every triangle's geometric winding (p1-p0)x(p2-p0) aligns with its averaged outward vertex normal (CCW).
+function orientOutwardCCW(vertices, indices) {
+  for (let i = 0; i < indices.length; i += 3) {
+    const i0 = indices[i] * 8;
+    const i1 = indices[i + 1] * 8;
+    const i2 = indices[i + 2] * 8;
+    const e1x = vertices[i1] - vertices[i0];
+    const e1y = vertices[i1 + 1] - vertices[i0 + 1];
+    const e1z = vertices[i1 + 2] - vertices[i0 + 2];
+    const e2x = vertices[i2] - vertices[i0];
+    const e2y = vertices[i2 + 1] - vertices[i0 + 1];
+    const e2z = vertices[i2 + 2] - vertices[i0 + 2];
+    const gx = e1y * e2z - e1z * e2y;
+    const gy = e1z * e2x - e1x * e2z;
+    const gz = e1x * e2y - e1y * e2x;
+    const nx = vertices[i0 + 3] + vertices[i1 + 3] + vertices[i2 + 3];
+    const ny = vertices[i0 + 4] + vertices[i1 + 4] + vertices[i2 + 4];
+    const nz = vertices[i0 + 5] + vertices[i1 + 5] + vertices[i2 + 5];
+    if (gx * nx + gy * ny + gz * nz < 0) {
+      const tmp = indices[i + 1];
+      indices[i + 1] = indices[i + 2];
+      indices[i + 2] = tmp;
+    }
+  }
+}
+
 export class MeshRegistry {
   constructor() {
     this.byId = new Map();
     this.list = [];
   }
 
-  register(id, animMode, buildFn) {
+  register(id, animMode, buildFn, options = {}) {
     if (this.byId.has(id)) return this.byId.get(id);
     const meshId = this.list.length;
     const cpuData = buildFn();
+    const cullBack = Boolean(options.cullBack);
+    if (cullBack) {
+      orientOutwardCCW(cpuData.vertices, cpuData.indices);
+    }
     const handle = {
       id,
       meshId,
       animMode,
+      cullBack,
       cpuData,
       vertexBuffer: null,
       indexBuffer: null,

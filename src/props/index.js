@@ -293,17 +293,17 @@ function buildVoltaicSpire() {
 }
 
 export function registerAllProps(meshRegistry) {
-  meshRegistry.register('glowFungus',     ANIM_MODE.WIND_SWAY,     buildGlowFungus);
+  meshRegistry.register('glowFungus',     ANIM_MODE.WIND_SWAY,     buildGlowFungus,     { cullBack: true });
   meshRegistry.register('alienFrond',     ANIM_MODE.WIND_SWAY,     buildAlienFrond);
-  meshRegistry.register('crystalCluster', ANIM_MODE.STATIC,        buildCrystalCluster);
+  meshRegistry.register('crystalCluster', ANIM_MODE.STATIC,        buildCrystalCluster, { cullBack: true });
   meshRegistry.register('hangingTendril', ANIM_MODE.CEILING_SWAY,  buildHangingTendril);
-  meshRegistry.register('sporeVent',      ANIM_MODE.STATIC,        buildSporeVent);
+  meshRegistry.register('sporeVent',      ANIM_MODE.STATIC,        buildSporeVent,      { cullBack: true });
   meshRegistry.register('giantKelp',      ANIM_MODE.WIND_SWAY,     buildGiantKelp);
   meshRegistry.register('coralFan',       ANIM_MODE.STATIC,        buildCoralFan);
-  meshRegistry.register('abyssalVent',    ANIM_MODE.STATIC,        buildAbyssalVent);
-  meshRegistry.register('ichorBlister',   ANIM_MODE.SURFACE_PULSE, buildIchorBlister);
+  meshRegistry.register('abyssalVent',    ANIM_MODE.STATIC,        buildAbyssalVent,    { cullBack: true });
+  meshRegistry.register('ichorBlister',   ANIM_MODE.SURFACE_PULSE, buildIchorBlister,   { cullBack: true });
   meshRegistry.register('slimeDrip',      ANIM_MODE.CEILING_SWAY,  buildSlimeDrip);
-  meshRegistry.register('floatingShard',  ANIM_MODE.GRAV_FLOAT,    buildFloatingShard);
-  meshRegistry.register('ashCairn',       ANIM_MODE.STATIC,        buildAshCairn);
+  meshRegistry.register('floatingShard',  ANIM_MODE.GRAV_FLOAT,    buildFloatingShard,  { cullBack: true });
+  meshRegistry.register('ashCairn',       ANIM_MODE.STATIC,        buildAshCairn,       { cullBack: true });
   meshRegistry.register('voltaicSpire',   ANIM_MODE.VOLTAIC_ARC,   buildVoltaicSpire);
 }

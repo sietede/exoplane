@@ -373,7 +373,7 @@ export class ChunkPool {
       return { empty: true, hasWater: false };
     }
 
-    return { empty: false, hasWater: hMin < 5.0 };
+    return { empty: false, hasWater: hMin < 2.5 };
   }
 
   // Steal the single least-valuable slot (farthest behind the forward-shifted center) when pool is full
@@ -639,6 +639,11 @@ export class ChunkPool {
     const shRayX = hasShadowRay ? -shadowDir[0] * shadowCastLen : 0.0;
     const shRayY = hasShadowRay ? -shadowDir[1] * shadowCastLen : 0.0;
     const shRayZ = hasShadowRay ? -shadowDir[2] * shadowCastLen : 0.0;
+    // Generous mountain shadow throw (up to 140 m drop / 340 m throw) for culling off-screen terrain shadow casters
+    const terrCastLen = hasShadowRay ? Math.min(140.0 / Math.max(shadowDir[1], 0.16), 340.0) : 0.0;
+    const tRayX = hasShadowRay ? -shadowDir[0] * terrCastLen : 0.0;
+    const tRayY = hasShadowRay ? -shadowDir[1] * terrCastLen : 0.0;
+    const tRayZ = hasShadowRay ? -shadowDir[2] * terrCastLen : 0.0;
 
     for (const entry of this.active.values()) {
       if (entry.fade < 1.0) {
@@ -671,13 +676,18 @@ export class ChunkPool {
       const dy = cy - camLocal[1];
       const dz = cz - camLocal[2];
 
-      // Exact orthographic shadow-frustum culling: tracks the forward-shifted shadow box + full 370 m
-      // upwind sun reach so tall peaks never pop in mid-view while skipping off-frustum chunks.
-      if (shadowFrustumPlanes && sphereInFrustum(cx, cy, cz, 44.0, shadowFrustumPlanes)) {
+      const inTerrainFrustum = sphereInFrustum(cx, cy, cz, 44.0, frustumPlanes);
+
+      // Orthographic shadow-frustum + downwind shadow-ray culling: skips off-camera terrain chunks
+      // whose cast shadow cannot possibly enter the visible camera frustum.
+      if (
+        shadowFrustumPlanes &&
+        sphereInFrustum(cx, cy, cz, 44.0, shadowFrustumPlanes) &&
+        (inTerrainFrustum || !hasShadowRay || segmentInFrustum(cx, cy, cz, cx + tRayX, cy + tRayY, cz + tRayZ, 48.0, frustumPlanes))
+      ) {
         shadowVisible.push(entry);
       }
 
-      const inTerrainFrustum = sphereInFrustum(cx, cy, cz, 44.0, frustumPlanes);
       if (inTerrainFrustum) {
         const distSq = dx * dx + dy * dy + dz * dz;
         const hDistSq = dx * dx + dz * dz;

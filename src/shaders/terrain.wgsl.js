@@ -186,7 +186,7 @@ fn vs_main(v: VSIn) -> VSOut {
   return out;
 }
 
-// Fast 4-tap bilinear PCF shadow sampling with wide radial + NDC fade (zero pop-in)
+// Distance-LOD PCF shadow sampling: 4-tap bilinear near (<135 m), 1-tap hardware bilinear mid-range
 fn sampleShadow(relPos: vec3<f32>, nrm: vec3<f32>, dist: f32) -> f32 {
   let shadowMaxDist = u.fogParams.w;
   if (u.fogColor.w < 0.5 || dist >= shadowMaxDist) {
@@ -203,15 +203,20 @@ fn sampleShadow(relPos: vec3<f32>, nrm: vec3<f32>, dist: f32) -> f32 {
     return 1.0;
   }
 
-  let texel = 1.0 / vec2<f32>(textureDimensions(shadowMap));
-  let o = texel * 0.95;
   let dRef = depth - 0.0016;
-  var sum: f32 = 0.0;
-  sum = sum + textureSampleCompareLevel(shadowMap, shadowSampler, clamp(uv + vec2<f32>(-o.x, -o.y), vec2<f32>(0.0), vec2<f32>(1.0)), dRef);
-  sum = sum + textureSampleCompareLevel(shadowMap, shadowSampler, clamp(uv + vec2<f32>( o.x, -o.y), vec2<f32>(0.0), vec2<f32>(1.0)), dRef);
-  sum = sum + textureSampleCompareLevel(shadowMap, shadowSampler, clamp(uv + vec2<f32>(-o.x,  o.y), vec2<f32>(0.0), vec2<f32>(1.0)), dRef);
-  sum = sum + textureSampleCompareLevel(shadowMap, shadowSampler, clamp(uv + vec2<f32>( o.x,  o.y), vec2<f32>(0.0), vec2<f32>(1.0)), dRef);
-  let shadow = sum * 0.25;
+  var shadow: f32 = 1.0;
+  if (dist < 135.0) {
+    let texel = 1.0 / vec2<f32>(textureDimensions(shadowMap));
+    let o = texel * 0.95;
+    var sum: f32 = 0.0;
+    sum = sum + textureSampleCompareLevel(shadowMap, shadowSampler, clamp(uv + vec2<f32>(-o.x, -o.y), vec2<f32>(0.0), vec2<f32>(1.0)), dRef);
+    sum = sum + textureSampleCompareLevel(shadowMap, shadowSampler, clamp(uv + vec2<f32>( o.x, -o.y), vec2<f32>(0.0), vec2<f32>(1.0)), dRef);
+    sum = sum + textureSampleCompareLevel(shadowMap, shadowSampler, clamp(uv + vec2<f32>(-o.x,  o.y), vec2<f32>(0.0), vec2<f32>(1.0)), dRef);
+    sum = sum + textureSampleCompareLevel(shadowMap, shadowSampler, clamp(uv + vec2<f32>( o.x,  o.y), vec2<f32>(0.0), vec2<f32>(1.0)), dRef);
+    shadow = sum * 0.25;
+  } else {
+    shadow = textureSampleCompareLevel(shadowMap, shadowSampler, clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)), dRef);
+  }
   let edgeFade = smoothstep(0.75, 0.98, edgeDist);
   let distFade = smoothstep(shadowMaxDist * 0.68, shadowMaxDist * 0.97, dist);
   let depthFade = smoothstep(0.95, 1.0, depth);
@@ -299,11 +304,12 @@ fn shadeTerrain(in: VSOut, relPos: vec3<f32>, toCam: vec3<f32>, dist: f32) -> ve
       rawG = rawG + vec3<f32>(gritG.y, gritG.z, gritG.w) * (2.35 * gw);
     }
 
-    // Animated oozing membrane ripples inside Xenomycelial Ichor Bloom
-    if (ichorW > 0.02) {
+    // Animated oozing membrane ripples inside Xenomycelial Ichor Bloom (distance-LOD past 135 m)
+    let oozeFade = 1.0 - smoothstep(75.0, 135.0, dist);
+    if (ichorW > 0.02 && oozeFade > 0.01) {
       let oozeY = matPos.y + u.cameraLocal.w * max(0.18, in.effColorBAndOoze.w);
       let oozeG = noise3DGrad(matPos.x * 0.42, oozeY * 0.32, matPos.z * 0.42, 8317u);
-      rawG = mix(rawG, vec3<f32>(oozeG.y * 0.42, oozeG.z * 0.32, oozeG.w * 0.42) * 1.15, ichorW * 0.72);
+      rawG = mix(rawG, vec3<f32>(oozeG.y * 0.42, oozeG.z * 0.32, oozeG.w * 0.42) * 1.15, ichorW * 0.72 * oozeFade);
     }
   }
   let bumpGrad = rawG - nrm * dot(rawG, nrm);
@@ -342,116 +348,130 @@ fn shadeTerrain(in: VSOut, relPos: vec3<f32>, toCam: vec3<f32>, dist: f32) -> ve
 
   // Mode 2: Xenomycelial Ichor Bloom (ultra-glossy oozing alien goo + organic pulsing bioluminescent veins)
   if (ichorW > 0.01) {
-    let oozeT = u.cameraLocal.w * max(0.18, in.effColorBAndOoze.w);
-    let patchN = noise3D(matPos.x * 0.09, matPos.y * 0.08, matPos.z * 0.09, 6421u);
+    let patchN = macroVar;
     let gooMask = smoothstep(0.08, 0.62, ichorW * 1.15 + patchN * 0.34) * smoothstep(SEA_LEVEL - 1.5, SEA_LEVEL + 0.5, worldY);
+    let gooAlbedo = mix(in.effColorAAndRough.rgb, in.effColorBAndOoze.rgb, smoothstep(-0.35, 0.45, patchN));
+    var veinHalo: f32 = 0.0;
+    let veinDistFade = 1.0 - smoothstep(200.0, 275.0, dist);
 
-    // Non-axial rotation + smooth diffeomorphic 3D warp breaks cubic noise lattice alignment
-    let pRot = rotNonAxial(matPos);
-    let nRot = rotNonAxial(nrm);
-    let wp = pRot * 0.072;
-    let warpV = vec3<f32>(
-      noise3D(wp.x,        wp.y,        wp.z,        2311u),
-      noise3D(wp.x + 17.3, wp.y - 9.1,  wp.z + 5.7,  5743u),
-      noise3D(wp.x - 11.4, wp.y + 13.7, wp.z - 8.2,  8191u)
-    );
+    if (gooMask > 0.005 && veinDistFade > 0.01) {
+      let oozeT = u.cameraLocal.w * max(0.18, in.effColorBAndOoze.w);
 
-    // 2-octave vascular field normalized by surface-tangent gradient (constant width, zero saddle/grazing blobs)
-    let q1 = pRot * 0.175 + warpV * 0.64 + vec3<f32>(0.0, oozeT * 0.09, 0.0);
-    let v1a = noise3DGrad(q1.x, q1.y, q1.z, 3793u);
-    let v1b = noise3DGrad(q1.x * 2.13 + 5.2, q1.y * 2.13 - 3.7, q1.z * 2.13 + 8.1, 6197u);
-    let f1 = v1a.x + v1b.x * 0.34;
-    let g1 = v1a.yzw + v1b.yzw * (0.34 * 2.13);
-    let g1Len = max(length(g1), 1e-4);
-    let g1Tan = g1 - nRot * dot(g1, nRot);
-    let g1TanLen = length(g1Tan);
-    let slice1 = smoothstep(0.20, 0.56, g1TanLen / g1Len) * smoothstep(0.28, 0.72, g1TanLen);
-    let d1 = abs(f1) / max(g1TanLen, 0.34);
+      // Non-axial rotation + single-tap 3D gradient warp (replaces 3 noise3D lookups with 1)
+      let pRot = rotNonAxial(matPos);
+      let nRot = rotNonAxial(nrm);
+      let wp = pRot * 0.072;
+      let warpVG = noise3DGrad(wp.x, wp.y, wp.z, 2311u);
+      let warpV = clamp(warpVG.yzw * 0.55, vec3<f32>(-1.0), vec3<f32>(1.0));
 
-    let clusterMask = smoothstep(-0.28, 0.40, patchN + (1.0 - cragCavity) * 0.28 + warpV.x * 0.22);
-    let widthScale = 0.78 + 0.52 * clusterMask;
-    let pxMeters = dist * (1.35 / max(u.screenParams.y, 480.0));
-    let aa1 = pxMeters * 0.19;
-    let coreW1 = 0.030 * widthScale;
-    let haloW1 = 0.110 * widthScale;
-    let core1 = (1.0 - smoothstep(coreW1 * 0.30, coreW1 + aa1 * 1.7, d1)) * (coreW1 / (coreW1 + aa1 * 1.7)) * slice1;
-    let halo1 = (1.0 - smoothstep(coreW1 * 0.50, haloW1 + aa1 * 2.4, d1)) * (haloW1 / (haloW1 + aa1 * 2.4)) * slice1;
+      // Distance-LOD vascular field normalized by surface-tangent gradient (constant width, zero grazing blobs)
+      let q1 = pRot * 0.175 + warpV * 0.64 + vec3<f32>(0.0, oozeT * 0.09, 0.0);
+      let v1a = noise3DGrad(q1.x, q1.y, q1.z, 3793u);
+      var f1 = v1a.x;
+      var g1 = v1a.yzw;
+      let v1bFade = 1.0 - smoothstep(95.0, 155.0, dist);
+      if (v1bFade > 0.01) {
+        let v1b = noise3DGrad(q1.x * 2.13 + 5.2, q1.y * 2.13 - 3.7, q1.z * 2.13 + 8.1, 6197u);
+        let bW = 0.34 * v1bFade;
+        f1 = f1 + v1b.x * bW;
+        g1 = g1 + v1b.yzw * (bW * 2.13);
+      }
+      let g1Len = max(length(g1), 1e-4);
+      let g1Tan = g1 - nRot * dot(g1, nRot);
+      let g1TanLen = length(g1Tan);
+      let slice1 = smoothstep(0.20, 0.56, g1TanLen / g1Len) * smoothstep(0.28, 0.72, g1TanLen);
+      let d1 = abs(f1) / max(g1TanLen, 0.34);
 
-    // Fine branching secondary capillaries clustered near primary vessels & crevices (distance-culled)
-    var capCore: f32 = 0.0;
-    var capHalo: f32 = 0.0;
-    let capFade = 1.0 - smoothstep(48.0, 98.0, dist);
-    if (capFade > 0.01) {
-      let pRot2 = vec3<f32>(pRot.z, -pRot.x, pRot.y);
-      let nRot2 = vec3<f32>(nRot.z, -nRot.x, nRot.y);
-      let q2 = pRot2 * 0.38 + warpV.yzx * 0.88 + vec3<f32>(0.0, oozeT * 0.13, 0.0);
-      let v2G = noise3DGrad(q2.x, q2.y, q2.z, 7351u);
-      let g2Len = max(length(v2G.yzw), 1e-4);
-      let g2Tan = v2G.yzw - nRot2 * dot(v2G.yzw, nRot2);
-      let g2TanLen = length(g2Tan);
-      let slice2 = smoothstep(0.22, 0.58, g2TanLen / g2Len) * smoothstep(0.26, 0.68, g2TanLen);
-      let d2 = abs(v2G.x) / max(g2TanLen, 0.34);
-      let aa2 = pxMeters * 0.40;
-      let coreW2 = 0.024;
-      let haloW2 = 0.072;
-      let branchZone = (1.0 - smoothstep(0.02, 0.36, d1)) * 0.80 + (1.0 - cragCavity) * 0.30;
-      let capGate = clamp(branchZone, 0.0, 1.0) * slice2 * capFade;
-      capCore = (1.0 - smoothstep(coreW2 * 0.30, coreW2 + aa2 * 1.7, d2)) * (coreW2 / (coreW2 + aa2 * 1.7)) * capGate;
-      capHalo = (1.0 - smoothstep(coreW2 * 0.50, haloW2 + aa2 * 2.4, d2)) * (haloW2 / (haloW2 + aa2 * 2.4)) * capGate;
+      let clusterMask = smoothstep(-0.28, 0.40, patchN + (1.0 - cragCavity) * 0.28 + warpV.x * 0.22);
+      let widthScale = 0.78 + 0.52 * clusterMask;
+      let pxMeters = dist * (1.35 / max(u.screenParams.y, 480.0));
+      let aa1 = pxMeters * 0.19;
+      let coreW1 = 0.030 * widthScale;
+      let haloW1 = 0.110 * widthScale;
+      let core1 = (1.0 - smoothstep(coreW1 * 0.30, coreW1 + aa1 * 1.7, d1)) * (coreW1 / (coreW1 + aa1 * 1.7)) * slice1;
+      let halo1 = (1.0 - smoothstep(coreW1 * 0.50, haloW1 + aa1 * 2.4, d1)) * (haloW1 / (haloW1 + aa1 * 2.4)) * slice1;
+
+      // Fine branching secondary capillaries clustered near primary vessels & crevices (distance-culled)
+      var capCore: f32 = 0.0;
+      var capHalo: f32 = 0.0;
+      let capFade = 1.0 - smoothstep(48.0, 98.0, dist);
+      if (capFade > 0.01) {
+        let pRot2 = vec3<f32>(pRot.z, -pRot.x, pRot.y);
+        let nRot2 = vec3<f32>(nRot.z, -nRot.x, nRot.y);
+        let q2 = pRot2 * 0.38 + warpV.yzx * 0.88 + vec3<f32>(0.0, oozeT * 0.13, 0.0);
+        let v2G = noise3DGrad(q2.x, q2.y, q2.z, 7351u);
+        let g2Len = max(length(v2G.yzw), 1e-4);
+        let g2Tan = v2G.yzw - nRot2 * dot(v2G.yzw, nRot2);
+        let g2TanLen = length(g2Tan);
+        let slice2 = smoothstep(0.22, 0.58, g2TanLen / g2Len) * smoothstep(0.26, 0.68, g2TanLen);
+        let d2 = abs(v2G.x) / max(g2TanLen, 0.34);
+        let aa2 = pxMeters * 0.40;
+        let coreW2 = 0.024;
+        let haloW2 = 0.072;
+        let branchZone = (1.0 - smoothstep(0.02, 0.36, d1)) * 0.80 + (1.0 - cragCavity) * 0.30;
+        let capGate = clamp(branchZone, 0.0, 1.0) * slice2 * capFade;
+        capCore = (1.0 - smoothstep(coreW2 * 0.30, coreW2 + aa2 * 1.7, d2)) * (coreW2 / (coreW2 + aa2 * 1.7)) * capGate;
+        capHalo = (1.0 - smoothstep(coreW2 * 0.50, haloW2 + aa2 * 2.4, d2)) * (haloW2 / (haloW2 + aa2 * 2.4)) * capGate;
+      }
+
+      let veinVis = (0.38 + 0.62 * clusterMask) * veinDistFade;
+      let veinCore = min(1.0, (core1 + capCore * 0.62) * veinVis);
+      veinHalo = min(1.0, (halo1 * 0.62 + capHalo * 0.38) * veinVis);
+
+      // Peristaltic bioluminescent pulse traveling organically along the warped vascular coordinates
+      let wavePhase = u.cameraLocal.w * 2.1 - (q1.x * 1.4 + q1.z * 1.1 - q1.y * 0.9) * 1.8;
+      let pulse = 0.65 + 0.35 * (0.5 + 0.5 * sin(wavePhase));
+      let dayNightScale = mix(0.98, 1.40, cel.env.z);
+
+      let emBase = in.effEmissiveAndStr.rgb;
+      let emHaloCol = emBase * vec3<f32>(0.30, 0.80, 0.48);
+      let emCoreCol = mix(emBase, vec3<f32>(0.88, 1.00, 0.64), veinCore * 0.34);
+      let veinGlow = emHaloCol * (veinHalo * 0.52) + emCoreCol * (veinCore * 1.12);
+      effEmissive = effEmissive + veinGlow * (gooMask * in.effEmissiveAndStr.w * pulse * dayNightScale);
     }
 
-    let veinVis = 0.38 + 0.62 * clusterMask;
-    let veinCore = min(1.0, (core1 + capCore * 0.62) * veinVis);
-    let veinHalo = min(1.0, (halo1 * 0.62 + capHalo * 0.38) * veinVis);
-
-    // Peristaltic bioluminescent pulse traveling organically along the warped vascular coordinates
-    let wavePhase = u.cameraLocal.w * 2.1 - (q1.x * 1.4 + q1.z * 1.1 - q1.y * 0.9) * 1.8;
-    let pulse = 0.65 + 0.35 * (0.5 + 0.5 * sin(wavePhase));
-    let dayNightScale = mix(0.98, 1.40, cel.env.z);
-
-    let gooAlbedo = mix(in.effColorAAndRough.rgb, in.effColorBAndOoze.rgb, smoothstep(-0.35, 0.45, patchN));
     // Darken the wet membrane slightly along the vascular sheath for natural organic depth in daylight
     let gooShaded = gooAlbedo * (1.0 - veinHalo * 0.40);
     albedo = mix(albedo, gooShaded, gooMask * 0.92);
     effRoughness = mix(effRoughness, 0.10, gooMask * 0.95);
-
-    let emBase = in.effEmissiveAndStr.rgb;
-    let emHaloCol = emBase * vec3<f32>(0.30, 0.80, 0.48);
-    let emCoreCol = mix(emBase, vec3<f32>(0.88, 1.00, 0.64), veinCore * 0.34);
-    let veinGlow = emHaloCol * (veinHalo * 0.52) + emCoreCol * (veinCore * 1.12);
-    effEmissive = effEmissive + veinGlow * (gooMask * in.effEmissiveAndStr.w * pulse * dayNightScale);
   }
 
   // Mode 3: Grav-Shear / Voltaic ionized crevice seams + optional rain-slick sheen
   if (seamW > 0.01) {
-    let pRotS = rotNonAxial(matPos);
-    let nRotS = rotNonAxial(nrm);
-    let swp = pRotS * 0.095;
-    let sWarp = vec3<f32>(
-      noise3D(swp.x,       swp.y,       swp.z,       4129u),
-      noise3D(swp.x + 9.4, swp.y - 6.2, swp.z + 3.8, 6733u),
-      noise3D(swp.x - 5.1, swp.y + 8.7, swp.z - 7.3, 8821u)
-    );
-    let qs = pRotS * 0.22 + sWarp * 0.58;
-    let s1a = noise3DGrad(qs.x, qs.y, qs.z, 9277u);
-    let s1b = noise3DGrad(qs.x * 2.25 - 4.1, qs.y * 2.25 + 6.3, qs.z * 2.25 - 2.9, 5417u);
-    let fs = s1a.x + s1b.x * 0.30;
-    let gs = s1a.yzw + s1b.yzw * (0.30 * 2.25);
-    let sgLen = max(length(gs), 1e-4);
-    let sgTan = gs - nRotS * dot(gs, nRotS);
-    let sgTanLen = length(sgTan);
-    let sSlice = smoothstep(0.20, 0.56, sgTanLen / sgLen) * smoothstep(0.26, 0.70, sgTanLen);
-    let ds = abs(fs) / max(sgTanLen, 0.32);
-    let aaS = dist * (1.35 / max(u.screenParams.y, 480.0)) * 0.24;
-    let seamCore = (1.0 - smoothstep(0.008, 0.028 + aaS * 1.7, ds)) * (0.028 / (0.028 + aaS * 1.7));
-    let seamHalo = (1.0 - smoothstep(0.016, 0.082 + aaS * 2.4, ds)) * (0.082 / (0.082 + aaS * 2.4));
-    let seamLine = (seamCore * 1.18 + seamHalo * 0.38) * sSlice * (1.0 - cragCavity * 0.48);
-    let snapElec = floor(u.cameraLocal.w * 14.0);
-    let elecCrackle = 0.72 + 0.28 * sin(u.cameraLocal.w * 4.2 + qs.y * 1.8 + qs.x * 1.3)
-      + 0.35 * u.effectElectric.w * pow(max(1e-5, 0.5 + 0.5 * sin(snapElec * 7.1 + qs.x * 5.2 - qs.z * 4.7)), 6.0);
-    let elecSurge = 1.0 + u.effectWindAndFlash.w * 2.35;
-    let seamCol = mix(in.effEmissiveAndStr.rgb, vec3<f32>(0.85, 0.96, 1.00), clamp(u.effectWindAndFlash.w * 0.75 + seamCore * 0.30, 0.0, 0.85));
-    effEmissive = effEmissive + seamCol * (seamLine * seamW * in.effEmissiveAndStr.w * elecCrackle * elecSurge);
+    let seamDistFade = 1.0 - smoothstep(200.0, 275.0, dist);
+    if (seamDistFade > 0.01) {
+      let pRotS = rotNonAxial(matPos);
+      let nRotS = rotNonAxial(nrm);
+      let swp = pRotS * 0.095;
+      let sWarpG = noise3DGrad(swp.x, swp.y, swp.z, 4129u);
+      let sWarp = clamp(sWarpG.yzw * 0.55, vec3<f32>(-1.0), vec3<f32>(1.0));
+      let qs = pRotS * 0.22 + sWarp * 0.58;
+      let s1a = noise3DGrad(qs.x, qs.y, qs.z, 9277u);
+      var fs = s1a.x;
+      var gs = s1a.yzw;
+      let s1bFade = 1.0 - smoothstep(95.0, 155.0, dist);
+      if (s1bFade > 0.01) {
+        let s1b = noise3DGrad(qs.x * 2.25 - 4.1, qs.y * 2.25 + 6.3, qs.z * 2.25 - 2.9, 5417u);
+        let sbW = 0.30 * s1bFade;
+        fs = fs + s1b.x * sbW;
+        gs = gs + s1b.yzw * (sbW * 2.25);
+      }
+      let sgLen = max(length(gs), 1e-4);
+      let sgTan = gs - nRotS * dot(gs, nRotS);
+      let sgTanLen = length(sgTan);
+      let sSlice = smoothstep(0.20, 0.56, sgTanLen / sgLen) * smoothstep(0.26, 0.70, sgTanLen);
+      let ds = abs(fs) / max(sgTanLen, 0.32);
+      let aaS = dist * (1.35 / max(u.screenParams.y, 480.0)) * 0.24;
+      let seamCore = (1.0 - smoothstep(0.008, 0.028 + aaS * 1.7, ds)) * (0.028 / (0.028 + aaS * 1.7));
+      let seamHalo = (1.0 - smoothstep(0.016, 0.082 + aaS * 2.4, ds)) * (0.082 / (0.082 + aaS * 2.4));
+      let seamLine = (seamCore * 1.18 + seamHalo * 0.38) * sSlice * (1.0 - cragCavity * 0.48) * seamDistFade;
+      let snapElec = floor(u.cameraLocal.w * 14.0);
+      let elecCrackle = 0.72 + 0.28 * sin(u.cameraLocal.w * 4.2 + qs.y * 1.8 + qs.x * 1.3)
+        + 0.35 * u.effectElectric.w * pow(max(1e-5, 0.5 + 0.5 * sin(snapElec * 7.1 + qs.x * 5.2 - qs.z * 4.7)), 6.0);
+      let elecSurge = 1.0 + u.effectWindAndFlash.w * 2.35;
+      let seamCol = mix(in.effEmissiveAndStr.rgb, vec3<f32>(0.85, 0.96, 1.00), clamp(u.effectWindAndFlash.w * 0.75 + seamCore * 0.30, 0.0, 0.85));
+      effEmissive = effEmissive + seamCol * (seamLine * seamW * in.effEmissiveAndStr.w * elecCrackle * elecSurge);
+    }
     if (in.effColorAAndRough.w >= 0.0) {
       effRoughness = mix(effRoughness, in.effColorAAndRough.w, seamW * exposed * 0.78);
     }

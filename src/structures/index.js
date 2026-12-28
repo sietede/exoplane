@@ -193,11 +193,11 @@ function extractBuriedCheckPoints(meshHandle, maxLocalY) {
 const buriedChecksById = new Map();
 
 export function registerAllStructures(meshRegistry) {
-  const obelisk = meshRegistry.register('alienObelisk',    ANIM_MODE.STATIC, buildAlienObelisk);
-  const ring    = meshRegistry.register('stoneRing',       ANIM_MODE.STATIC, buildStoneRing);
-  const crystal = meshRegistry.register('crystalMonolith', ANIM_MODE.STATIC, buildCrystalMonolith);
-  const beacon  = meshRegistry.register('seaBeacon',       ANIM_MODE.STATIC, buildSeaBeacon);
-  const archway = meshRegistry.register('tidalArchway',    ANIM_MODE.STATIC, buildTidalArchway);
+  const obelisk = meshRegistry.register('alienObelisk',    ANIM_MODE.STATIC, buildAlienObelisk,    { cullBack: true });
+  const ring    = meshRegistry.register('stoneRing',       ANIM_MODE.STATIC, buildStoneRing,       { cullBack: true });
+  const crystal = meshRegistry.register('crystalMonolith', ANIM_MODE.STATIC, buildCrystalMonolith, { cullBack: true });
+  const beacon  = meshRegistry.register('seaBeacon',       ANIM_MODE.STATIC, buildSeaBeacon,       { cullBack: true });
+  const archway = meshRegistry.register('tidalArchway',    ANIM_MODE.STATIC, buildTidalArchway,    { cullBack: true });
 
   buriedChecksById.set('stoneRing',       extractBuriedCheckPoints(ring,    0.0));
   buriedChecksById.set('alienObelisk',    extractBuriedCheckPoints(obelisk, -0.3));

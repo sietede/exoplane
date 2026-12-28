@@ -164,13 +164,15 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
 
   // Upper-atmosphere alien nebula band & crisp circular pinpoint stars
   // Evaluated in celestial space (celDir) so stars & nebula rotate rigidly with the sky!
+  // Skip expensive 3-octave fbm3D & star hashing during bright daylight when invisible against sky scatter.
   let starElevMask = mix(smoothstep(0.24, 0.68, dir.y), smoothstep(0.01, 0.26, dir.y), nightVis);
   let sunGlareSuppression = 1.0 - smoothstep(0.45, 0.92, maxSunDot);
+  let spaceGate = smoothstep(0.015, 0.14, max(nightVis, twilight * 0.65));
   var starGlow = vec3<f32>(0.0);
-  if (starElevMask > 0.001) {
+  if (starElevMask > 0.001 && spaceGate > 0.001) {
     let neb = fbm3D(celDir.x * 2.6, celDir.y * 2.6, celDir.z * 2.6, u.worldParams.x ^ 0x55AAu, 3);
     let nebSoft = smoothstep(0.06, 0.58, neb);
-    let nebBand = nebSoft * nebSoft * starElevMask * mix(0.02, 0.045, nightVis) * sunGlareSuppression;
+    let nebBand = nebSoft * nebSoft * starElevMask * mix(0.02, 0.045, nightVis) * sunGlareSuppression * spaceGate;
     let nebCol = mix(
       mix(u.skyHorizon.rgb, vec3<f32>(0.62, 0.44, 0.92), 0.5),
       vec3<f32>(0.36, 0.52, 0.92),
@@ -178,7 +180,7 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
     );
     baseSky = baseSky + nebCol * nebBand;
 
-    let starIntensity = mix(0.04, 2.25, pow(nightVis, 0.72)) * sunGlareSuppression;
+    let starIntensity = mix(0.04, 2.25, pow(max(1e-5, nightVis), 0.72)) * sunGlareSuppression * spaceGate;
     if (starIntensity > 0.01) {
       let brightStars = evalStarLayer(celDir, 190.0, 0.968, u.worldParams.x ^ 0x9911u, u.cameraLocal.w);
       starGlow = brightStars * (starIntensity * starElevMask);
@@ -801,6 +803,7 @@ struct PostParams {
 @group(0) @binding(4) var depthTex: texture_depth_2d;
 @group(0) @binding(5) var linSampler: sampler;
 @group(0) @binding(6) var<uniform> distEff: DistantEffectsUniforms;
+@group(0) @binding(7) var volTex: texture_2d<f32>;
 
 struct PostVSOut {
   @builtin(position) pos: vec4<f32>,
@@ -833,31 +836,27 @@ fn fs_bright(in: PostVSOut) -> @location(0) vec4<f32> {
   return vec4<f32>(min(outCol, vec3<f32>(6.0)), 1.0);
 }
 
-// Pass B: Separable 9-tap Gaussian blur
+// Pass B: Separable 5-tap hardware-bilinear Gaussian blur (exact equivalent of 9-tap kernel)
 @fragment
 fn fs_blur(in: PostVSOut) -> @location(0) vec4<f32> {
   let step = post.dirAndStep.xy;
-  let weights = array<f32, 5>(0.227027, 0.1945946, 0.1216216, 0.054054, 0.016216);
-  var acc = textureSample(srcTex, linSampler, in.uv).rgb * weights[0];
-  for (var i: i32 = 1; i < 5; i = i + 1) {
-    let off = step * f32(i);
-    acc = acc + textureSample(srcTex, linSampler, in.uv + off).rgb * weights[i];
-    acc = acc + textureSample(srcTex, linSampler, in.uv - off).rgb * weights[i];
-  }
+  let o1 = step * 1.3846154;
+  let o2 = step * 3.2307692;
+  var acc = textureSample(srcTex, linSampler, in.uv).rgb * 0.227027;
+  acc = acc + (textureSample(srcTex, linSampler, in.uv + o1).rgb + textureSample(srcTex, linSampler, in.uv - o1).rgb) * 0.3162162;
+  acc = acc + (textureSample(srcTex, linSampler, in.uv + o2).rgb + textureSample(srcTex, linSampler, in.uv - o2).rgb) * 0.0702703;
   return vec4<f32>(acc, 1.0);
 }
 
-// Pass B2: Half-res vertical Gaussian blur + half-res radial volumetric sun shafts (4x fewer depth taps!)
+// Pass B2: Quarter-res 5-tap bilinear vertical Gaussian blur + radial volumetric sun shafts
 @fragment
 fn fs_blur_and_shafts(in: PostVSOut) -> @location(0) vec4<f32> {
   let step = post.dirAndStep.xy;
-  let weights = array<f32, 5>(0.227027, 0.1945946, 0.1216216, 0.054054, 0.016216);
-  var acc = textureSample(srcTex, linSampler, in.uv).rgb * weights[0];
-  for (var i: i32 = 1; i < 5; i = i + 1) {
-    let off = step * f32(i);
-    acc = acc + textureSample(srcTex, linSampler, in.uv + off).rgb * weights[i];
-    acc = acc + textureSample(srcTex, linSampler, in.uv - off).rgb * weights[i];
-  }
+  let o1 = step * 1.3846154;
+  let o2 = step * 3.2307692;
+  var acc = textureSample(srcTex, linSampler, in.uv).rgb * 0.227027;
+  acc = acc + (textureSample(srcTex, linSampler, in.uv + o1).rgb + textureSample(srcTex, linSampler, in.uv - o1).rgb) * 0.3162162;
+  acc = acc + (textureSample(srcTex, linSampler, in.uv + o2).rgb + textureSample(srcTex, linSampler, in.uv - o2).rgb) * 0.0702703;
   var outLight = acc * u.sunTint.w;
 
   // Screen-space radial volumetric light shafts streaming past rock arches & spires
@@ -901,75 +900,62 @@ fn acesFilm(x: vec3<f32>) -> vec3<f32> {
   return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
-// Pass C: Final Composite (HDR scene + unified depth-aware volumetric distant phenomena + bloom/shafts + weather + ACES)
+// Pass B3: Half-resolution depth-aware 3D volumetric distant & approaching regional phenomena
+// Outputs vec4(premultipliedColorPlusEmit, backgroundTransmittance) at 4x fewer pixels than full-res.
 @fragment
-fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
-  var hdr = textureSample(srcTex, linSampler, in.uv).rgb;
-  let bloomAndShafts = textureSample(bloomTex, linSampler, in.uv).rgb;
-
+fn fs_distant_vol(in: PostVSOut) -> @location(0) vec4<f32> {
   let openAir = 1.0 - u.skyZenith.w * 0.85;
-  let dustEnv = u.effectSkyAndPost.w * openAir;
-  let elecEnv = u.effectElectric.w * openAir;
-  let flash = u.effectWindAndFlash.w * openAir;
   let distCount = min(u32(distEff.header.x + 0.5), MAX_DISTANT_EFFECTS);
+  if (distCount == 0u || openAir <= 0.02) {
+    return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+  }
+
+  let ndc = vec2<f32>(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
+  let pNear = u.invViewProj * vec4<f32>(ndc, 0.0, 1.0);
+  let pFar = u.invViewProj * vec4<f32>(ndc, 1.0, 1.0);
+  let viewDir = normalize(pFar.xyz / pFar.w - pNear.xyz / pNear.w);
+  if (viewDir.y <= -0.62 || viewDir.y >= 0.94) {
+    return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+  }
+
+  // Conservative 2x2 minimum depth prevents distant storms behind mountain ridges from bleeding over silhouettes
+  let depthDimsI = vec2<i32>(textureDimensions(depthTex));
+  let maxPx = depthDimsI - vec2<i32>(1, 1);
+  let basePx = clamp(vec2<i32>(floor(in.uv * vec2<f32>(depthDimsI) - vec2<f32>(0.5))), vec2<i32>(0, 0), maxPx);
+  let d00 = textureLoad(depthTex, basePx, 0);
+  let d10 = textureLoad(depthTex, min(basePx + vec2<i32>(1, 0), maxPx), 0);
+  let d01 = textureLoad(depthTex, min(basePx + vec2<i32>(0, 1), maxPx), 0);
+  let d11 = textureLoad(depthTex, min(basePx + vec2<i32>(1, 1), maxPx), 0);
+  let sceneDepth = min(min(d00, d10), min(d01, d11));
+  let isSky = sceneDepth >= 0.999997;
+  var sceneDist: f32 = u.screenParams.w;
+  if (!isSky) {
+    let pScene = u.invViewProj * vec4<f32>(ndc, sceneDepth, 1.0);
+    sceneDist = length(pScene.xyz / pScene.w - u.cameraLocal.xyz);
+  }
+
+  let camWorldY = u.cameraLocal.y + f32(u.originChunk.y) * CHUNK_WORLD_SIZE;
+  var effDist: f32 = select(sceneDist, 1e6, isSky);
+  if (isSky && camWorldY > SEA_LEVEL + 0.5 && viewDir.y < -0.002) {
+    let tWater = (SEA_LEVEL - camWorldY) / viewDir.y;
+    effDist = min(effDist, tWater);
+  }
+
+  let dustEnv = u.effectSkyAndPost.w * openAir;
   let baseFogEnd = max(u.fogParams.y, 120.0);
   let farHorizonEnd = max(u.skyHorizon.w, baseFogEnd * 2.0);
   let effFarEnd = min(max(distEff.header.w, 600.0), farHorizonEnd * 0.96);
   let t = u.cameraLocal.w;
-  var fgStormOcc: f32 = 0.0;
 
-  if (distCount > 0u || dustEnv > 0.01 || elecEnv > 0.01 || flash > 0.01) {
-    let ndc = vec2<f32>(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
-    let pNear = u.invViewProj * vec4<f32>(ndc, 0.0, 1.0);
-    let pFar = u.invViewProj * vec4<f32>(ndc, 1.0, 1.0);
-    let viewDir = normalize(pFar.xyz / pFar.w - pNear.xyz / pNear.w);
+  let skyReveal = select(evalFarHorizonDissolve(effDist, farHorizonEnd), 1.0, isSky && effDist > farHorizonEnd * 0.85);
+  let depthFeather = max(24.0, min(effDist * 0.04, 160.0));
+  // O(1) CPU-precomputed minimum edge distance skips foreground terrain pixels when all effects lie behind terrain
+  let hasApproaching = (effDist + depthFeather > u.farInstanceParams.w);
 
-    let depthDims = vec2<f32>(textureDimensions(depthTex));
-    let px = vec2<i32>(clamp(in.uv * depthDims, vec2<f32>(0.0), depthDims - vec2<f32>(1.0)));
-    let sceneDepth = textureLoad(depthTex, px, 0);
-    let isSky = sceneDepth >= 0.999997;
-    var sceneDist: f32 = u.screenParams.w;
-    if (!isSky) {
-      let pScene = u.invViewProj * vec4<f32>(ndc, sceneDepth, 1.0);
-      sceneDist = length(pScene.xyz / pScene.w - u.cameraLocal.xyz);
-    }
+  var outRgb = vec3<f32>(0.0);
+  var outTrans: f32 = 1.0;
 
-    let camWorldY = u.cameraLocal.y + f32(u.originChunk.y) * CHUNK_WORLD_SIZE;
-    // Bound ocean-horizon sky pixels by the analytic water plane so distant storms never paint over foreground ocean
-    var effDist: f32 = select(sceneDist, 1e6, isSky);
-    if (isSky && camWorldY > SEA_LEVEL + 0.5 && viewDir.y < -0.002) {
-      let tWater = (SEA_LEVEL - camWorldY) / viewDir.y;
-      effDist = min(effDist, tWater);
-    }
-
-    // Distant clipmap writes real depth out to farHorizonEnd: solid multi-kilometer mountain ranges
-    // now genuinely occlude storms behind them, only revealing behind-terrain storms at the far sky dissolve rim.
-    let skyReveal = select(evalFarHorizonDissolve(effDist, farHorizonEnd), 1.0, isSky && effDist > farHorizonEnd * 0.85);
-    let depthFeather = max(24.0, min(effDist * 0.04, 160.0));
-
-    var hasApproaching = false;
-    if (distCount > 0u && openAir > 0.02 && skyReveal <= 0.003) {
-      for (var di: u32 = 0u; di < distCount; di = di + 1u) {
-        let it = distEff.items[di];
-        if (it.state.z >= 0.88) { continue; }
-        let cXZ = it.posRadType.xy;
-        let rad = max(it.posRadType.z, 1.0);
-        let hDir = vec2<f32>(it.state.x, it.state.y);
-        let hPerp = vec2<f32>(-hDir.y, hDir.x);
-        let asp = max(1.0, it.visual.z);
-        let qE = length(vec2<f32>(dot(-cXZ, hDir), dot(-cXZ, hPerp) * asp) / rad);
-        let edgeD = select((1.0 - 1.0 / max(qE, 1e-4)) * length(cXZ), 0.0, qE <= 1.0);
-        if (edgeD < effDist + depthFeather) {
-          hasApproaching = true;
-          break;
-        }
-      }
-    }
-
-    // Unified Depth-Aware 3D Volumetric Distant & Approaching Regional Phenomena
-    // Sculpted in normalized local 3D (ex, h, ez) space with soft outer radial falloff,
-    // directional volumetric self-shadowing, and real multi-kilometer mountain occlusion.
-    if (distCount > 0u && openAir > 0.02 && (skyReveal > 0.003 || hasApproaching) && viewDir.y > -0.62 && viewDir.y < 0.94) {
+  if (skyReveal > 0.003 || hasApproaching) {
       let daylight = distEff.header.y;
       let nightVis = distEff.header.z;
       let litScale = 0.14 + 0.86 * daylight;
@@ -1358,22 +1344,59 @@ fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
           }
         }
 
-        // Composite this distant phenomenon cleanly onto hdr (with soft emissive self-compression preventing neon blowout)
+        // Accumulate premultiplied distant phenomenon color + background transmittance
         let softEmit = vec3<f32>(1.0) - exp(-accumEmit * baseVis * 1.15);
         let rawAlpha = 1.0 - trans;
         let effAlpha = clamp(rawAlpha * baseVis, 0.0, 0.94);
         let colScale = select(baseVis, effAlpha / max(rawAlpha, 1e-4), rawAlpha > 1e-4);
-        hdr = hdr * (1.0 - effAlpha) + accumCol * colScale + softEmit * 0.92;
-        fgStormOcc = clamp(fgStormOcc + nearOccAcc * baseVis, 0.0, 0.92);
+        outRgb = outRgb * (1.0 - effAlpha) + accumCol * colScale + softEmit * 0.92;
+        outTrans = outTrans * (1.0 - effAlpha);
       }
     }
 
-    // Add scene bloom & volumetric sun shafts after distant sky phenomena so foreground bioluminescent
-    // flora/crystals bloom cleanly over distant storms, while approaching foreground storms dim shafts behind them.
-    hdr = hdr + bloomAndShafts * (1.0 - fgStormOcc * 0.75);
+  return vec4<f32>(outRgb, outTrans);
+}
+
+// Pass C: Final Composite (HDR scene + half-res distant volumetrics + quarter-res bloom/shafts + local weather + ACES)
+@fragment
+fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
+  var hdr = textureSample(srcTex, linSampler, in.uv).rgb;
+  let bloomAndShafts = textureSample(bloomTex, linSampler, in.uv).rgb;
+
+  let openAir = 1.0 - u.skyZenith.w * 0.85;
+  let dustEnv = u.effectSkyAndPost.w * openAir;
+  let elecEnv = u.effectElectric.w * openAir;
+  let flash = u.effectWindAndFlash.w * openAir;
+  let t = u.cameraLocal.w;
+
+  var bloomDim: f32 = 1.0;
+  if (post.dirAndStep.z > 0.5) {
+    let vol = textureSample(volTex, linSampler, in.uv);
+    hdr = hdr * vol.a + vol.rgb;
+    if (u.farInstanceParams.w < u.fogParams.y) {
+      bloomDim = 1.0 - (1.0 - vol.a) * 0.55;
+    }
+  }
+  hdr = hdr + bloomAndShafts * bloomDim;
+
+  // Local foreground storm curtains / rain streaks / lightning glare (skipped completely on clear/calm frames)
+  if (dustEnv > 0.01 || elecEnv > 0.01 || flash > 0.01) {
+    let ndc = vec2<f32>(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
+    let pNear = u.invViewProj * vec4<f32>(ndc, 0.0, 1.0);
+    let pFar = u.invViewProj * vec4<f32>(ndc, 1.0, 1.0);
+    let viewDir = normalize(pFar.xyz / pFar.w - pNear.xyz / pNear.w);
+
+    let depthDims = vec2<f32>(textureDimensions(depthTex));
+    let px = vec2<i32>(clamp(in.uv * depthDims, vec2<f32>(0.0), depthDims - vec2<f32>(1.0)));
+    let sceneDepth = textureLoad(depthTex, px, 0);
+    let isSky = sceneDepth >= 0.999997;
+    var sceneDist: f32 = u.screenParams.w;
+    if (!isSky) {
+      let pScene = u.invViewProj * vec4<f32>(ndc, sceneDepth, 1.0);
+      sceneDist = length(pScene.xyz / pScene.w - u.cameraLocal.xyz);
+    }
 
     // Blowing sandstorm curtains & whipping sunlit grit sheets (thickens rapidly with depth)
-    // Uses rotated 3D view-direction coordinates so curtains wrap seamlessly 360 deg with no azimuth seam
     if (dustEnv > 0.01) {
       let depthMask = smoothstep(4.0, 68.0, sceneDist);
       let nearMask = smoothstep(2.5, 22.0, sceneDist);
@@ -1418,8 +1441,6 @@ fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
       }
       hdr = hdr + vec3<f32>(0.09, 0.12, 0.22) * (flash * 0.85) + vec3<f32>(0.55, 0.68, 1.25) * (flash * strikeGlare);
     }
-  } else {
-    hdr = hdr + bloomAndShafts;
   }
 
   // Subtle regional weather atmosphere vignette & peripheral veil (fades out inside caves)
