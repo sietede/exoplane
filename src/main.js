@@ -1987,7 +1987,7 @@ class AlienWorldApp {
 
     // 6b. Frustum-cull active chunks, far-scatter tiles & far-clipmap patch blocks
     const { visibleOpaque, visibleFade, instVisible: instChunks, shadowVisible, anyWaterChunk } = this.chunkPool.prepareDrawList(
-      originX, originY, originZ, frustumPlanes, dt, camLocal, fogEnd, shadowFrustumPlanes
+      originX, originY, originZ, frustumPlanes, dt, camLocal, fogEnd, shadowFrustumPlanes, celState.shadowDir
     );
     const farVisibleTiles = this.farScatterPool.prepareDrawList(
       originX, originY, originZ, frustumPlanes, dt

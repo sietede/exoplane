@@ -71,6 +71,36 @@ fn inShadowFrustum(pos: vec3<f32>, radius: f32) -> bool {
   return abs(sc.x) <= 1.0 + padX && abs(sc.y) <= 1.0 + padY && sc.z >= -padZ && sc.z <= 1.0 + padZ;
 }
 
+// Exact Cyrus-Beck segment-vs-camera-frustum test: keeps an off-camera shadow caster ONLY if its
+// downwind shadow ray [a -> b] actually enters the visible camera frustum (eliminates 360-deg shadow-box bloat).
+fn segmentInFrustum(a: vec3<f32>, b: vec3<f32>, radius: f32) -> bool {
+  var tMin: f32 = 0.0;
+  var tMax: f32 = 1.0;
+  for (var i: u32 = 0u; i < 6u; i = i + 1u) {
+    let p = cull.frustumPlanes[i];
+    let da = dot(p.xyz, a) + p.w + radius;
+    let db = dot(p.xyz, b) + p.w + radius;
+    if (da < 0.0 && db < 0.0) {
+      return false;
+    }
+    if (da < 0.0) {
+      tMin = max(tMin, -da / max(db - da, 1e-5));
+    } else if (db < 0.0) {
+      tMax = min(tMax, da / max(da - db, 1e-5));
+    }
+    if (tMin > tMax) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Downwind shadow-cast unit vector (-shadowDir), extracted directly from orthographic shadowViewProj Z-row
+fn shadowDownwindDir() -> vec3<f32> {
+  let g = vec3<f32>(u.shadowViewProj[0].z, u.shadowViewProj[1].z, u.shadowViewProj[2].z);
+  return g / max(length(g), 1e-6);
+}
+
 @compute @workgroup_size(64)
 fn cullChunkInstances(@builtin(global_invocation_id) gid: vec3<u32>) {
   let chunkIdx = gid.y;
@@ -108,13 +138,26 @@ fn cullChunkInstances(@builtin(global_invocation_id) gid: vec3<u32>) {
     return;
   }
 
-  // Dual frustum cull: retain instances visible in the camera frustum OR shadow-casting instances inside
-  // the orthographic directional shadow box (prevents elevated Grav-Shear shards & overhead flora/creatures
-  // from dropping their shadows right under the player's feet as they pass above/behind the camera).
+  // Fast camera frustum check first; only test downwind shadow-ray intersection for off-camera shadow casters
   let boundR = inst.posScale.w * 5.0 + orbitR + 10.0;
-  let castsShadow = u.fogColor.w > 0.5 && animMode != 5u && animMode != 11u && animMode != 13u;
-  if (!inFrustum(relPos, boundR) && !(castsShadow && inShadowFrustum(relPos, boundR))) {
-    return;
+  if (!inFrustum(relPos, boundR)) {
+    let castsShadow = u.fogColor.w > 0.5 && animMode != 5u && animMode != 11u && animMode != 13u;
+    if (!castsShadow) {
+      return;
+    }
+    let isFlyer = (animMode == 3u || animMode == 4u);
+    // Flying critters fade their shadows out completely by 135 m in instances.wgsl.js
+    if (isFlyer && distSq > 135.0 * 135.0) {
+      return;
+    }
+    let rayDir = shadowDownwindDir();
+    let invSin = 1.0 / max(-rayDir.y, 0.16);
+    let maxDrop = select(select(inst.posScale.w * 4.5 + 4.0, 32.0, isFlyer), 64.0, animMode == 12u);
+    let maxThrow = select(32.0, 165.0, animMode == 12u || isFlyer);
+    let castLen = min(maxDrop * invSin, maxThrow);
+    if (!segmentInFrustum(relPos, relPos + rayDir * castLen, boundR) || !inShadowFrustum(relPos, boundR)) {
+      return;
+    }
   }
 
   if (atomicLoad(&meshIndirect[meshId].instanceCount) >= MAX_VISIBLE_PER_MESH) {
@@ -215,9 +258,18 @@ fn appendDynamic(@builtin(global_invocation_id) gid: vec3<u32>) {
   let planetDrop = evalPlanetDrop(hDist, u.fogParams.y);
   let cullPos = vec3<f32>(relPos.x, relPos.y - planetDrop, relPos.z);
   let boundR = inst.posScale.w * 18.0 + 10.0;
-  let castsShadow = u.fogColor.w > 0.5 && animMode != 5u && animMode != 11u && animMode != 13u && !(animMode == 15u && inst.colorGlow.w > 3.8);
-  if (!inFrustum(cullPos, boundR) && !(castsShadow && inShadowFrustum(cullPos, boundR))) {
-    return;
+  if (!inFrustum(cullPos, boundR)) {
+    let castsShadow = u.fogColor.w > 0.5 && animMode != 5u && animMode != 11u && animMode != 13u && !(animMode == 15u && inst.colorGlow.w > 3.8);
+    if (!castsShadow) {
+      return;
+    }
+    let rayDir = shadowDownwindDir();
+    let invSin = 1.0 / max(-rayDir.y, 0.16);
+    let maxDrop = select(68.0, inst.posScale.w * 14.0 + 12.0, animMode == 0u || animMode == 15u);
+    let castLen = min(maxDrop * invSin, 165.0);
+    if (!segmentInFrustum(cullPos, cullPos + rayDir * castLen, boundR) || !inShadowFrustum(cullPos, boundR)) {
+      return;
+    }
   }
   if (atomicLoad(&meshIndirect[meshId].instanceCount) >= MAX_VISIBLE_PER_MESH) {
     return;

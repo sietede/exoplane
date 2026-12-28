@@ -28,6 +28,24 @@ function chunkKey(cx, cy, cz) {
   return `${cx},${cy},${cz}`;
 }
 
+function segmentInFrustum(ax, ay, az, bx, by, bz, radius, planes) {
+  let tMin = 0.0;
+  let tMax = 1.0;
+  for (let i = 0; i < 6; i++) {
+    const p = planes[i];
+    const da = p[0] * ax + p[1] * ay + p[2] * az + p[3] + radius;
+    const db = p[0] * bx + p[1] * by + p[2] * bz + p[3] + radius;
+    if (da < 0.0 && db < 0.0) return false;
+    if (da < 0.0) {
+      tMin = Math.max(tMin, -da / Math.max(db - da, 1e-5));
+    } else if (db < 0.0) {
+      tMax = Math.min(tMax, da / Math.max(da - db, 1e-5));
+    }
+    if (tMin > tMax) return false;
+  }
+  return true;
+}
+
 export class ChunkPool {
   constructor(device, qualityPreset, viewDistPreset, biomeGpuBuffer, ruleGpuBuffer, biomeCount, ruleCount, effectGpuBuffer, effectCount) {
     this.device = device;
@@ -603,7 +621,8 @@ export class ChunkPool {
     dt = 0.016,
     camLocal = [0, 0, 0],
     fogEnd = 390.0,
-    shadowFrustumPlanes = null
+    shadowFrustumPlanes = null,
+    shadowDir = null
   ) {
     const visibleOpaque = [];
     const visibleFade = [];
@@ -615,6 +634,11 @@ export class ChunkPool {
     // Any chunk whose farthest horizontal corner lies strictly inside (fogEnd - 36 m) needs zero Bayer distance-fade discard
     const opaqueSafeDist = Math.max(0.0, fogEnd - 86.0);
     const opaqueSafeDistSq = opaqueSafeDist * opaqueSafeDist;
+    const hasShadowRay = !!(shadowFrustumPlanes && shadowDir);
+    const shadowCastLen = hasShadowRay ? Math.min(68.0 / Math.max(shadowDir[1], 0.16), 165.0) : 0.0;
+    const shRayX = hasShadowRay ? -shadowDir[0] * shadowCastLen : 0.0;
+    const shRayY = hasShadowRay ? -shadowDir[1] * shadowCastLen : 0.0;
+    const shRayZ = hasShadowRay ? -shadowDir[2] * shadowCastLen : 0.0;
 
     for (const entry of this.active.values()) {
       if (entry.fade < 1.0) {
@@ -665,12 +689,15 @@ export class ChunkPool {
           visibleFade.push(item);
         }
         instVisible.push(item);
+      } else if (sphereInFrustum(cx, cy, cz, 84.0, frustumPlanes)) {
+        // Wider 84 m sphere keeps elevated & orbiting creatures/shards visible even after their parent ground chunk passes below/behind camera
+        instVisible.push({ ...entry, ox, oy, oz });
       } else if (
-        sphereInFrustum(cx, cy, cz, 96.0, frustumPlanes) ||
-        (shadowFrustumPlanes && sphereInFrustum(cx, cy, cz, 96.0, shadowFrustumPlanes))
+        hasShadowRay &&
+        sphereInFrustum(cx, cy, cz, 92.0, shadowFrustumPlanes) &&
+        segmentInFrustum(cx, cy + 44.0, cz, cx + shRayX, cy + 44.0 + shRayY, cz + shRayZ, 56.0, frustumPlanes)
       ) {
-        // Wider 96 m sphere keeps elevated & orbiting creatures/shards visible even after their parent ground
-        // chunk passes below/behind camera, and keeps off-camera shadow casters active inside the shadow frustum
+        // Include off-camera shadow-frustum chunks ONLY when their downwind shadow ray intersects the camera frustum
         instVisible.push({ ...entry, ox, oy, oz });
       }
     }
