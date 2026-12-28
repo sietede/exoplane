@@ -745,15 +745,24 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
   }
 
   // Towering billowing ochre sandstorm wall overhead inside Dust Maelstroms
+  // Sampled directly on rotated 3D view-direction coordinates (zero atan2 azimuth seam or pole pinch)
   if (dustEnv > 0.01) {
     let t = u.cameraLocal.w;
     let wDir = u.effectWindAndFlash.xy;
-    let az = atan2(dir.z, dir.x);
     let windSweep = dot(dir.xz, vec2<f32>(-wDir.y, wDir.x));
-    let dUV = vec2<f32>(az * 1.9 + windSweep * 1.6 - t * 0.16, dir.y * 4.4 - t * 0.05);
-    let billowA = fbm2D(dUV.x, dUV.y, u.worldParams.x ^ 0x5B21u, 3);
-    let billowB = fbm2D(dUV.x * 2.1 - t * 0.28, dUV.y * 1.8 + billowA * 0.65, u.worldParams.x ^ 0x9E43u, 2);
-    let billow = clamp(0.5 + billowA * 0.42 + billowB * 0.30, 0.0, 1.0);
+    let angA = t * 0.085;
+    let cA = cos(angA);
+    let sA = sin(angA);
+    let rxA = dir.x * cA + dir.z * sA;
+    let rzA = dir.z * cA - dir.x * sA;
+    let billowA = fbm3D(rxA * 2.0, dir.y * 4.4 - t * 0.05 + windSweep * 0.45, rzA * 2.0, u.worldParams.x ^ 0x5B21u, 3);
+    let angB = t * 0.155;
+    let cB = cos(angB);
+    let sB = sin(angB);
+    let rxB = dir.x * cB + dir.z * sB;
+    let rzB = dir.z * cB - dir.x * sB;
+    let billowB = fbm3D(rxB * 4.1 + billowA * 0.45, dir.y * 7.8 - t * 0.09 + billowA * 0.65, rzB * 4.1 - billowA * 0.45, u.worldParams.x ^ 0x9E43u, 2);
+    let billow = clamp(0.5 + billowA * 0.48 + billowB * 0.34, 0.0, 1.0);
     let elevVeil = mix(0.42, 0.96, 1.0 - smoothstep(-0.05, 0.85, dir.y));
     let dustWallCol = mix(u.fogColor.rgb * 0.86, u.skyHorizon.rgb * 1.06, billow);
     sky = mix(sky, dustWallCol, dustEnv * elevVeil * (0.58 + 0.32 * billow));
@@ -763,7 +772,7 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
   let auroraStr = u.effectSkyAndPost.y;
   if (auroraStr > 0.01 && dir.y > 0.05) {
     let az = atan2(dir.z, dir.x);
-    let waveA = sin(az * 4.5 + u.cameraLocal.w * 0.28 + sin(az * 2.0 - u.cameraLocal.w * 0.17) * 1.4);
+    let waveA = sin(az * 5.0 + u.cameraLocal.w * 0.28 + sin(az * 2.0 - u.cameraLocal.w * 0.17) * 1.4);
     let ribbon = smoothstep(0.22, 0.92, waveA * 0.5 + 0.5);
     let rays = 0.55 + 0.45 * sin(az * 28.0 + u.cameraLocal.w * 1.1 + dir.y * 6.0);
     let altBand = smoothstep(0.05, 0.24, dir.y) * (1.0 - smoothstep(0.46, 0.88, dir.y));
@@ -1268,15 +1277,23 @@ fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
     hdr = hdr + bloomAndShafts * (1.0 - fgStormOcc * 0.75);
 
     // Blowing sandstorm curtains & whipping sunlit grit sheets (thickens rapidly with depth)
+    // Uses rotated 3D view-direction coordinates so curtains wrap seamlessly 360 deg with no azimuth seam
     if (dustEnv > 0.01) {
       let depthMask = smoothstep(4.0, 68.0, sceneDist);
       let nearMask = smoothstep(2.5, 22.0, sceneDist);
-      let az = atan2(viewDir.z, viewDir.x);
-      let sheetUV1 = vec2<f32>(az * 2.4 - t * 1.15, viewDir.y * 5.2 + t * 0.14);
-      let sheetUV2 = vec2<f32>(az * 5.8 - t * 2.65, viewDir.y * 13.5 - t * 0.45);
-      let s1 = fbm2D(sheetUV1.x, sheetUV1.y, u.worldParams.x ^ 0x31A9u, 2) * 0.5 + 0.5;
-      let s2 = noise2D(sheetUV2.x, sheetUV2.y, u.worldParams.x ^ 0x74C3u) * 0.5 + 0.5;
-      let gritStreak = pow(max(1e-5, smoothstep(0.48, 0.94, s2)), 2.2) * (0.55 + 0.45 * s1);
+      let ang1 = t * 0.48;
+      let c1 = cos(ang1);
+      let s1Rot = sin(ang1);
+      let rx1 = viewDir.x * c1 + viewDir.z * s1Rot;
+      let rz1 = viewDir.z * c1 - viewDir.x * s1Rot;
+      let ang2 = t * 0.46;
+      let c2 = cos(ang2);
+      let s2Rot = sin(ang2);
+      let rx2 = viewDir.x * c2 + viewDir.z * s2Rot;
+      let rz2 = viewDir.z * c2 - viewDir.x * s2Rot;
+      let s1 = clamp(fbm3D(rx1 * 2.4, viewDir.y * 5.2 + t * 0.14, rz1 * 2.4, u.worldParams.x ^ 0x31A9u, 2) * 0.58 + 0.5, 0.0, 1.0);
+      let s2 = noise3D(rx2 * 5.8, viewDir.y * 13.5 - t * 0.45, rz2 * 5.8, u.worldParams.x ^ 0x74C3u) * 0.5 + 0.5;
+      let gritStreak = pow(max(1e-5, smoothstep(0.46, 0.90, s2)), 2.2) * (0.55 + 0.45 * s1);
       let dustCol = mix(u.fogColor.rgb * 0.92, u.skyHorizon.rgb * 1.12, s1);
       let curtainAmt = dustEnv * (depthMask * (0.26 + 0.24 * s1) + nearMask * gritStreak * 0.26);
       hdr = mix(hdr, dustCol, clamp(curtainAmt, 0.0, 0.62));
