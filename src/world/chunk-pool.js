@@ -127,7 +127,7 @@ export class ChunkPool {
     });
     this.columnCacheBuffer = dev.createBuffer({
       label: 'column-cache-2d',
-      size: DENSITY_GRID * DENSITY_GRID * 64,
+      size: DENSITY_GRID * DENSITY_GRID * 96,
       usage: GPUBufferUsage.STORAGE,
     });
     this.cellVertTableBuffer = dev.createBuffer({

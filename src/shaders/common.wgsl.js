@@ -144,6 +144,8 @@ struct ColumnCacheEntry {
   tp0: vec4<f32>,           // baseHeight, hillAmp, hillFreq, ridgeWeight
   tp1: vec4<f32>,           // terraceStrength, spireStrength, overhangStrength, archStrength
   tp2: vec4<f32>,           // caveDensity, warpAmp, rawMacroH, 0.0
+  archData: vec4<f32>,      // horizDist, yCenter, rH, rV
+  caveData: vec4<f32>,      // horizDist, yCenter, rH, rV
 };
 
 struct InstanceGpuData {
@@ -206,6 +208,35 @@ fn noise2D(x: f32, z: f32, seed: u32) -> f32 {
   let c = hashToSigned(hash2i(ix,     iz + 1, seed));
   let d = hashToSigned(hash2i(ix + 1, iz + 1, seed));
   return mix(mix(a, b, ux), mix(c, d, ux), uz);
+}
+
+// Analytical 2D value noise + exact spatial gradient (x=val, y=dn/dx, z=dn/dz) from a single 4-corner lookup
+fn noise2DGrad(x: f32, z: f32, seed: u32) -> vec3<f32> {
+  let fx0 = floor(x);
+  let fz0 = floor(z);
+  let ix = i32(fx0);
+  let iz = i32(fz0);
+  let tx = x - fx0;
+  let tz = z - fz0;
+  let ux = fadeCurve(tx);
+  let uz = fadeCurve(tz);
+  let dux = fadeDeriv(tx);
+  let duz = fadeDeriv(tz);
+
+  let a = hashToSigned(hash2i(ix,     iz,     seed));
+  let b = hashToSigned(hash2i(ix + 1, iz,     seed));
+  let c = hashToSigned(hash2i(ix,     iz + 1, seed));
+  let d = hashToSigned(hash2i(ix + 1, iz + 1, seed));
+
+  let k0 = a;
+  let k1 = b - a;
+  let k2 = c - a;
+  let k3 = a - b - c + d;
+
+  let val = k0 + k1 * ux + k2 * uz + k3 * ux * uz;
+  let dx = dux * (k1 + k3 * uz);
+  let dz = duz * (k2 + k3 * ux);
+  return vec3<f32>(val, dx, dz);
 }
 
 fn noise3D(x: f32, y: f32, z: f32, seed: u32) -> f32 {
@@ -672,9 +703,112 @@ fn smax(a: f32, b: f32, k: f32) -> f32 {
   return max(a, b) + h * h * k * 0.25;
 }
 
-fn smin(a: f32, b: f32, k: f32) -> f32 {
-  let h = max(k - abs(a - b), 0.0) / k;
-  return min(a, b) - h * h * k * 0.25;
+struct ColumnCarves {
+  archData: vec4<f32>, // horizDist, yCenter, rH, rV
+  caveData: vec4<f32>, // horizDist, yCenter, rH, rV
+};
+
+// Compute 2D-guided, buttress-verified arch & cave corridor parameters once per (x, z) column.
+// Exact mirror of evalColumnCarves() in src/world/density.js.
+fn evalColumnCarves(x: f32, z: f32, tp: BlendedTerrain, seed: u32) -> ColumnCarves {
+  var archData = vec4<f32>(1e6, 0.0, 0.0, 0.0);
+  var caveData = vec4<f32>(1e6, 0.0, 0.0, 0.0);
+  let warpMargin = 0.45 * tp.warpAmp * tp.overhangStrength;
+
+  // 1. Grounded Natural Rock Arches
+  if (tp.archStrength > 0.01) {
+    let aFreq: f32 = 0.0145;
+    let ag = noise2DGrad(x * aFreq, z * aFreq, seed ^ 0x778899AAu);
+    let rawGrad = length(ag.yz);
+    let gradOk = smoothstep(0.26, 0.62, rawGrad) * smoothstep(0.01, 0.22, tp.archStrength);
+    let rHMax = (4.6 + 4.4 * tp.archStrength) * gradOk;
+    if (rHMax > 1.5) {
+      let worldGrad = max(rawGrad * aFreq, 1e-4);
+      let signedDist = ag.x / worldGrad;
+      let horizDist = abs(signedDist);
+      if (horizDist < rHMax + 9.0) {
+        let invG = 1.0 / max(rawGrad, 1e-5);
+        let nx = ag.y * invG;
+        let nz = ag.z * invG;
+        let cx = x - nx * signedDist;
+        let cz = z - nz * signedDist;
+
+        let d1 = rHMax + 4.5;
+        let d2 = rHMax + 11.5;
+        let hL1 = evalMacroHeightWithParams(cx + nx * d1, cz + nz * d1, tp, seed);
+        let hL2 = evalMacroHeightWithParams(cx + nx * d2, cz + nz * d2, tp, seed);
+        let hR1 = evalMacroHeightWithParams(cx - nx * d1, cz - nz * d1, tp, seed);
+        let hR2 = evalMacroHeightWithParams(cx - nx * d2, cz - nz * d2, tp, seed);
+        let supportH = max(min(hL1, hL2), min(hR1, hR2));
+        let roofMargin = 9.0 + warpMargin;
+
+        let baseY = max(3.5, tp.baseHeight - 2.0);
+        let yWave = noise2D(cx * 0.0085 + 11.3, cz * 0.0085 - 7.1, seed ^ 0xBBCCDDEEu);
+        let desiredY0 = baseY + yWave * 12.0;
+        let desiredRV = (4.2 + 3.8 * tp.archStrength) * gradOk;
+
+        let maxCeiling = supportH - roofMargin;
+        let clampedTop = min(desiredY0 + desiredRV, maxCeiling);
+        let floorY = max(-10.0, desiredY0 - desiredRV);
+        let availH = clampedTop - floorY;
+        if (availH > 3.5) {
+          let hFade = smoothstep(3.5, 9.0, availH);
+          let archRV = min(desiredRV, availH * 0.5);
+          let archY0 = clampedTop - archRV;
+          let archRH = rHMax * hFade;
+          archData = vec4<f32>(horizDist, archY0, archRH, archRV);
+        }
+      }
+    }
+  }
+
+  // 2. Grounded Subterranean Caves & Cliff Grottos
+  if (tp.caveDensity > 0.01) {
+    let cFreq: f32 = 0.0165;
+    let cg = noise2DGrad(x * cFreq - 17.3, z * cFreq + 29.1, seed ^ 0x11223344u);
+    let rawGrad = length(cg.yz);
+    let gradOk = smoothstep(0.26, 0.62, rawGrad) * smoothstep(0.01, 0.18, tp.caveDensity);
+    let rHMax = (3.4 + 4.4 * tp.caveDensity) * gradOk;
+    if (rHMax > 1.5) {
+      let worldGrad = max(rawGrad * cFreq, 1e-4);
+      let signedDist = cg.x / worldGrad;
+      let horizDist = abs(signedDist);
+      if (horizDist < rHMax + 9.0) {
+        let invG = 1.0 / max(rawGrad, 1e-5);
+        let nx = cg.y * invG;
+        let nz = cg.z * invG;
+        let cx = x - nx * signedDist;
+        let cz = z - nz * signedDist;
+
+        let d1 = rHMax + 4.5;
+        let d2 = rHMax + 11.5;
+        let hL1 = evalMacroHeightWithParams(cx + nx * d1, cz + nz * d1, tp, seed);
+        let hL2 = evalMacroHeightWithParams(cx + nx * d2, cz + nz * d2, tp, seed);
+        let hR1 = evalMacroHeightWithParams(cx - nx * d1, cz - nz * d1, tp, seed);
+        let hR2 = evalMacroHeightWithParams(cx - nx * d2, cz - nz * d2, tp, seed);
+        let supportH = max(min(hL1, hL2), min(hR1, hR2));
+        let roofMargin = 9.5 + warpMargin;
+
+        let yWave = noise2D(cx * 0.009 + 41.7, cz * 0.009 - 19.3, seed ^ 0x55667788u);
+        let caveMid = min(tp.baseHeight - 10.0, 12.0) + yWave * 11.0;
+        let desiredRV = (3.2 + 3.4 * tp.caveDensity) * gradOk;
+
+        let maxCeiling = min(tp.baseHeight - 3.0, supportH - roofMargin);
+        let clampedTop = min(caveMid + desiredRV, maxCeiling);
+        let floorY = max(-31.0, caveMid - desiredRV);
+        let availH = clampedTop - floorY;
+        if (availH > 3.5) {
+          let hFade = smoothstep(3.5, 8.5, availH);
+          let caveRV = min(desiredRV, availH * 0.5);
+          let caveY0 = clampedTop - caveRV;
+          let caveRH = rHMax * hFade;
+          caveData = vec4<f32>(horizDist, caveY0, caveRH, caveRV);
+        }
+      }
+    }
+  }
+
+  return ColumnCarves(archData, caveData);
 }
 
 fn evalDensityFull(x: f32, y: f32, z: f32, seed: u32, biomeCount: u32) -> DensitySample {
@@ -690,49 +824,52 @@ fn evalDensityFull(x: f32, y: f32, z: f32, seed: u32, biomeCount: u32) -> Densit
 
   let rawMacroH = evalMacroHeightWithParams(x, z, tp, seed);
   let overhangEnv = smoothstep(-24.0, 6.0, y) * (1.0 - smoothstep(rawMacroH - 6.0, rawMacroH + 22.0, y));
-  let wf: f32 = 0.018;
   let warpScale = tp.warpAmp * tp.overhangStrength * overhangEnv;
-  let wx = x + fbm3D(x * wf, y * wf * 1.25, z * wf, seed ^ 0xA1B2C3D4u, 2) * warpScale;
-  let wz = z + fbm3D(x * wf + 19.1, y * wf * 1.25, z * wf - 11.7, seed ^ 0x4D3C2B1Au, 2) * warpScale;
-
-  let macroH = evalMacroHeightWithParams(wx, wz, tp, seed);
+  var macroH = rawMacroH;
+  if (warpScale > 0.001) {
+    let wf: f32 = 0.018;
+    let wx = x + fbm3D(x * wf, y * wf * 1.25, z * wf, seed ^ 0xA1B2C3D4u, 2) * warpScale;
+    let wz = z + fbm3D(x * wf + 19.1, y * wf * 1.25, z * wf - 11.7, seed ^ 0x4D3C2B1Au, 2) * warpScale;
+    macroH = evalMacroHeightWithParams(wx, wz, tp, seed);
+  }
   var d = y - macroH;
 
+  var detailNoise: f32 = 0.0;
   let detailEnv = 1.0 - smoothstep(macroH + 2.0, macroH + 14.0, y);
-  d = d + fbm3D(x * 0.048, y * 0.065, z * 0.048, seed ^ 0x33445566u, 2) * 3.8 * detailEnv;
+  if (detailEnv > 0.001) {
+    detailNoise = fbm3D(x * 0.048, y * 0.065, z * 0.048, seed ^ 0x33445566u, 2);
+    d = d + detailNoise * 3.8 * detailEnv;
+  }
 
+  let wallRough = detailNoise * 1.15;
+  let carves = evalColumnCarves(x, z, tp, seed);
   var caveFactor: f32 = 0.0;
 
-  // 3D Natural Rock Arches (smooth circular-section SDF; no cliff-parallel macroH cutoff so openings never seal into thin honeycomb membranes)
-  if (tp.archStrength > 0.01 && y > -26.0 && y < macroH + 16.0) {
-    let a1 = noise3D(x * 0.019, y * 0.026, z * 0.019, seed ^ 0x778899AAu);
-    let a2 = noise3D(x * 0.019 + 13.4, y * 0.026, z * 0.019 - 7.9, seed ^ 0xBBCCDDEEu);
-    let tube = length(vec2<f32>(a1, a2));
-    let radius = 0.25 * tp.archStrength;
-    let archSdf = smin((radius - tube) * 32.0, y + 12.0, 6.0);
-    if (archSdf > d - 7.0) {
+  // 3D Natural Rock Arches (buttress-verified 2D corridor; clean open cliff exits, zero decapitated floating caps)
+  if (carves.archData.z > 0.5 && carves.archData.w > 0.5) {
+    let dx = carves.archData.x / carves.archData.z;
+    let dy = (y - carves.archData.y) / carves.archData.w;
+    let archSdf = (1.0 - length(vec2<f32>(dx, dy))) * min(carves.archData.z, carves.archData.w) + wallRough;
+    if (archSdf > d - 5.0) {
       if (archSdf > d - 1.5) {
         let roofShade = 1.0 - smoothstep(macroH - 12.0, macroH - 2.0, y);
         caveFactor = max(caveFactor, 0.45 * roofShade);
       }
-      d = smax(d, archSdf, 7.0);
+      d = smax(d, archSdf, 5.0);
     }
   }
 
-  // 3D Subterranean Cave Networks (smooth circular-section SDF with horizontal ceiling cap so cliff entrances open cleanly)
-  if (tp.caveDensity > 0.01 && y > -38.0 && y < tp.baseHeight + 8.0 && y < macroH + 16.0) {
-    let c1 = fbm3D(x * 0.018, y * 0.025, z * 0.018, seed ^ 0x11223344u, 2);
-    let c2 = fbm3D(x * 0.018 - 23.5, y * 0.025 + 9.2, z * 0.018 + 17.8, seed ^ 0x55667788u, 2);
-    let worm = length(vec2<f32>(c1, c2));
-    let radius = 0.22 * tp.caveDensity;
-    let caveHi = tp.baseHeight - 2.0;
-    let caveSdf = smin((radius - worm) * 32.0, min(y + 32.0, caveHi - y), 6.0);
-    if (caveSdf > d - 7.0) {
+  // 3D Subterranean Cave Networks (buttress-verified 2D gallery; zero floating cave nuggets or hilltop caps)
+  if (carves.caveData.z > 0.5 && carves.caveData.w > 0.5) {
+    let dx = carves.caveData.x / carves.caveData.z;
+    let dy = (y - carves.caveData.y) / carves.caveData.w;
+    let caveSdf = (1.0 - length(vec2<f32>(dx, dy))) * min(carves.caveData.z, carves.caveData.w) + wallRough;
+    if (caveSdf > d - 5.0) {
       if (caveSdf > d - 1.5) {
         let depthShade = 1.0 - smoothstep(macroH - 18.0, macroH - 2.0, y);
         caveFactor = max(caveFactor, clamp(depthShade * 1.1, 0.0, 1.0));
       }
-      d = smax(d, caveSdf, 7.0);
+      d = smax(d, caveSdf, 5.0);
     }
   }
 
@@ -741,12 +878,12 @@ fn evalDensityFull(x: f32, y: f32, z: f32, seed: u32, biomeCount: u32) -> Densit
   d = min(d, bedrock);
 
   // Subtle subsurface cave darkening when well below macro surface
-  caveFactor = max(caveFactor, smoothstep(macroH - 6.0, macroH - 28.0, y) * 0.85);
+  caveFactor = max(caveFactor, (1.0 - smoothstep(macroH - 28.0, macroH - 6.0, y)) * 0.85);
 
   return DensitySample(d, packBiomeInfo(bl.b0, bl.b1, bl.w0, caveFactor));
 }
 
-// Fast 3D SDF evaluator reading precomputed 2D column biome/terrain params & rawMacroH (exact mirror of evalDensityFull)
+// Fast 3D SDF evaluator reading precomputed 2D column biome/terrain params, rawMacroH & carve corridors (exact mirror of evalDensityFull)
 fn evalDensityFromColumn(x: f32, y: f32, z: f32, col: ColumnCacheEntry, seed: u32) -> DensitySample {
   if (y > 142.0) {
     return DensitySample(y - 130.0, 0u);
@@ -773,47 +910,45 @@ fn evalDensityFromColumn(x: f32, y: f32, z: f32, col: ColumnCacheEntry, seed: u3
   }
   var d = y - macroH;
 
+  var detailNoise: f32 = 0.0;
   let detailEnv = 1.0 - smoothstep(macroH + 2.0, macroH + 14.0, y);
   if (detailEnv > 0.001) {
-    d = d + fbm3D(x * 0.048, y * 0.065, z * 0.048, seed ^ 0x33445566u, 2) * 3.8 * detailEnv;
+    detailNoise = fbm3D(x * 0.048, y * 0.065, z * 0.048, seed ^ 0x33445566u, 2);
+    d = d + detailNoise * 3.8 * detailEnv;
   }
 
+  let wallRough = detailNoise * 1.15;
   var caveFactor: f32 = 0.0;
 
-  if (tp.archStrength > 0.01 && y > -26.0 && y < macroH + 16.0) {
-    let a1 = noise3D(x * 0.019, y * 0.026, z * 0.019, seed ^ 0x778899AAu);
-    let a2 = noise3D(x * 0.019 + 13.4, y * 0.026, z * 0.019 - 7.9, seed ^ 0xBBCCDDEEu);
-    let tube = length(vec2<f32>(a1, a2));
-    let radius = 0.25 * tp.archStrength;
-    let archSdf = smin((radius - tube) * 32.0, y + 12.0, 6.0);
-    if (archSdf > d - 7.0) {
+  if (col.archData.z > 0.5 && col.archData.w > 0.5) {
+    let dx = col.archData.x / col.archData.z;
+    let dy = (y - col.archData.y) / col.archData.w;
+    let archSdf = (1.0 - length(vec2<f32>(dx, dy))) * min(col.archData.z, col.archData.w) + wallRough;
+    if (archSdf > d - 5.0) {
       if (archSdf > d - 1.5) {
         let roofShade = 1.0 - smoothstep(macroH - 12.0, macroH - 2.0, y);
         caveFactor = max(caveFactor, 0.45 * roofShade);
       }
-      d = smax(d, archSdf, 7.0);
+      d = smax(d, archSdf, 5.0);
     }
   }
 
-  if (tp.caveDensity > 0.01 && y > -38.0 && y < tp.baseHeight + 8.0 && y < macroH + 16.0) {
-    let c1 = fbm3D(x * 0.018, y * 0.025, z * 0.018, seed ^ 0x11223344u, 2);
-    let c2 = fbm3D(x * 0.018 - 23.5, y * 0.025 + 9.2, z * 0.018 + 17.8, seed ^ 0x55667788u, 2);
-    let worm = length(vec2<f32>(c1, c2));
-    let radius = 0.22 * tp.caveDensity;
-    let caveHi = tp.baseHeight - 2.0;
-    let caveSdf = smin((radius - worm) * 32.0, min(y + 32.0, caveHi - y), 6.0);
-    if (caveSdf > d - 7.0) {
+  if (col.caveData.z > 0.5 && col.caveData.w > 0.5) {
+    let dx = col.caveData.x / col.caveData.z;
+    let dy = (y - col.caveData.y) / col.caveData.w;
+    let caveSdf = (1.0 - length(vec2<f32>(dx, dy))) * min(col.caveData.z, col.caveData.w) + wallRough;
+    if (caveSdf > d - 5.0) {
       if (caveSdf > d - 1.5) {
         let depthShade = 1.0 - smoothstep(macroH - 18.0, macroH - 2.0, y);
         caveFactor = max(caveFactor, clamp(depthShade * 1.1, 0.0, 1.0));
       }
-      d = smax(d, caveSdf, 7.0);
+      d = smax(d, caveSdf, 5.0);
     }
   }
 
   let bedrock = y + 36.0;
   d = min(d, bedrock);
-  caveFactor = max(caveFactor, smoothstep(macroH - 6.0, macroH - 28.0, y) * 0.85);
+  caveFactor = max(caveFactor, (1.0 - smoothstep(macroH - 28.0, macroH - 6.0, y)) * 0.85);
 
   let cfu = u32(clamp(caveFactor, 0.0, 1.0) * 255.0 + 0.5);
   return DensitySample(d, cfu);

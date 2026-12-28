@@ -4,7 +4,7 @@
 
 import { SEA_LEVEL } from '../config.js';
 import { REGISTERED_BIOMES, evalBiomeBlend } from '../biomes/index.js';
-import { fbm2D, ridged2D, fbm3D, noise3D } from '../seed.js';
+import { fbm2D, ridged2D, fbm3D, noise2D, noise2DGrad } from '../seed.js';
 
 function smoothstep(edge0, edge1, x) {
   const t = Math.max(0.0, Math.min(1.0, (x - edge0) / (edge1 - edge0)));
@@ -75,9 +75,109 @@ function smax(a, b, k) {
   return Math.max(a, b) + h * h * k * 0.25;
 }
 
-function smin(a, b, k) {
-  const h = Math.max(k - Math.abs(a - b), 0.0) / k;
-  return Math.min(a, b) - h * h * k * 0.25;
+// Compute 2D-guided, buttress-verified arch and cave corridor parameters for column (x, z).
+// Exact mathematical mirror of evalColumnCarves() in shaders/common.wgsl.js.
+// Checking solid rock pillars perpendicular to each corridor keeps cliff entrances cleanly open
+// while guaranteeing tunnels never slice off isolated hilltops or sea stacks into floating slabs.
+export function evalColumnCarves(x, z, tp, seed) {
+  let archS = 1e6, archY0 = 0.0, archRH = 0.0, archRV = 0.0;
+  let caveS = 1e6, caveY0 = 0.0, caveRH = 0.0, caveRV = 0.0;
+  const warpMargin = 0.45 * tp.warpAmp * tp.overhangStrength;
+
+  // 1. Grounded Natural Rock Arches
+  if (tp.archStrength > 0.01) {
+    const aFreq = 0.0145;
+    const [av, adx, adz] = noise2DGrad(x * aFreq, z * aFreq, (seed ^ 0x778899AA) >>> 0);
+    const rawGrad = Math.hypot(adx, adz);
+    const gradOk = smoothstep(0.26, 0.62, rawGrad) * smoothstep(0.01, 0.22, tp.archStrength);
+    const rHMax = (4.6 + 4.4 * tp.archStrength) * gradOk;
+    if (rHMax > 1.5) {
+      const worldGrad = Math.max(rawGrad * aFreq, 1e-4);
+      const signedDist = av / worldGrad;
+      const horizDist = Math.abs(signedDist);
+      if (horizDist < rHMax + 9.0) {
+        const invG = 1.0 / Math.max(rawGrad, 1e-5);
+        const nx = adx * invG;
+        const nz = adz * invG;
+        const cx = x - nx * signedDist;
+        const cz = z - nz * signedDist;
+
+        const d1 = rHMax + 4.5;
+        const d2 = rHMax + 11.5;
+        const hL1 = evalMacroHeightWithParams(cx + nx * d1, cz + nz * d1, tp, seed);
+        const hL2 = evalMacroHeightWithParams(cx + nx * d2, cz + nz * d2, tp, seed);
+        const hR1 = evalMacroHeightWithParams(cx - nx * d1, cz - nz * d1, tp, seed);
+        const hR2 = evalMacroHeightWithParams(cx - nx * d2, cz - nz * d2, tp, seed);
+        const supportH = Math.max(Math.min(hL1, hL2), Math.min(hR1, hR2));
+        const roofMargin = 9.0 + warpMargin;
+
+        const baseY = Math.max(3.5, tp.baseHeight - 2.0);
+        const yWave = noise2D(cx * 0.0085 + 11.3, cz * 0.0085 - 7.1, (seed ^ 0xBBCCDDEE) >>> 0);
+        const desiredY0 = baseY + yWave * 12.0;
+        const desiredRV = (4.2 + 3.8 * tp.archStrength) * gradOk;
+
+        const maxCeiling = supportH - roofMargin;
+        const clampedTop = Math.min(desiredY0 + desiredRV, maxCeiling);
+        const floorY = Math.max(-10.0, desiredY0 - desiredRV);
+        const availH = clampedTop - floorY;
+        if (availH > 3.5) {
+          const hFade = smoothstep(3.5, 9.0, availH);
+          archRV = Math.min(desiredRV, availH * 0.5);
+          archY0 = clampedTop - archRV;
+          archRH = rHMax * hFade;
+          archS = horizDist;
+        }
+      }
+    }
+  }
+
+  // 2. Grounded Subterranean Caves & Cliff Grottos
+  if (tp.caveDensity > 0.01) {
+    const cFreq = 0.0165;
+    const [cv, cdx, cdz] = noise2DGrad(x * cFreq - 17.3, z * cFreq + 29.1, (seed ^ 0x11223344) >>> 0);
+    const rawGrad = Math.hypot(cdx, cdz);
+    const gradOk = smoothstep(0.26, 0.62, rawGrad) * smoothstep(0.01, 0.18, tp.caveDensity);
+    const rHMax = (3.4 + 4.4 * tp.caveDensity) * gradOk;
+    if (rHMax > 1.5) {
+      const worldGrad = Math.max(rawGrad * cFreq, 1e-4);
+      const signedDist = cv / worldGrad;
+      const horizDist = Math.abs(signedDist);
+      if (horizDist < rHMax + 9.0) {
+        const invG = 1.0 / Math.max(rawGrad, 1e-5);
+        const nx = cdx * invG;
+        const nz = cdz * invG;
+        const cx = x - nx * signedDist;
+        const cz = z - nz * signedDist;
+
+        const d1 = rHMax + 4.5;
+        const d2 = rHMax + 11.5;
+        const hL1 = evalMacroHeightWithParams(cx + nx * d1, cz + nz * d1, tp, seed);
+        const hL2 = evalMacroHeightWithParams(cx + nx * d2, cz + nz * d2, tp, seed);
+        const hR1 = evalMacroHeightWithParams(cx - nx * d1, cz - nz * d1, tp, seed);
+        const hR2 = evalMacroHeightWithParams(cx - nx * d2, cz - nz * d2, tp, seed);
+        const supportH = Math.max(Math.min(hL1, hL2), Math.min(hR1, hR2));
+        const roofMargin = 9.5 + warpMargin;
+
+        const yWave = noise2D(cx * 0.009 + 41.7, cz * 0.009 - 19.3, (seed ^ 0x55667788) >>> 0);
+        const caveMid = Math.min(tp.baseHeight - 10.0, 12.0) + yWave * 11.0;
+        const desiredRV = (3.2 + 3.4 * tp.caveDensity) * gradOk;
+
+        const maxCeiling = Math.min(tp.baseHeight - 3.0, supportH - roofMargin);
+        const clampedTop = Math.min(caveMid + desiredRV, maxCeiling);
+        const floorY = Math.max(-31.0, caveMid - desiredRV);
+        const availH = clampedTop - floorY;
+        if (availH > 3.5) {
+          const hFade = smoothstep(3.5, 8.5, availH);
+          caveRV = Math.min(desiredRV, availH * 0.5);
+          caveY0 = clampedTop - caveRV;
+          caveRH = rHMax * hFade;
+          caveS = horizDist;
+        }
+      }
+    }
+  }
+
+  return { archS, archY0, archRH, archRV, caveS, caveY0, caveRH, caveRV };
 }
 
 // Grounded 3D volumetric terrain SDF: < 0 is solid rock, > 0 is open air.
@@ -93,40 +193,45 @@ export function evalDensity(x, y, z, seed) {
   // Lateral 3D overhang warp (tapered envelope keeps all overhangs anchored to terrain)
   const rawMacroH = evalMacroHeightWithParams(x, z, tp, seed);
   const overhangEnv = smoothstep(-24.0, 6.0, y) * (1.0 - smoothstep(rawMacroH - 6.0, rawMacroH + 22.0, y));
-  const wf = 0.018;
   const warpScale = tp.warpAmp * tp.overhangStrength * overhangEnv;
-  const wx = x + fbm3D(x * wf, y * wf * 1.25, z * wf, (seed ^ 0xA1B2C3D4) >>> 0, 2) * warpScale;
-  const wz = z + fbm3D(x * wf + 19.1, y * wf * 1.25, z * wf - 11.7, (seed ^ 0x4D3C2B1A) >>> 0, 2) * warpScale;
-
-  const macroH = evalMacroHeightWithParams(wx, wz, tp, seed);
+  let macroH = rawMacroH;
+  if (warpScale > 0.001) {
+    const wf = 0.018;
+    const wx = x + fbm3D(x * wf, y * wf * 1.25, z * wf, (seed ^ 0xA1B2C3D4) >>> 0, 2) * warpScale;
+    const wz = z + fbm3D(x * wf + 19.1, y * wf * 1.25, z * wf - 11.7, (seed ^ 0x4D3C2B1A) >>> 0, 2) * warpScale;
+    macroH = evalMacroHeightWithParams(wx, wz, tp, seed);
+  }
   let d = y - macroH;
 
   // Fine 3D cliff roughness & ledges (tapered cleanly above surface so no floating blobs appear)
+  let detailNoise = 0.0;
   const detailEnv = 1.0 - smoothstep(macroH + 2.0, macroH + 14.0, y);
-  d += fbm3D(x * 0.048, y * 0.065, z * 0.048, (seed ^ 0x33445566) >>> 0, 2) * 3.8 * detailEnv;
+  if (detailEnv > 0.001) {
+    detailNoise = fbm3D(x * 0.048, y * 0.065, z * 0.048, (seed ^ 0x33445566) >>> 0, 2);
+    d += detailNoise * 3.8 * detailEnv;
+  }
 
-  // 3D Natural Rock Arches (smooth circular-section SDF; no cliff-parallel macroH cutoff so openings never seal into thin honeycomb membranes)
-  if (tp.archStrength > 0.01 && y > -26.0 && y < macroH + 16.0) {
-    const a1 = noise3D(x * 0.019, y * 0.026, z * 0.019, (seed ^ 0x778899AA) >>> 0);
-    const a2 = noise3D(x * 0.019 + 13.4, y * 0.026, z * 0.019 - 7.9, (seed ^ 0xBBCCDDEE) >>> 0);
-    const tube = Math.hypot(a1, a2);
-    const radius = 0.25 * tp.archStrength;
-    const archSdf = smin((radius - tube) * 32.0, y + 12.0, 6.0);
-    if (archSdf > d - 7.0) {
-      d = smax(d, archSdf, 7.0);
+  // Subtle organic rock undulation on carved tunnel walls (reuses detailNoise at zero extra noise cost)
+  const wallRough = detailNoise * 1.15;
+  const carves = evalColumnCarves(x, z, tp, seed);
+
+  // 3D Natural Rock Arches (buttress-verified 2D corridor; clean open cliff exits, zero decapitated floating caps)
+  if (carves.archRH > 0.5 && carves.archRV > 0.5) {
+    const dx = carves.archS / carves.archRH;
+    const dy = (y - carves.archY0) / carves.archRV;
+    const archSdf = (1.0 - Math.hypot(dx, dy)) * Math.min(carves.archRH, carves.archRV) + wallRough;
+    if (archSdf > d - 5.0) {
+      d = smax(d, archSdf, 5.0);
     }
   }
 
-  // 3D Subterranean Cave & Tunnel Networks (smooth circular-section SDF with horizontal ceiling cap so cliff entrances open cleanly)
-  if (tp.caveDensity > 0.01 && y > -38.0 && y < tp.baseHeight + 8.0 && y < macroH + 16.0) {
-    const c1 = fbm3D(x * 0.018, y * 0.025, z * 0.018, (seed ^ 0x11223344) >>> 0, 2);
-    const c2 = fbm3D(x * 0.018 - 23.5, y * 0.025 + 9.2, z * 0.018 + 17.8, (seed ^ 0x55667788) >>> 0, 2);
-    const worm = Math.hypot(c1, c2);
-    const radius = 0.22 * tp.caveDensity;
-    const caveHi = tp.baseHeight - 2.0;
-    const caveSdf = smin((radius - worm) * 32.0, Math.min(y + 32.0, caveHi - y), 6.0);
-    if (caveSdf > d - 7.0) {
-      d = smax(d, caveSdf, 7.0);
+  // 3D Subterranean Cave & Tunnel Networks (buttress-verified 2D gallery; zero floating cave nuggets or hilltop caps)
+  if (carves.caveRH > 0.5 && carves.caveRV > 0.5) {
+    const dx = carves.caveS / carves.caveRH;
+    const dy = (y - carves.caveY0) / carves.caveRV;
+    const caveSdf = (1.0 - Math.hypot(dx, dy)) * Math.min(carves.caveRH, carves.caveRV) + wallRough;
+    if (caveSdf > d - 5.0) {
+      d = smax(d, caveSdf, 5.0);
     }
   }
 

@@ -168,6 +168,10 @@ function fade(t) {
   return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
 }
 
+function fadeDeriv(t) {
+  return 30.0 * t * t * (t * (t - 2.0) + 1.0);
+}
+
 function lerp(a, b, t) {
   return a + (b - a) * t;
 }
@@ -187,6 +191,33 @@ export function noise2D(x, z, seed) {
   const d = hashToSigned(hash2i(ix + 1, iz + 1, seed));
 
   return lerp(lerp(a, b, ux), lerp(c, d, ux), uz);
+}
+
+// Analytical 2D value noise + exact spatial gradient [val, dn/dx, dn/dz] (mirror of WGSL noise2DGrad)
+export function noise2DGrad(x, z, seed) {
+  const ix = Math.floor(x);
+  const iz = Math.floor(z);
+  const tx = x - ix;
+  const tz = z - iz;
+  const ux = fade(tx);
+  const uz = fade(tz);
+  const dux = fadeDeriv(tx);
+  const duz = fadeDeriv(tz);
+
+  const a = hashToSigned(hash2i(ix, iz, seed));
+  const b = hashToSigned(hash2i(ix + 1, iz, seed));
+  const c = hashToSigned(hash2i(ix, iz + 1, seed));
+  const d = hashToSigned(hash2i(ix + 1, iz + 1, seed));
+
+  const k0 = a;
+  const k1 = b - a;
+  const k2 = c - a;
+  const k3 = a - b - c + d;
+
+  const val = k0 + k1 * ux + k2 * uz + k3 * ux * uz;
+  const dx = dux * (k1 + k3 * uz);
+  const dz = duz * (k2 + k3 * ux);
+  return [val, dx, dz];
 }
 
 // Integer-lattice 3D value noise in [-1, 1]

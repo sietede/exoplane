@@ -42,6 +42,7 @@ fn buildColumns(@builtin(global_invocation_id) gid: vec3<u32>) {
   let bl = evalBiomeBlend(wx, wz, seed, biomeCount);
   let tp = blendTerrain(bl);
   let rawMacroH = evalMacroHeightWithParams(wx, wz, tp, seed);
+  let carves = evalColumnCarves(wx, wz, tp, seed);
   let effPack = evalStaticEffectBlendPacked(wx, wz, seed, effectCount);
 
   let colIdx = gid.x + gid.y * DENSITY_GRID;
@@ -49,7 +50,9 @@ fn buildColumns(@builtin(global_invocation_id) gid: vec3<u32>) {
     vec4<u32>(packBiomeIds(bl), packBiomeWeights(bl), effPack, 0u),
     vec4<f32>(tp.baseHeight, tp.hillAmp, tp.hillFreq, tp.ridgeWeight),
     vec4<f32>(tp.terraceStrength, tp.spireStrength, tp.overhangStrength, tp.archStrength),
-    vec4<f32>(tp.caveDensity, tp.warpAmp, rawMacroH, 0.0)
+    vec4<f32>(tp.caveDensity, tp.warpAmp, rawMacroH, 0.0),
+    carves.archData,
+    carves.caveData
   );
 }
 
