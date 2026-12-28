@@ -1124,13 +1124,19 @@ class AlienWorldApp {
       this.flight.setAutoFlight(autopilotToggle.checked);
     });
 
+    muteToggle.checked = this.audio.muted;
     muteToggle.addEventListener('change', () => {
       this.audio.setMuted(muteToggle.checked);
+      if (!muteToggle.checked) {
+        this.audio.start();
+      }
     });
 
     exploreBtn.addEventListener('click', () => {
       applySeed(seedInput.value, { syncUrl: true });
-      this.audio.start();
+      if (!this.audio.muted) {
+        this.audio.start();
+      }
       this.flight.requestControl();
       this._showMenu(false);
       exploreBtn.textContent = 'Resume Flight';

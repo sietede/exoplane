@@ -494,7 +494,7 @@
           <span>Mute Soundscape</span>
           <span class="toggle-desc">Procedural Web Audio</span>
         </div>
-        <input id="mute-toggle" type="checkbox" />
+        <input id="mute-toggle" type="checkbox" checked />
       </label>
 
       <button id="explore-btn">Explore Planet</button>
@@ -11104,7 +11104,7 @@ const { REGISTERED_BIOMES } = __req(8);
 class ProceduralAudio {
   constructor() {
     this.ctx = null;
-    this.muted = false;
+    this.muted = true;
     this.started = false;
     this.chimeTimer = 2.0;
     this.surfPhase = 0.0;
@@ -15767,13 +15767,19 @@ class AlienWorldApp {
       this.flight.setAutoFlight(autopilotToggle.checked);
     });
 
+    muteToggle.checked = this.audio.muted;
     muteToggle.addEventListener('change', () => {
       this.audio.setMuted(muteToggle.checked);
+      if (!muteToggle.checked) {
+        this.audio.start();
+      }
     });
 
     exploreBtn.addEventListener('click', () => {
       applySeed(seedInput.value, { syncUrl: true });
-      this.audio.start();
+      if (!this.audio.muted) {
+        this.audio.start();
+      }
       this.flight.requestControl();
       this._showMenu(false);
       exploreBtn.textContent = 'Resume Flight';

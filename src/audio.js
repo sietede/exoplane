@@ -10,7 +10,7 @@ import { REGISTERED_BIOMES } from './biomes/index.js';
 export class ProceduralAudio {
   constructor() {
     this.ctx = null;
-    this.muted = false;
+    this.muted = true;
     this.started = false;
     this.chimeTimer = 2.0;
     this.surfPhase = 0.0;
