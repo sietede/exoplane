@@ -9,7 +9,7 @@ import { REGISTERED_BIOMES, evalBiomeBlend } from '../biomes/index.js';
 import { evalMacroHeight, evalDensity, findSurfaceY } from '../world/density.js';
 
 const MAX_PLACEMENT_ATTEMPTS = 8;
-const CELL_CACHE_LIMIT = 256;
+const CELL_CACHE_LIMIT = 512;
 let cachedSeed = null;
 const cellPlacementCache = new Map();
 

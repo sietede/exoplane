@@ -117,6 +117,72 @@ fn cullChunkInstances(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 
 @compute @workgroup_size(64)
+fn cullFarTileInstances(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let tileIdx = gid.y;
+  let localIdx = gid.x;
+  if (tileIdx >= cull.chunkCount || localIdx >= MAX_FAR_INSTANCES_PER_TILE) {
+    return;
+  }
+
+  let cm = activeChunks[tileIdx];
+  let tileFade = clamp(cm.offsetRel.w, 0.0, 1.0);
+  if (tileFade <= 0.004) {
+    return;
+  }
+  let slot = cm.info.x;
+  let instCount = min(slotCounters[slot].instCount, MAX_FAR_INSTANCES_PER_TILE);
+  if (localIdx >= instCount) {
+    return;
+  }
+
+  var inst = slotInstances[slot * MAX_FAR_INSTANCES_PER_TILE + localIdx];
+  let relPos = inst.posScale.xyz + cm.offsetRel.xyz;
+
+  let packedMeta = bitcast<u32>(inst.rotAndMeta.w);
+  let meshId = packedMeta & 0xFFu;
+  let orbitR = f32((packedMeta >> 16u) & 0xFFu);
+  if (meshId >= cull.meshCount) {
+    return;
+  }
+
+  // Annulus radial bounds: skip inside 3D voxel interior and past 2x instance vista
+  let toCamXZ = relPos.xz - u.cameraLocal.xz;
+  let hDist = length(toCamXZ);
+  let voxelEdge = u.fogParams.y;
+  if (hDist < voxelEdge - 42.0 - orbitR) {
+    return;
+  }
+  let maxD = cull.maxDist + orbitR;
+  if (hDist > maxD) {
+    return;
+  }
+
+  // Frustum cull at the curvature-dropped position matching far-terrain.wgsl.js
+  let planetDrop = evalPlanetDrop(hDist, voxelEdge);
+  let cullPos = vec3<f32>(relPos.x, relPos.y - planetDrop, relPos.z);
+  let boundR = inst.posScale.w * 5.0 + orbitR + 12.0;
+  if (!inFrustum(cullPos, boundR)) {
+    return;
+  }
+
+  if (atomicLoad(&meshIndirect[meshId].instanceCount) >= MAX_VISIBLE_PER_MESH) {
+    return;
+  }
+  let outIdx = atomicAdd(&meshIndirect[meshId].instanceCount, 1u);
+  if (outIdx >= MAX_VISIBLE_PER_MESH) {
+    atomicSub(&meshIndirect[meshId].instanceCount, 1u);
+    return;
+  }
+
+  // Pack smooth tile fade-in [0..31] into bits 27..31 of packedMeta (preserves flags in bits 24..26)
+  let fadeQ = u32(clamp(tileFade * 31.0 + 0.5, 0.0, 31.0));
+  let outMeta = (packedMeta & 0x07FFFFFFu) | (fadeQ << 27u);
+  inst.posScale = vec4<f32>(relPos, inst.posScale.w);
+  inst.rotAndMeta.w = bitcast<f32>(outMeta);
+  visibleInstances[meshId * MAX_VISIBLE_PER_MESH + outIdx] = inst;
+}
+
+@compute @workgroup_size(64)
 fn appendDynamic(@builtin(global_invocation_id) gid: vec3<u32>) {
   let idx = gid.x;
   if (idx >= cull.dynamicCount) {
@@ -131,9 +197,12 @@ fn appendDynamic(@builtin(global_invocation_id) gid: vec3<u32>) {
   let relPos = inst.posScale.xyz;
   let toCam = relPos - u.cameraLocal.xyz;
   let distSq = dot(toCam, toCam);
+  let hDist = length(toCam.xz);
+  let planetDrop = evalPlanetDrop(hDist, u.fogParams.y);
+  let cullPos = vec3<f32>(relPos.x, relPos.y - planetDrop, relPos.z);
   let shadowRange = u.fogParams.w + 24.0;
   let shadowPad = select(0.0, 42.0, u.fogColor.w > 0.5 && distSq < shadowRange * shadowRange);
-  if (!inFrustum(relPos, inst.posScale.w * 18.0 + 10.0 + shadowPad)) {
+  if (!inFrustum(cullPos, inst.posScale.w * 18.0 + 10.0 + shadowPad)) {
     return;
   }
   if (atomicLoad(&meshIndirect[meshId].instanceCount) >= MAX_VISIBLE_PER_MESH) {

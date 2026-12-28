@@ -15,7 +15,12 @@ export const MAX_CHUNK_Y = 2;
 export const MAX_VERTS_PER_SLOT = 9216;
 export const MAX_INDICES_PER_SLOT = 49152;
 export const MAX_INSTANCES_PER_SLOT = 512;
-export const MAX_VISIBLE_PER_MESH = 6144;
+export const MAX_VISIBLE_PER_MESH = 12288;
+
+// Forward-cone GPU-cached 2D far-scatter tile pool (populates 2.5D far hills & sky out to 2x distance)
+export const FAR_SCATTER_TILE_SIZE = 64.0;      // meters per 2D tile (4*16 m; exact GCD with 48 m chunks)
+export const FAR_SCATTER_GRID = 16;             // 16x16 = 256 jittered samples per tile (4.0 m spacing)
+export const MAX_FAR_INSTANCES_PER_TILE = 128;
 
 // Terrain & biome macro geometry
 export const SEA_LEVEL = 0.0;           // global ocean surface altitude (m)
@@ -51,9 +56,10 @@ export const FAR_CLIPMAP_BLOCKS_PER_SIDE = 14; // 14x14 blocks = 112x112 quads p
 export const FAR_CLIPMAP_BASE_STEP = 12.0;   // meters (levels: 12/24/48/96/192 m -> >9.2 km min forward/corner reach)
 export const FAR_PLANET_RADIUS = 165000.0;   // gentle planetary curvature drop beyond voxel handoff (m)
 
-// Decoupled View Distance presets (forward-shifted 3D voxel streaming bubble + multi-km far clipmap)
+// Decoupled View Distance presets (forward-shifted 3D voxel streaming bubble + 2x forward-cone flora/life + multi-km far clipmap)
 // Each preset shifts the loading circle forward by `leadChunks` along the camera's heading,
-// giving ~45% farther forward 3D sightline and ~24% farther screen-edge coverage at zero extra VRAM.
+// giving ~45% farther forward 3D sightline and ~24% farther screen-edge coverage at zero extra VRAM,
+// while FarScatterPool extends flora, crystals, ambient & stateful creatures, and landmarks to 2x distance.
 export const VIEW_DISTANCES = {
   short: {
     label: 'Short',
@@ -63,6 +69,8 @@ export const VIEW_DISTANCES = {
     maxSlots: 224,
     fogStart: 120.0,
     fogEnd: 255.0,          // high-detail 3D voxel handoff radius (m)
+    instanceEnd: 510.0,     // 2x forward flora, creature & landmark vista (m)
+    farScatterMaxTiles: 160,
     farHorizonEnd: 4200.0,  // distant clipmap atmospheric horizon (m)
     farClip: 5200.0,
     shadowHalfExtent: 175.0,
@@ -76,6 +84,8 @@ export const VIEW_DISTANCES = {
     maxSlots: 320,
     fogStart: 145.0,
     fogEnd: 325.0,          // high-detail 3D voxel handoff radius (m)
+    instanceEnd: 650.0,     // 2x forward flora, creature & landmark vista (m)
+    farScatterMaxTiles: 224,
     farHorizonEnd: 5600.0,  // distant clipmap atmospheric horizon (m)
     farClip: 6800.0,
     shadowHalfExtent: 185.0,
@@ -89,6 +99,8 @@ export const VIEW_DISTANCES = {
     maxSlots: 432,
     fogStart: 170.0,
     fogEnd: 390.0,          // high-detail 3D voxel handoff radius (m)
+    instanceEnd: 780.0,     // 2x forward flora, creature & landmark vista (m)
+    farScatterMaxTiles: 320,
     farHorizonEnd: 6600.0,  // distant clipmap atmospheric horizon (m)
     farClip: 7800.0,
     shadowHalfExtent: 200.0,
@@ -104,7 +116,7 @@ export const QUALITY_PRESETS = {
     shadowMapSize: 1024,
     chunksPerFrame: 6,
     scatterDensityScale: 0.60,
-    statefulCreatures: 12,
+    statefulCreatures: 18,
     bloomEnabled: true,
     volumetricsSteps: 8,
   },
@@ -114,7 +126,7 @@ export const QUALITY_PRESETS = {
     shadowMapSize: 1536,
     chunksPerFrame: 8,
     scatterDensityScale: 0.90,
-    statefulCreatures: 20,
+    statefulCreatures: 30,
     bloomEnabled: true,
     volumetricsSteps: 12,
   },
@@ -124,7 +136,7 @@ export const QUALITY_PRESETS = {
     shadowMapSize: 2048,
     chunksPerFrame: 10,
     scatterDensityScale: 1.0,
-    statefulCreatures: 28,
+    statefulCreatures: 44,
     bloomEnabled: true,
     volumetricsSteps: 16,
   },

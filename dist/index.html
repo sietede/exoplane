@@ -460,7 +460,7 @@
       <div class="field">
         <div class="field-label">
           <span>View Distance</span>
-          <span id="view-dist-desc">Far · ~390 m vista</span>
+          <span id="view-dist-desc">Far · 6.6 km horizon · 780 m flora/life</span>
         </div>
         <div class="seg-group">
           <button class="seg-btn" data-view-distance="short">Short</button>
@@ -543,7 +543,12 @@ const MAX_CHUNK_Y = 2;
 const MAX_VERTS_PER_SLOT = 9216;
 const MAX_INDICES_PER_SLOT = 49152;
 const MAX_INSTANCES_PER_SLOT = 512;
-const MAX_VISIBLE_PER_MESH = 6144;
+const MAX_VISIBLE_PER_MESH = 12288;
+
+// Forward-cone GPU-cached 2D far-scatter tile pool (populates 2.5D far hills & sky out to 2x distance)
+const FAR_SCATTER_TILE_SIZE = 64.0;      // meters per 2D tile (4*16 m; exact GCD with 48 m chunks)
+const FAR_SCATTER_GRID = 16;             // 16x16 = 256 jittered samples per tile (4.0 m spacing)
+const MAX_FAR_INSTANCES_PER_TILE = 128;
 
 // Terrain & biome macro geometry
 const SEA_LEVEL = 0.0;           // global ocean surface altitude (m)
@@ -578,9 +583,10 @@ const FAR_CLIPMAP_BLOCKS_PER_SIDE = 14; // 14x14 blocks = 112x112 quads per leve
 const FAR_CLIPMAP_BASE_STEP = 12.0;   // meters (levels: 12/24/48/96/192 m -> >9.2 km min forward/corner reach)
 const FAR_PLANET_RADIUS = 165000.0;   // gentle planetary curvature drop beyond voxel handoff (m)
 
-// Decoupled View Distance presets (forward-shifted 3D voxel streaming bubble + multi-km far clipmap)
+// Decoupled View Distance presets (forward-shifted 3D voxel streaming bubble + 2x forward-cone flora/life + multi-km far clipmap)
 // Each preset shifts the loading circle forward by `leadChunks` along the camera's heading,
-// giving ~45% farther forward 3D sightline and ~24% farther screen-edge coverage at zero extra VRAM.
+// giving ~45% farther forward 3D sightline and ~24% farther screen-edge coverage at zero extra VRAM,
+// while FarScatterPool extends flora, crystals, ambient & stateful creatures, and landmarks to 2x distance.
 const VIEW_DISTANCES = {
   short: {
     label: 'Short',
@@ -590,6 +596,8 @@ const VIEW_DISTANCES = {
     maxSlots: 224,
     fogStart: 120.0,
     fogEnd: 255.0,          // high-detail 3D voxel handoff radius (m)
+    instanceEnd: 510.0,     // 2x forward flora, creature & landmark vista (m)
+    farScatterMaxTiles: 160,
     farHorizonEnd: 4200.0,  // distant clipmap atmospheric horizon (m)
     farClip: 5200.0,
     shadowHalfExtent: 175.0,
@@ -603,6 +611,8 @@ const VIEW_DISTANCES = {
     maxSlots: 320,
     fogStart: 145.0,
     fogEnd: 325.0,          // high-detail 3D voxel handoff radius (m)
+    instanceEnd: 650.0,     // 2x forward flora, creature & landmark vista (m)
+    farScatterMaxTiles: 224,
     farHorizonEnd: 5600.0,  // distant clipmap atmospheric horizon (m)
     farClip: 6800.0,
     shadowHalfExtent: 185.0,
@@ -616,6 +626,8 @@ const VIEW_DISTANCES = {
     maxSlots: 432,
     fogStart: 170.0,
     fogEnd: 390.0,          // high-detail 3D voxel handoff radius (m)
+    instanceEnd: 780.0,     // 2x forward flora, creature & landmark vista (m)
+    farScatterMaxTiles: 320,
     farHorizonEnd: 6600.0,  // distant clipmap atmospheric horizon (m)
     farClip: 7800.0,
     shadowHalfExtent: 200.0,
@@ -631,7 +643,7 @@ const QUALITY_PRESETS = {
     shadowMapSize: 1024,
     chunksPerFrame: 6,
     scatterDensityScale: 0.60,
-    statefulCreatures: 12,
+    statefulCreatures: 18,
     bloomEnabled: true,
     volumetricsSteps: 8,
   },
@@ -641,7 +653,7 @@ const QUALITY_PRESETS = {
     shadowMapSize: 1536,
     chunksPerFrame: 8,
     scatterDensityScale: 0.90,
-    statefulCreatures: 20,
+    statefulCreatures: 30,
     bloomEnabled: true,
     volumetricsSteps: 12,
   },
@@ -651,7 +663,7 @@ const QUALITY_PRESETS = {
     shadowMapSize: 2048,
     chunksPerFrame: 10,
     scatterDensityScale: 1.0,
-    statefulCreatures: 28,
+    statefulCreatures: 44,
     bloomEnabled: true,
     volumetricsSteps: 16,
   },
@@ -663,7 +675,7 @@ const MAX_SUNS = 1;
 const MAX_MOONS = 2;
 const DAY_CYCLE_DEFAULT_SECONDS = 2400.0; // baseline ~40-min alien day at 1x (10x = ~4-min cycle)
 
-__exp.CHUNK_VOXELS = CHUNK_VOXELS; __exp.DENSITY_GRID = DENSITY_GRID; __exp.CELL_GRID = CELL_GRID; __exp.VOXEL_SIZE = VOXEL_SIZE; __exp.CHUNK_WORLD_SIZE = CHUNK_WORLD_SIZE; __exp.MIN_CHUNK_Y = MIN_CHUNK_Y; __exp.MAX_CHUNK_Y = MAX_CHUNK_Y; __exp.MAX_VERTS_PER_SLOT = MAX_VERTS_PER_SLOT; __exp.MAX_INDICES_PER_SLOT = MAX_INDICES_PER_SLOT; __exp.MAX_INSTANCES_PER_SLOT = MAX_INSTANCES_PER_SLOT; __exp.MAX_VISIBLE_PER_MESH = MAX_VISIBLE_PER_MESH; __exp.SEA_LEVEL = SEA_LEVEL; __exp.BIOME_CELL_SIZE_MIN = BIOME_CELL_SIZE_MIN; __exp.BIOME_CELL_SIZE_MAX = BIOME_CELL_SIZE_MAX; __exp.EFFECT_CELL_SIZE_MIN = EFFECT_CELL_SIZE_MIN; __exp.EFFECT_CELL_SIZE_MAX = EFFECT_CELL_SIZE_MAX; __exp.EFFECT_CELL_OCCUPANCY = EFFECT_CELL_OCCUPANCY; __exp.STATIC_EFFECT_OCCUPANCY = STATIC_EFFECT_OCCUPANCY; __exp.MOVING_EFFECT_OCCUPANCY = MOVING_EFFECT_OCCUPANCY; __exp.MOVING_DRIFT_SPEED_MIN = MOVING_DRIFT_SPEED_MIN; __exp.MOVING_DRIFT_SPEED_MAX = MOVING_DRIFT_SPEED_MAX; __exp.STRUCTURE_CELL_SIZE = STRUCTURE_CELL_SIZE; __exp.PLAYER_RADIUS = PLAYER_RADIUS; __exp.MAX_FLIGHT_SPEED = MAX_FLIGHT_SPEED; __exp.MIN_FLIGHT_SPEED = MIN_FLIGHT_SPEED; __exp.DEFAULT_CRUISE_SPEED = DEFAULT_CRUISE_SPEED; __exp.MAX_YAW_RATE = MAX_YAW_RATE; __exp.MAX_PITCH_RATE = MAX_PITCH_RATE; __exp.ALTITUDE_LIMITS = ALTITUDE_LIMITS; __exp.FAR_CLIPMAP_LEVELS = FAR_CLIPMAP_LEVELS; __exp.FAR_CLIPMAP_CACHE_N = FAR_CLIPMAP_CACHE_N; __exp.FAR_CLIPMAP_BLOCK_QUADS = FAR_CLIPMAP_BLOCK_QUADS; __exp.FAR_CLIPMAP_BLOCKS_PER_SIDE = FAR_CLIPMAP_BLOCKS_PER_SIDE; __exp.FAR_CLIPMAP_BASE_STEP = FAR_CLIPMAP_BASE_STEP; __exp.FAR_PLANET_RADIUS = FAR_PLANET_RADIUS; __exp.VIEW_DISTANCES = VIEW_DISTANCES; __exp.QUALITY_PRESETS = QUALITY_PRESETS; __exp.MAX_SUNS = MAX_SUNS; __exp.MAX_MOONS = MAX_MOONS; __exp.DAY_CYCLE_DEFAULT_SECONDS = DAY_CYCLE_DEFAULT_SECONDS;
+__exp.CHUNK_VOXELS = CHUNK_VOXELS; __exp.DENSITY_GRID = DENSITY_GRID; __exp.CELL_GRID = CELL_GRID; __exp.VOXEL_SIZE = VOXEL_SIZE; __exp.CHUNK_WORLD_SIZE = CHUNK_WORLD_SIZE; __exp.MIN_CHUNK_Y = MIN_CHUNK_Y; __exp.MAX_CHUNK_Y = MAX_CHUNK_Y; __exp.MAX_VERTS_PER_SLOT = MAX_VERTS_PER_SLOT; __exp.MAX_INDICES_PER_SLOT = MAX_INDICES_PER_SLOT; __exp.MAX_INSTANCES_PER_SLOT = MAX_INSTANCES_PER_SLOT; __exp.MAX_VISIBLE_PER_MESH = MAX_VISIBLE_PER_MESH; __exp.FAR_SCATTER_TILE_SIZE = FAR_SCATTER_TILE_SIZE; __exp.FAR_SCATTER_GRID = FAR_SCATTER_GRID; __exp.MAX_FAR_INSTANCES_PER_TILE = MAX_FAR_INSTANCES_PER_TILE; __exp.SEA_LEVEL = SEA_LEVEL; __exp.BIOME_CELL_SIZE_MIN = BIOME_CELL_SIZE_MIN; __exp.BIOME_CELL_SIZE_MAX = BIOME_CELL_SIZE_MAX; __exp.EFFECT_CELL_SIZE_MIN = EFFECT_CELL_SIZE_MIN; __exp.EFFECT_CELL_SIZE_MAX = EFFECT_CELL_SIZE_MAX; __exp.EFFECT_CELL_OCCUPANCY = EFFECT_CELL_OCCUPANCY; __exp.STATIC_EFFECT_OCCUPANCY = STATIC_EFFECT_OCCUPANCY; __exp.MOVING_EFFECT_OCCUPANCY = MOVING_EFFECT_OCCUPANCY; __exp.MOVING_DRIFT_SPEED_MIN = MOVING_DRIFT_SPEED_MIN; __exp.MOVING_DRIFT_SPEED_MAX = MOVING_DRIFT_SPEED_MAX; __exp.STRUCTURE_CELL_SIZE = STRUCTURE_CELL_SIZE; __exp.PLAYER_RADIUS = PLAYER_RADIUS; __exp.MAX_FLIGHT_SPEED = MAX_FLIGHT_SPEED; __exp.MIN_FLIGHT_SPEED = MIN_FLIGHT_SPEED; __exp.DEFAULT_CRUISE_SPEED = DEFAULT_CRUISE_SPEED; __exp.MAX_YAW_RATE = MAX_YAW_RATE; __exp.MAX_PITCH_RATE = MAX_PITCH_RATE; __exp.ALTITUDE_LIMITS = ALTITUDE_LIMITS; __exp.FAR_CLIPMAP_LEVELS = FAR_CLIPMAP_LEVELS; __exp.FAR_CLIPMAP_CACHE_N = FAR_CLIPMAP_CACHE_N; __exp.FAR_CLIPMAP_BLOCK_QUADS = FAR_CLIPMAP_BLOCK_QUADS; __exp.FAR_CLIPMAP_BLOCKS_PER_SIDE = FAR_CLIPMAP_BLOCKS_PER_SIDE; __exp.FAR_CLIPMAP_BASE_STEP = FAR_CLIPMAP_BASE_STEP; __exp.FAR_PLANET_RADIUS = FAR_PLANET_RADIUS; __exp.VIEW_DISTANCES = VIEW_DISTANCES; __exp.QUALITY_PRESETS = QUALITY_PRESETS; __exp.MAX_SUNS = MAX_SUNS; __exp.MAX_MOONS = MAX_MOONS; __exp.DAY_CYCLE_DEFAULT_SECONDS = DAY_CYCLE_DEFAULT_SECONDS;
 },
 /* src/seed.js */
 1: (__req, __exp) => {
@@ -6402,30 +6414,38 @@ class StatefulEntityPool {
     this._initialized = false;
   }
 
-  _updateHorizonRadii(fogEnd) {
-    const effFog = Math.max(180.0, fogEnd || 340.0);
-    this.fogEnd = effFog;
-    // Live-spawn ring sits strictly outside instances.wgsl.js's 1.02 * fogEnd zero-alpha dissolve cutoff
+  _updateHorizonRadii(instanceEnd, voxelEdge = null) {
+    const effRange = Math.max(240.0, instanceEnd || 650.0);
+    const effNear = Math.max(160.0, voxelEdge || effRange * 0.5);
+    this.fogEnd = effRange;
+    this.voxelEdge = effNear;
+    // Live-spawn ring sits strictly outside instances.wgsl.js's 1.00 * instanceEnd zero-alpha dissolve cutoff
     // so flying creatures & Astral Spindles always enter completely invisible and dissolve in smoothly.
-    this.spawnMinRadius = effFog * 1.03;
-    this.spawnRadius = effFog * 1.09;
-    this.despawnRadius = effFog * 1.16;
+    this.spawnMinRadius = effRange * 1.01;
+    this.spawnRadius = effRange * 1.07;
+    this.despawnRadius = effRange * 1.14;
+    this.rearDespawnRadius = Math.max(effNear * 0.85, effRange * 0.45);
   }
 
   _spawnOne(playerX, playerY, playerZ, seed, forwardDir = null, initial = false, time = 0.0) {
     let ang;
     let dist;
     if (initial) {
-      // Initial world populate on load/teleport: spread across mid-to-far sky already at full scale
-      ang = Math.random() * Math.PI * 2;
-      const minD = Math.min(82.0, this.fogEnd * 0.30);
-      const maxD = this.fogEnd * 0.88;
+      // Initial world populate on load/teleport: bias 75% into forward vista from near sky out to 2x distance
+      if (forwardDir && Math.random() < 0.75) {
+        const baseAng = Math.atan2(forwardDir[2], forwardDir[0]);
+        ang = baseAng + (Math.random() - 0.5) * 2.55;
+      } else {
+        ang = Math.random() * Math.PI * 2;
+      }
+      const minD = Math.min(82.0, this.voxelEdge * 0.30);
+      const maxD = this.fogEnd * 0.90;
       dist = minD + Math.random() * Math.max(20.0, maxD - minD);
     } else {
-      // Live flight recycling: ALWAYS spawn inside the distant horizon fog band, biased ahead of flight
-      if (forwardDir && Math.random() < 0.78) {
+      // Live flight recycling: ALWAYS spawn outside the 2x dissolve rim, strongly biased into the forward cone
+      if (forwardDir && Math.random() < 0.86) {
         const baseAng = Math.atan2(forwardDir[2], forwardDir[0]);
-        ang = baseAng + (Math.random() - 0.5) * 2.05;
+        ang = baseAng + (Math.random() - 0.5) * 1.95;
       } else {
         ang = Math.random() * Math.PI * 2;
       }
@@ -6453,13 +6473,13 @@ class StatefulEntityPool {
       if (ei < 0 || ew < 0.20) continue;
       const eff = REGISTERED_EFFECTS[ei];
       for (const c of (eff.statefulEntities || [])) {
-        // Cap colossal Astral Spindles so processions feel majestic without overcrowding the horizon
+        // Cap colossal Astral Spindles so processions feel majestic across the 2x vista without overcrowding
         if (c.id === 'astralSpindle') {
           let spindleCount = 0;
           for (const existing of this.entities) {
             if (existing.plugin.id === 'astralSpindle') spindleCount++;
           }
-          if (spindleCount >= 6) continue;
+          if (spindleCount >= 8) continue;
         }
         choices.push({ spec: c, weight: (c.weight ?? 1.0) * ew * 2.8, fromEffect: true });
       }
@@ -6484,8 +6504,8 @@ class StatefulEntityPool {
     // For initial spawns of colossal migrators, keep them gracefully distant so none start right in front of the nose
     let spawnX = wx;
     let spawnZ = wz;
-    if (initial && plugin.id === 'astralSpindle' && dist < this.fogEnd * 0.44) {
-      const pushDist = this.fogEnd * (0.44 + Math.random() * 0.42);
+    if (initial && plugin.id === 'astralSpindle' && dist < this.voxelEdge * 0.44) {
+      const pushDist = this.voxelEdge * 0.48 + Math.random() * (this.fogEnd * 0.85 - this.voxelEdge * 0.48);
       spawnX = playerX + Math.cos(ang) * pushDist;
       spawnZ = playerZ + Math.sin(ang) * pushDist;
     }
@@ -6547,15 +6567,15 @@ class StatefulEntityPool {
       });
     }
     ent.baseScale = ent.scale;
-    // Live spawns begin deep inside opaque horizon fog so they glide into view at full scale
+    // Live spawns begin outside the 2x dissolve boundary so they glide into view smoothly
     if (!initial) {
       ent.scale = ent.baseScale * 0.01;
     }
     return ent;
   }
 
-  update(dt, time, playerX, playerY, playerZ, seed, forwardDir = null, fogEnd = 340.0) {
-    this._updateHorizonRadii(fogEnd);
+  update(dt, time, playerX, playerY, playerZ, seed, forwardDir = null, instanceEnd = 650.0, voxelEdge = null) {
+    this._updateHorizonRadii(instanceEnd, voxelEdge);
 
     const env = {
       time,
@@ -6563,7 +6583,7 @@ class StatefulEntityPool {
       evalNormal: (x, y, z) => evalDensityNormal(x, y, z, seed, 0.7),
     };
 
-    // Populate initial flock once around spawn so the sky feels alive immediately
+    // Populate initial flock once around spawn so the sky feels alive immediately across near and far hills
     if (!this._initialized) {
       this._initialized = true;
       for (let i = 0; i < this.maxCount; i++) {
@@ -6572,8 +6592,13 @@ class StatefulEntityPool {
       }
     }
 
+    const fLen = forwardDir ? Math.hypot(forwardDir[0], forwardDir[2]) : 0.0;
+    const fx = fLen > 0.05 ? forwardDir[0] / fLen : 0.0;
+    const fz = fLen > 0.05 ? forwardDir[2] / fLen : 0.0;
+
     const despawnSq = this.despawnRadius * this.despawnRadius;
-    const edgeFadeStart = this.fogEnd * 1.02;
+    const rearDespawnSq = this.rearDespawnRadius * this.rearDespawnRadius;
+    const edgeFadeStart = this.fogEnd * 1.00;
     for (let i = this.entities.length - 1; i >= 0; i--) {
       const e = this.entities[i];
       e.age += dt;
@@ -6581,8 +6606,10 @@ class StatefulEntityPool {
       const dx = e.wx - playerX;
       const dz = e.wz - playerZ;
       const dSq = dx * dx + dz * dz;
-      if (dSq > despawnSq) {
-        // Recycle slot far out in the horizon fog band (never visible in clear air!)
+      const dist = Math.sqrt(dSq);
+      // Recycle either past the 2x outer ring OR well behind the camera (strictly outside frustum, invisible!)
+      const behindOffscreen = fLen > 0.05 && dSq > rearDespawnSq && ((dx * fx + dz * fz) / Math.max(dist, 1.0)) < -0.35;
+      if (dSq > despawnSq || behindOffscreen) {
         const replacement = this._spawnOne(playerX, playerY, playerZ, seed, forwardDir, false, time);
         if (replacement) {
           this.entities[i] = replacement;
@@ -6590,8 +6617,7 @@ class StatefulEntityPool {
           this.entities.splice(i, 1);
         }
       } else {
-        // Gentle safety ramp completes while still veiled in horizon fog; full scale across all clear sky
-        const dist = Math.sqrt(dSq);
+        // Gentle safety ramp completes outside visible dissolve rim; full scale across all clear sky
         const ageFade = smoothstep01(0.0, 1.2, e.age);
         const edgeFade = 1.0 - smoothstep01(edgeFadeStart, this.despawnRadius, dist);
         e.scale = Math.max(0.001, e.baseScale * ageFade * edgeFade);
@@ -6622,7 +6648,7 @@ const { REGISTERED_BIOMES, evalBiomeBlend } = __req(8);
 const { evalMacroHeight, evalDensity, findSurfaceY } = __req(30);
 
 const MAX_PLACEMENT_ATTEMPTS = 8;
-const CELL_CACHE_LIMIT = 256;
+const CELL_CACHE_LIMIT = 512;
 let cachedSeed = null;
 const cellPlacementCache = new Map();
 
@@ -7146,7 +7172,7 @@ __exp.registerAllStructures = registerAllStructures; __exp.gatherNearbyStructure
 // Shared WGSL structs, integer lattice hashes, 2D/3D noise, Rendezvous Power-Voronoi,
 // grounded 3D SDF density, and atmospheric fog helpers.
 // Exact mathematical mirror of src/seed.js, src/biomes/index.js, and src/world/density.js.
-const { MAX_SUNS, MAX_MOONS, SEA_LEVEL, BIOME_CELL_SIZE_MIN, BIOME_CELL_SIZE_MAX, EFFECT_CELL_SIZE_MIN, EFFECT_CELL_SIZE_MAX, EFFECT_CELL_OCCUPANCY, STATIC_EFFECT_OCCUPANCY, MOVING_EFFECT_OCCUPANCY, MOVING_DRIFT_SPEED_MIN, MOVING_DRIFT_SPEED_MAX, FAR_PLANET_RADIUS } = __req(0);
+const { MAX_SUNS, MAX_MOONS, SEA_LEVEL, BIOME_CELL_SIZE_MIN, BIOME_CELL_SIZE_MAX, EFFECT_CELL_SIZE_MIN, EFFECT_CELL_SIZE_MAX, EFFECT_CELL_OCCUPANCY, STATIC_EFFECT_OCCUPANCY, MOVING_EFFECT_OCCUPANCY, MOVING_DRIFT_SPEED_MIN, MOVING_DRIFT_SPEED_MAX, FAR_PLANET_RADIUS, MAX_VISIBLE_PER_MESH, FAR_SCATTER_TILE_SIZE, FAR_SCATTER_GRID, MAX_FAR_INSTANCES_PER_TILE } = __req(0);
 
 const WGSL_SUN_SLOTS = Math.max(1, MAX_SUNS);
 const WGSL_MOON_SLOTS = Math.max(1, MAX_MOONS);
@@ -7170,7 +7196,10 @@ const MOVING_DRIFT_SPEED_MAX: f32 = ${MOVING_DRIFT_SPEED_MAX.toFixed(3)};
 const MAX_VERTS_PER_SLOT: u32 = 9216u;
 const MAX_INDICES_PER_SLOT: u32 = 49152u;
 const MAX_INSTANCES_PER_SLOT: u32 = 512u;
-const MAX_VISIBLE_PER_MESH: u32 = 6144u;
+const MAX_VISIBLE_PER_MESH: u32 = ${MAX_VISIBLE_PER_MESH}u;
+const FAR_SCATTER_TILE_SIZE: f32 = ${FAR_SCATTER_TILE_SIZE.toFixed(1)};
+const FAR_SCATTER_GRID: u32 = ${FAR_SCATTER_GRID}u;
+const MAX_FAR_INSTANCES_PER_TILE: u32 = ${MAX_FAR_INSTANCES_PER_TILE}u;
 const MAX_SUNS: u32 = ${MAX_SUNS}u;
 const MAX_MOONS: u32 = ${MAX_MOONS}u;
 
@@ -7219,6 +7248,7 @@ struct GlobalUniforms {
   effectSkyAndPost: vec4<f32>,   // x = cloudCoverBoost, y = gravAurora, z = ashHaze, w = dustHaze
   effectTint: vec4<f32>,         // rgb = atmospheric post tint, w = vignetteStrength
   effectElectric: vec4<f32>,     // xyz = active strike relPos, w = lightningRate (0..1)
+  farInstanceParams: vec4<f32>,  // x = instanceEnd (m), y = fwdDir.x, z = fwdDir.z, w = unused
 };
 
 const MAX_DISTANT_EFFECTS: u32 = 24u;
@@ -9726,8 +9756,700 @@ function sphereInFrustum(x, y, z, r, planes) {
 
 __exp.ChunkPool = ChunkPool;
 },
-/* src/shaders/far-terrain.wgsl.js */
+/* src/shaders/far-scatter.wgsl.js */
 38: (__req, __exp) => {
+// GPU Compute Shader for Forward-Cone 2D Far-Terrain Flora, Anomaly & Airborne Creature Scattering.
+// Evaluates a jittered 16x16 grid per 64x64 m tile directly on the 2.5D macro heightfield using
+// identical biome blending, grove clumping, and fixed anomaly rules as chunk-scatter.wgsl.js,
+// populating distant hillsides and skies out to 2x distance with seamless voxel-handoff continuity.
+const { COMMON_WGSL, BIOME_EVAL_WGSL, EFFECT_EVAL_WGSL } = __req(33);
+const FAR_SCATTER_WGSL = /* wgsl */ `
+${COMMON_WGSL}
+
+struct FarScatterBuildParams {
+  tileCoord: vec4<i32>,   // x = tileX, y = tileZ, z = slot index, w = unused
+  extra: vec4<u32>,       // x = worldSeed, y = biomeCount, z = ruleCount, w = effectCount
+  scatter: vec4<f32>,     // x = scatterDensityScale, yzw = unused
+};
+
+// Matches SlotCountersRead layout in cull-instances.wgsl.js (instCount at u32 offset 1)
+struct FarTileCounters {
+  padVert: u32,
+  instCount: atomic<u32>,
+  pad0: u32,
+  pad1: u32,
+};
+
+@group(0) @binding(0) var<uniform> farBuild: FarScatterBuildParams;
+@group(0) @binding(1) var<storage, read> biomes: array<BiomeGpuData>;
+@group(0) @binding(2) var<storage, read> scatterRules: array<ScatterRuleGpu>;
+@group(0) @binding(3) var<storage, read> effects: array<EffectGpuData>;
+@group(0) @binding(4) var<storage, read_write> tileCounters: array<FarTileCounters>;
+@group(0) @binding(5) var<storage, read_write> tileInstances: array<InstanceGpuData>;
+
+${BIOME_EVAL_WGSL}
+${EFFECT_EVAL_WGSL}
+
+@compute @workgroup_size(8, 8, 1)
+fn scatterFarTile(@builtin(global_invocation_id) gid: vec3<u32>) {
+  if (gid.x >= FAR_SCATTER_GRID || gid.y >= FAR_SCATTER_GRID) {
+    return;
+  }
+
+  let slot = u32(farBuild.tileCoord.z);
+  let seed = farBuild.extra.x;
+  let biomeCount = farBuild.extra.y;
+  let effectCount = farBuild.extra.w;
+  if (biomeCount == 0u) {
+    return;
+  }
+
+  let densityScale = farBuild.scatter.x;
+  let cellStep = FAR_SCATTER_TILE_SIZE / f32(FAR_SCATTER_GRID);
+
+  let tx = farBuild.tileCoord.x;
+  let tz = farBuild.tileCoord.y;
+  let gx = tx * i32(FAR_SCATTER_GRID) + i32(gid.x);
+  let gz = tz * i32(FAR_SCATTER_GRID) + i32(gid.y);
+
+  let hPos = hash2i(gx, gz, seed ^ 0x4E2B7D91u);
+  let jx = hashToFloat01(hPos);
+  let jz = hashToFloat01(pcg32(hPos ^ 0x93C1A75Bu));
+
+  let localX = (f32(gid.x) + 0.12 + jx * 0.76) * cellStep;
+  let localZ = (f32(gid.y) + 0.12 + jz * 0.76) * cellStep;
+  let wx = f32(tx) * FAR_SCATTER_TILE_SIZE + localX;
+  let wz = f32(tz) * FAR_SCATTER_TILE_SIZE + localZ;
+
+  // Evaluate 4-way biome blend & macro terrain height/normal matching far-terrain.wgsl.js
+  let bl = evalBiomeBlend(wx, wz, seed, biomeCount);
+  let tp = blendTerrain(bl);
+  let macroH = evalMacroHeightWithParams(wx, wz, tp, seed);
+
+  let eps: f32 = 6.0;
+  let hL = evalMacroHeightWithParams(wx - eps, wz, tp, seed);
+  let hR = evalMacroHeightWithParams(wx + eps, wz, tp, seed);
+  let hD = evalMacroHeightWithParams(wx, wz - eps, tp, seed);
+  let hU = evalMacroHeightWithParams(wx, wz + eps, tp, seed);
+  let nrm = normalize(vec3<f32>(hL - hR, 2.0 * eps, hD - hU));
+
+  // Identical world-space grove clumping field to chunk-scatter.wgsl.js for seamless forest alignment
+  let groveRaw = fbm2D(wx * 0.026, wz * 0.026, seed ^ 0x8F3A1123u, 2);
+  let groveMask = smoothstep(-0.18, 0.52, groveRaw);
+  let clumpMult = 0.08 + groveMask * 1.65;
+
+  // Probabilistic 4-way biome pick matching chunk-scatter.wgsl.js
+  let invW = 1.0 / max(bl.w0 + bl.w1 + bl.w2 + bl.w3, 1e-5);
+  let bRoll = hashToFloat01(hash2i(gx, gz, seed ^ 0x6C8E9CF5u));
+  var chosenB = bl.b0;
+  if (bRoll > bl.w0 * invW) {
+    if (bRoll <= (bl.w0 + bl.w1) * invW) {
+      chosenB = bl.b1;
+    } else if (bRoll <= (bl.w0 + bl.w1 + bl.w2) * invW) {
+      chosenB = bl.b2;
+    } else {
+      chosenB = bl.b3;
+    }
+  }
+  chosenB = min(chosenB, biomeCount - 1u);
+  let bio = biomes[chosenB];
+
+  // Evaluate Fixed Regional Anomalies (Ichor Bloom blisters / flora suppression, Grav-Shear floating boulders)
+  var pEff: u32 = 0u;
+  var effId0: u32 = 0u;
+  var effW0: f32 = 0.0;
+  var effId1: u32 = 0u;
+  var effW1: f32 = 0.0;
+  var floraSuppress: f32 = 0.0;
+  if (effectCount > 0u) {
+    pEff = evalStaticEffectBlendPacked(wx, wz, seed, effectCount);
+    if (pEff != 0u) {
+      effId0 = pEff & 0xFFu;
+      effW0 = f32((pEff >> 8u) & 0xFFu) * (1.0 / 255.0);
+      effId1 = (pEff >> 16u) & 0xFFu;
+      effW1 = f32((pEff >> 24u) & 0xFFu) * (1.0 / 255.0);
+      if (effId0 > 0u && effW0 > 0.01) {
+        floraSuppress = floraSuppress + effects[min(effId0 - 1u, effectCount - 1u)].shape.y * effW0;
+      }
+      if (effId1 > 0u && effW1 > 0.01) {
+        floraSuppress = floraSuppress + effects[min(effId1 - 1u, effectCount - 1u)].shape.y * effW1;
+      }
+      floraSuppress = clamp(floraSuppress, 0.0, 0.92);
+    }
+  }
+
+  let h0 = hash2i(gx, gz, seed ^ 0x5A17C3E9u);
+  let r0 = hashToFloat01(h0);
+  let wantGround = nrm.y > 0.54 && macroH >= SEA_LEVEL + 0.15;
+
+  // Flags in top byte of packedMeta: bit 1 (2u) = isFarTile, bit 2 (4u) = isFarGround, bits 3..7 = tileFade (31 = 1.0)
+  let farGroundFlags: u32 = 2u | 4u | (31u << 3u);
+  let farAirFlags: u32 = 2u | (31u << 3u);
+
+  // 0. Regional Anomaly Surface Props (ichor blisters) & Levitating Grav-Shear Shards
+  if (effectCount > 0u && pEff != 0u) {
+    let hEff = hash2i(gx, gz, seed ^ 0x4A91E723u);
+    let pickSecond = (effId1 > 0u && effW1 > 0.04) && (hashToFloat01(hEff) < effW1 / max(effW0 + effW1, 1e-4));
+    let chosenEffP1 = select(effId0, effId1, pickSecond);
+    let chosenEffW = select(effW0, effW1, pickSecond);
+
+    if (chosenEffP1 > 0u && chosenEffW > 0.05) {
+      let eff = effects[min(chosenEffP1 - 1u, effectCount - 1u)];
+
+      let epStart = eff.meta0.y;
+      let epCount = eff.meta0.z & 0xFFFFu;
+      if (wantGround && epCount > 0u) {
+        let rulePick = epStart + (pcg32(hEff ^ 0x2F4C6E8Au) % epCount);
+        let rule = scatterRules[rulePick];
+        let mode = rule.ruleMeta.y;
+        let rEp = hashToFloat01(pcg32(hEff ^ 0x91A3B5C7u));
+        if (mode == 0u && rEp < rule.params.x * 0.72 * densityScale * chosenEffW * (0.35 + groveMask * 1.15)) {
+          let iSlot = atomicAdd(&tileCounters[slot].instCount, 1u);
+          if (iSlot < MAX_FAR_INSTANCES_PER_TILE) {
+            let h1 = pcg32(hEff ^ 0x55AA33CCu);
+            let h2 = pcg32(h1 ^ 0x77119933u);
+            let szT = pow(max(1e-4, hashToFloat01(h1)), 1.05);
+            let scale = mix(rule.params.y * 0.90, rule.params.z * 1.18, szT) * (0.65 + 0.35 * chosenEffW);
+            let yaw = hashToFloat01(h2) * 6.2831853;
+            let tilt = (hashToFloat01(pcg32(h1 ^ 0x3C3Cu)) - 0.5) * 0.28;
+            let phase = hashToFloat01(pcg32(h2 ^ 0x9933u)) * 6.2831853;
+            let col = mix(rule.colorA.rgb, rule.colorB.rgb, hashToFloat01(pcg32(h2)));
+            let meshId = rule.ruleMeta.x;
+            let animMode = rule.ruleMeta.z;
+            let packedMeta = (meshId & 0xFFu) | ((animMode & 0xFFu) << 8u) | (0u << 16u) | (farGroundFlags << 24u);
+            tileInstances[slot * MAX_FAR_INSTANCES_PER_TILE + iSlot] = InstanceGpuData(
+              vec4<f32>(localX, macroH - 0.55, localZ, scale),
+              vec4<f32>(yaw, tilt, phase, bitcast<f32>(packedMeta)),
+              vec4<f32>(col, rule.params.w)
+            );
+          }
+          return;
+        }
+      }
+
+      // Levitating Grav-Shear floating boulders (skip tiny atmospheric motes/streaks at long range)
+      let eaStart = eff.meta0.w & 0xFFFFu;
+      let eaCount = (eff.meta0.w >> 16u) & 0xFFFFu;
+      if (nrm.y > 0.28 && eaCount > 0u) {
+        let hEa = pcg32(hEff ^ 0x61C88647u);
+        let rulePick = eaStart + (hEa % eaCount);
+        let rule = scatterRules[rulePick];
+        let isShard = (rule.ruleMeta.w & 4u) != 0u;
+        let rEa = hashToFloat01(pcg32(hEa));
+        if (isShard && rEa < rule.params.x * 0.48 * densityScale * chosenEffW) {
+          let iSlot = atomicAdd(&tileCounters[slot].instCount, 1u);
+          if (iSlot < MAX_FAR_INSTANCES_PER_TILE) {
+            let h1 = pcg32(hEa ^ 0x13572468u);
+            let h2 = pcg32(h1 ^ 0x86427531u);
+            let scale = mix(rule.params.y, rule.params.z, pow(max(1e-4, hashToFloat01(h1)), 1.15));
+            let yaw = hashToFloat01(h2) * 6.2831853;
+            let speed = rule.colorA.w;
+            let orbitR = u32(clamp(rule.colorB.w, 0.0, 255.0));
+            let clearFloor = max(macroH, SEA_LEVEL + 1.5);
+            let lift = 9.0 + hashToFloat01(pcg32(h1 ^ 0x2222u)) * 34.0;
+            let localRock = mix(bio.rockPrimary.rgb, bio.rockSecondary.rgb, hashToFloat01(pcg32(h1 ^ 0x4444u)));
+            let col = mix(localRock * 1.35 + vec3<f32>(0.08, 0.14, 0.18), rule.colorB.rgb, 0.34);
+            let meshId = rule.ruleMeta.x;
+            let animMode = rule.ruleMeta.z;
+            let packedMeta = (meshId & 0xFFu) | ((animMode & 0xFFu) << 8u) | ((orbitR & 0xFFu) << 16u) | (farAirFlags << 24u);
+            tileInstances[slot * MAX_FAR_INSTANCES_PER_TILE + iSlot] = InstanceGpuData(
+              vec4<f32>(localX, clearFloor + lift, localZ, scale),
+              vec4<f32>(yaw, speed, hashToFloat01(hEa) * 6.2831853, bitcast<f32>(packedMeta)),
+              vec4<f32>(col, rule.params.w)
+            );
+          }
+          return;
+        }
+      }
+    }
+  }
+
+  // 1. Biome Ground & Shore Flora / Crystals / Vents / Spires
+  let propStart = bio.meta0.y;
+  let propCount = bio.meta0.z;
+  let biomeFloraScale = 1.0 - floraSuppress;
+
+  if (wantGround && propCount > 0u) {
+    let rulePick = propStart + (hash2i(gx, gz, seed ^ 0x1F2E3D4Cu) % propCount);
+    let rule = scatterRules[rulePick];
+    let mode = rule.ruleMeta.y;
+    let modeOk = (mode == 0u || mode == 4u);
+    if (modeOk && r0 < rule.params.x * 0.66 * densityScale * clumpMult * biomeFloraScale) {
+      let iSlot = atomicAdd(&tileCounters[slot].instCount, 1u);
+      if (iSlot < MAX_FAR_INSTANCES_PER_TILE) {
+        let h1 = hash2i(gx, gz, seed ^ 0x99887766u);
+        let h2 = hash2i(gx, gz, seed ^ 0x44332211u);
+        let szT = pow(max(1e-4, hashToFloat01(h1)), 1.05);
+        let scale = mix(rule.params.y * 0.90, rule.params.z * 1.18, szT);
+        let yaw = hashToFloat01(h2) * 6.2831853;
+        let tilt = (hashToFloat01(pcg32(h0 ^ 0x3C3Cu)) - 0.5) * 0.30;
+        let phase = hashToFloat01(pcg32(h1)) * 6.2831853;
+        let col = mix(rule.colorA.rgb, rule.colorB.rgb, hashToFloat01(pcg32(h2)));
+        let meshId = rule.ruleMeta.x;
+        let animMode = rule.ruleMeta.z;
+        let packedMeta = (meshId & 0xFFu) | ((animMode & 0xFFu) << 8u) | (0u << 16u) | (farGroundFlags << 24u);
+        // Root slightly deeper (-0.55 m) so plants never float over 12 m / 24 m clipmap chord error
+        tileInstances[slot * MAX_FAR_INSTANCES_PER_TILE + iSlot] = InstanceGpuData(
+          vec4<f32>(localX, macroH - 0.55, localZ, scale),
+          vec4<f32>(yaw, tilt, phase, bitcast<f32>(packedMeta)),
+          vec4<f32>(col, rule.params.w)
+        );
+      }
+      return;
+    }
+  }
+
+  // 2. Airborne Ambient Creatures (sky-rays, jelly-floaters, crystal-moths, tide-gliders; skip tiny motes & swimmers)
+  let ambStart = bio.meta0.w & 0xFFFFu;
+  let ambCount = (bio.meta0.w >> 16u) & 0xFFFFu;
+  if (nrm.y > 0.35 && ambCount > 0u) {
+    let hAmb = hash2i(gx, gz, seed ^ 0x71B3D5F7u);
+    let rulePick = ambStart + (hAmb % ambCount);
+    let rule = scatterRules[rulePick];
+    let isWaterHabit = rule.ruleMeta.w == 2u;
+    let animMode = rule.ruleMeta.z;
+    if (!isWaterHabit && animMode != 5u) {
+      let rAmb = hashToFloat01(pcg32(hAmb));
+      if (rAmb < rule.params.x * 0.30 * densityScale) {
+        let iSlot = atomicAdd(&tileCounters[slot].instCount, 1u);
+        if (iSlot < MAX_FAR_INSTANCES_PER_TILE) {
+          let h1 = pcg32(hAmb ^ 0x13572468u);
+          let h2 = pcg32(h1 ^ 0x86427531u);
+          let orbitR = clamp(rule.colorB.w, 0.0, 255.0);
+          var clearFloor = max(macroH, SEA_LEVEL + 1.5);
+          if (orbitR >= 8.0) {
+            let rChk = orbitR;
+            let oh1 = evalMacroHeightWithParams(wx + rChk, wz, blendTerrain(evalBiomeBlend(wx + rChk, wz, seed, biomeCount)), seed);
+            let oh2 = evalMacroHeightWithParams(wx - rChk, wz, blendTerrain(evalBiomeBlend(wx - rChk, wz, seed, biomeCount)), seed);
+            let oh3 = evalMacroHeightWithParams(wx, wz + rChk, blendTerrain(evalBiomeBlend(wx, wz + rChk, seed, biomeCount)), seed);
+            let oh4 = evalMacroHeightWithParams(wx, wz - rChk, blendTerrain(evalBiomeBlend(wx, wz - rChk, seed, biomeCount)), seed);
+            clearFloor = max(clearFloor, max(max(oh1, oh2), max(oh3, oh4)) + 4.5);
+          }
+          let minLift = 6.0 + min(12.0, orbitR * 0.45);
+          let lift = minLift + hashToFloat01(pcg32(h1 ^ 0x2222u)) * 18.0;
+          let scale = mix(rule.params.y, rule.params.z, hashToFloat01(h1));
+          let yaw = hashToFloat01(h2) * 6.2831853;
+          let speed = rule.colorA.w;
+          let orbitRu = u32(orbitR);
+          let col = mix(rule.colorA.rgb, rule.colorB.rgb, hashToFloat01(pcg32(h2)));
+          let meshId = rule.ruleMeta.x;
+          let packedMeta = (meshId & 0xFFu) | ((animMode & 0xFFu) << 8u) | ((orbitRu & 0xFFu) << 16u) | (farAirFlags << 24u);
+          tileInstances[slot * MAX_FAR_INSTANCES_PER_TILE + iSlot] = InstanceGpuData(
+            vec4<f32>(localX, clearFloor + lift, localZ, scale),
+            vec4<f32>(yaw, speed, hashToFloat01(h0) * 6.2831853, bitcast<f32>(packedMeta)),
+            vec4<f32>(col, rule.params.w)
+          );
+        }
+      }
+    }
+  }
+}
+`;
+
+__exp.FAR_SCATTER_WGSL = FAR_SCATTER_WGSL;
+},
+/* src/world/far-scatter.js */
+39: (__req, __exp) => {
+// Forward-Cone GPU-Cached 2D Far-Scatter Tile Pool.
+// Pre-allocates a compact fixed pool of 64x64 m 2D surface/air scatter tiles in a wide forward
+// cone spanning [voxelEdge .. instanceEnd] (2x the 3D voxel radius), populating distant 2.5D
+// clipmap hills with flora, crystals, anomalies, and airborne creatures at < 2 MiB VRAM.
+const { CHUNK_WORLD_SIZE, FAR_SCATTER_TILE_SIZE, FAR_SCATTER_GRID, MAX_FAR_INSTANCES_PER_TILE, SEA_LEVEL } = __req(0);
+const { FAR_SCATTER_WGSL } = __req(38);
+
+const UNIFORM_ALIGN = 256;
+const MAX_TILES_PER_FRAME = 32;
+const LIVE_TILES_PER_FRAME = 14;
+const TURN_TILES_PER_FRAME = 24;
+const TILE_FADE_DURATION = 0.42; // seconds for smooth Bayer dissolve-in of newly streamed far tiles
+
+function tileKey(tx, tz) {
+  return `${tx},${tz}`;
+}
+
+function aabbInFrustum(planes, minX, minY, minZ, maxX, maxY, maxZ) {
+  for (let i = 0; i < 6; i++) {
+    const p = planes[i];
+    const px = p[0] >= 0 ? maxX : minX;
+    const py = p[1] >= 0 ? maxY : minY;
+    const pz = p[2] >= 0 ? maxZ : minZ;
+    if (p[0] * px + p[1] * py + p[2] * pz + p[3] < 0) return false;
+  }
+  return true;
+}
+class FarScatterPool {
+  constructor(device, qualityPreset, viewDistPreset, biomeGpuBuffer, ruleGpuBuffer, biomeCount, ruleCount, effectGpuBuffer, effectCount) {
+    this.device = device;
+    this.biomeGpuBuffer = biomeGpuBuffer;
+    this.ruleGpuBuffer = ruleGpuBuffer;
+    this.biomeCount = biomeCount;
+    this.ruleCount = ruleCount;
+    this.effectGpuBuffer = effectGpuBuffer;
+    this.effectCount = effectCount;
+
+    this.maxTiles = viewDistPreset.farScatterMaxTiles;
+    this.voxelEdge = viewDistPreset.fogEnd;
+    this.instanceEnd = viewDistPreset.instanceEnd;
+    this.scatterDensityScale = qualityPreset.scatterDensityScale;
+
+    this.freeSlots = [];
+    for (let i = this.maxTiles - 1; i >= 0; i--) {
+      this.freeSlots.push(i);
+    }
+
+    // Active tiles: key -> { tx, tz, slot, fade }
+    this.active = new Map();
+    this._pendingQueue = [];
+    this._lastQueueKey = '';
+    this._lastQueueHx = 0;
+    this._lastQueueHz = -1;
+    this._leadDirX = 0;
+    this._leadDirZ = -1;
+    this._leadInitialized = false;
+    this.visibleTileCount = 0;
+
+    this._createBuffers();
+    this._createPipelines();
+  }
+
+  _createBuffers() {
+    const dev = this.device;
+
+    // 1. Per-tile atomic counters (16 bytes / tile; matches SlotCountersRead layout)
+    this.tileCountersBuffer = dev.createBuffer({
+      label: 'far-scatter-tile-counters',
+      size: this.maxTiles * 16,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+
+    // 2. Per-tile scattered instances pool (48 bytes / instance)
+    this.tileInstancesBuffer = dev.createBuffer({
+      label: 'far-scatter-tile-instances',
+      size: this.maxTiles * MAX_FAR_INSTANCES_PER_TILE * 48,
+      usage: GPUBufferUsage.STORAGE,
+    });
+
+    // 3. Per-frame visible tiles metadata buffer (matches ActiveChunkMeta in cull-instances.wgsl.js)
+    this.activeTilesMetaBuffer = dev.createBuffer({
+      label: 'far-scatter-active-meta',
+      size: this.maxTiles * 32,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+    this._activeMetaCpu = new ArrayBuffer(this.maxTiles * 32);
+    this._activeMetaF32 = new Float32Array(this._activeMetaCpu);
+    this._activeMetaU32 = new Uint32Array(this._activeMetaCpu);
+
+    // 4. Dynamic uniform ring for compute dispatches (up to MAX_TILES_PER_FRAME per frame)
+    this.buildParamsBuffer = dev.createBuffer({
+      label: 'far-scatter-build-params',
+      size: MAX_TILES_PER_FRAME * UNIFORM_ALIGN,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this._buildCpu = new ArrayBuffer(MAX_TILES_PER_FRAME * UNIFORM_ALIGN);
+    this._buildI32 = new Int32Array(this._buildCpu);
+    this._buildU32 = new Uint32Array(this._buildCpu);
+    this._buildF32 = new Float32Array(this._buildCpu);
+
+    this.device.queue.writeBuffer(this.tileCountersBuffer, 0, new Uint32Array(this.maxTiles * 4));
+  }
+
+  _createPipelines() {
+    const dev = this.device;
+    const mod = dev.createShaderModule({ label: 'far-scatter', code: FAR_SCATTER_WGSL });
+    const bgl = dev.createBindGroupLayout({
+      label: 'far-scatter-bgl',
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform', hasDynamicOffset: true } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      ],
+    });
+    this.pipeline = dev.createComputePipeline({
+      label: 'far-scatter-pipeline',
+      layout: dev.createPipelineLayout({ bindGroupLayouts: [bgl] }),
+      compute: { module: mod, entryPoint: 'scatterFarTile' },
+    });
+    this.bindGroup = dev.createBindGroup({
+      label: 'far-scatter-bg',
+      layout: bgl,
+      entries: [
+        { binding: 0, resource: { buffer: this.buildParamsBuffer, size: 48 } },
+        { binding: 1, resource: { buffer: this.biomeGpuBuffer } },
+        { binding: 2, resource: { buffer: this.ruleGpuBuffer } },
+        { binding: 3, resource: { buffer: this.effectGpuBuffer } },
+        { binding: 4, resource: { buffer: this.tileCountersBuffer } },
+        { binding: 5, resource: { buffer: this.tileInstancesBuffer } },
+      ],
+    });
+  }
+
+  destroy() {
+    this.tileCountersBuffer.destroy();
+    this.tileInstancesBuffer.destroy();
+    this.activeTilesMetaBuffer.destroy();
+    this.buildParamsBuffer.destroy();
+  }
+
+  reset() {
+    this.active.clear();
+    this._pendingQueue.length = 0;
+    this.freeSlots.length = 0;
+    for (let i = this.maxTiles - 1; i >= 0; i--) {
+      this.freeSlots.push(i);
+    }
+    this._lastQueueKey = '';
+    this._leadInitialized = false;
+    this.visibleTileCount = 0;
+    this.device.queue.writeBuffer(this.tileCountersBuffer, 0, new Uint32Array(this.maxTiles * 4));
+  }
+
+  // Distance-graded forward cone cosine: wider flanks right past voxelEdge, ~164 deg cone out to 2x distance
+  _coneCosMin(dist) {
+    const t = Math.max(0.0, Math.min(1.0, (dist - this.voxelEdge * 1.10) / Math.max(80.0, this.instanceEnd - this.voxelEdge * 1.10)));
+    return -0.24 + t * 0.38; // -0.24 (~104 deg half-angle) -> +0.14 (~82 deg half-angle)
+  }
+
+  _stealLeastValuableSlot(wx, wz, hx, hz, incomingPrio) {
+    let bestKey = null;
+    let bestEntry = null;
+    let bestScore = -1;
+
+    for (const [key, entry] of this.active) {
+      const cx = (entry.tx + 0.5) * FAR_SCATTER_TILE_SIZE;
+      const cz = (entry.tz + 0.5) * FAR_SCATTER_TILE_SIZE;
+      const dx = cx - wx;
+      const dz = cz - wz;
+      const dist = Math.hypot(dx, dz) || 1.0;
+      const ahead = (dx * hx + dz * hz) / dist;
+      const coneMin = this._coneCosMin(dist);
+
+      // Strongly prefer stealing tiles outside the forward cone or outside the radial band
+      let penalty = dist * dist * 0.0001;
+      if (ahead < coneMin) penalty += (coneMin - ahead) * 240.0 + 120.0;
+      if (dist < this.voxelEdge - 72.0) penalty += 220.0;
+      if (dist > this.instanceEnd + 56.0) penalty += 220.0;
+
+      if (penalty > bestScore) {
+        bestScore = penalty;
+        bestKey = key;
+        bestEntry = entry;
+      }
+    }
+
+    if (!bestEntry || bestScore < incomingPrio + 8.0) {
+      return -1;
+    }
+    this.active.delete(bestKey);
+    return bestEntry.slot;
+  }
+
+  // Update forward-cone 2D tile bubble and dispatch fast compute scatter passes for newly entering tiles
+  update(encoder, wx, wz, forwardDir, seed, dt = 0.016, boostBudget = false) {
+    const fLen = Math.hypot(forwardDir[0], forwardDir[2]);
+    let hx = this._leadDirX;
+    let hz = this._leadDirZ;
+    if (fLen > 0.05) {
+      hx = forwardDir[0] / fLen;
+      hz = forwardDir[2] / fLen;
+    }
+    if (!this._leadInitialized) {
+      this._leadDirX = hx;
+      this._leadDirZ = hz;
+      this._leadInitialized = true;
+    } else {
+      const followAlpha = 1.0 - Math.exp(-5.0 * Math.min(0.1, dt));
+      this._leadDirX += (hx - this._leadDirX) * followAlpha;
+      this._leadDirZ += (hz - this._leadDirZ) * followAlpha;
+      const lLen = Math.hypot(this._leadDirX, this._leadDirZ) || 1.0;
+      this._leadDirX /= lLen;
+      this._leadDirZ /= lLen;
+    }
+
+    const dirX = this._leadDirX;
+    const dirZ = this._leadDirZ;
+    const innerLoad = Math.max(0.0, this.voxelEdge - 82.0);
+    const outerLoad = this.instanceEnd + 56.0;
+    const innerEvict = Math.max(0.0, innerLoad - 32.0);
+    const outerEvict = outerLoad + 64.0;
+
+    // 1. Evict tiles outside the forward-cone annulus (with smooth hysteresis)
+    for (const [key, entry] of this.active) {
+      const cx = (entry.tx + 0.5) * FAR_SCATTER_TILE_SIZE;
+      const cz = (entry.tz + 0.5) * FAR_SCATTER_TILE_SIZE;
+      const dx = cx - wx;
+      const dz = cz - wz;
+      const dist = Math.hypot(dx, dz) || 1.0;
+      const ahead = (dx * dirX + dz * dirZ) / dist;
+      const evictCos = this._coneCosMin(dist) - 0.28;
+      if (dist < innerEvict || dist > outerEvict || ahead < evictCos) {
+        this.active.delete(key);
+        this.freeSlots.push(entry.slot);
+      }
+    }
+
+    // 2. Rebuild prioritized forward-cone queue whenever player crosses a half-tile or turns > ~10 deg
+    const qx = Math.floor(wx / (FAR_SCATTER_TILE_SIZE * 0.5));
+    const qz = Math.floor(wz / (FAR_SCATTER_TILE_SIZE * 0.5));
+    const qKey = `${qx},${qz}`;
+    const fwdDot = dirX * this._lastQueueHx + dirZ * this._lastQueueHz;
+    const turnedEnough = fwdDot < 0.985;
+
+    if (qKey !== this._lastQueueKey || turnedEnough || this._pendingQueue.length === 0) {
+      this._lastQueueKey = qKey;
+      this._lastQueueHx = dirX;
+      this._lastQueueHz = dirZ;
+
+      const minTX = Math.floor((wx - outerLoad) / FAR_SCATTER_TILE_SIZE);
+      const maxTX = Math.floor((wx + outerLoad) / FAR_SCATTER_TILE_SIZE);
+      const minTZ = Math.floor((wz - outerLoad) / FAR_SCATTER_TILE_SIZE);
+      const maxTZ = Math.floor((wz + outerLoad) / FAR_SCATTER_TILE_SIZE);
+      const queue = [];
+
+      for (let tz = minTZ; tz <= maxTZ; tz++) {
+        const cz = (tz + 0.5) * FAR_SCATTER_TILE_SIZE;
+        const dz = cz - wz;
+        for (let tx = minTX; tx <= maxTX; tx++) {
+          const cx = (tx + 0.5) * FAR_SCATTER_TILE_SIZE;
+          const dx = cx - wx;
+          const dist = Math.hypot(dx, dz);
+          if (dist < innerLoad || dist > outerLoad) continue;
+
+          const ahead = (dx * dirX + dz * dirZ) / Math.max(dist, 1.0);
+          const coneMin = this._coneCosMin(dist);
+          if (ahead < coneMin) continue;
+
+          const k = tileKey(tx, tz);
+          if (this.active.has(k)) continue;
+
+          // Build tiles dead ahead and closest to the voxel handoff first
+          const dirWeight = ahead > 0.65 ? 0.25 : (ahead > 0.25 ? 0.62 : 1.35);
+          const prio = (dist * dist * 0.0001) * dirWeight;
+          queue.push({ tx, tz, key: k, prio });
+        }
+      }
+      queue.sort((a, b) => a.prio - b.prio);
+      this._pendingQueue = queue;
+    }
+
+    // 3. Allocate slots & collect tiles to build this frame
+    const liveCap = turnedEnough ? TURN_TILES_PER_FRAME : LIVE_TILES_PER_FRAME;
+    const budget = Math.min(MAX_TILES_PER_FRAME, boostBudget ? MAX_TILES_PER_FRAME : liveCap);
+    const toBuild = [];
+
+    while (toBuild.length < budget && this._pendingQueue.length > 0) {
+      const item = this._pendingQueue.shift();
+      if (this.active.has(item.key)) continue;
+
+      let slot = -1;
+      if (this.freeSlots.length > 0) {
+        slot = this.freeSlots.pop();
+      } else {
+        slot = this._stealLeastValuableSlot(wx, wz, dirX, dirZ, item.prio);
+        if (slot < 0) break;
+      }
+
+      const entry = {
+        tx: item.tx,
+        tz: item.tz,
+        slot,
+        fade: boostBudget ? 1.0 : 0.0,
+      };
+      this.active.set(item.key, entry);
+      toBuild.push(entry);
+    }
+
+    if (toBuild.length === 0) return;
+
+    // 4. Reset tile counters & upload build uniforms
+    const zeroCounter = new Uint32Array([0, 0, 0, 0]);
+    for (let i = 0; i < toBuild.length; i++) {
+      const e = toBuild[i];
+      this.device.queue.writeBuffer(this.tileCountersBuffer, e.slot * 16, zeroCounter);
+
+      const base = (i * UNIFORM_ALIGN) / 4;
+      this._buildI32[base + 0] = e.tx;
+      this._buildI32[base + 1] = e.tz;
+      this._buildI32[base + 2] = e.slot;
+      this._buildI32[base + 3] = 0;
+      this._buildU32[base + 4] = seed >>> 0;
+      this._buildU32[base + 5] = this.biomeCount >>> 0;
+      this._buildU32[base + 6] = this.ruleCount >>> 0;
+      this._buildU32[base + 7] = this.effectCount >>> 0;
+      this._buildF32[base + 8] = this.scatterDensityScale;
+    }
+    this.device.queue.writeBuffer(
+      this.buildParamsBuffer,
+      0,
+      this._buildCpu,
+      0,
+      toBuild.length * UNIFORM_ALIGN
+    );
+
+    // 5. Dispatch 2x2 workgroups (16x16 threads) per 64x64 m tile
+    const pass = encoder.beginComputePass({ label: 'far-scatter-pass' });
+    const wg = Math.ceil(FAR_SCATTER_GRID / 8); // 2
+    pass.setPipeline(this.pipeline);
+    for (let i = 0; i < toBuild.length; i++) {
+      pass.setBindGroup(0, this.bindGroup, [i * UNIFORM_ALIGN]);
+      pass.dispatchWorkgroups(wg, wg, 1);
+    }
+    pass.end();
+  }
+
+  // Advance smooth tile fades, frustum-cull active tiles, and upload ActiveChunkMeta list for GPU instance culling
+  prepareDrawList(originChunkX, originChunkY, originChunkZ, frustumPlanes, dt = 0.016) {
+    const fadeStep = dt / TILE_FADE_DURATION;
+    const originYWorld = originChunkY * CHUNK_WORLD_SIZE;
+    const minY = SEA_LEVEL - 14.0 - originYWorld;
+    const maxY = 175.0 - originYWorld;
+    const padXZ = 28.0; // generous margin for orbiting sky-rays / tide-gliders
+    let count = 0;
+
+    for (const entry of this.active.values()) {
+      if (entry.fade < 1.0) {
+        entry.fade = Math.min(1.0, entry.fade + fadeStep);
+      }
+
+      // Bit-exact integer-reduced offset: FAR_SCATTER_TILE_SIZE=64 (4*16), CHUNK_WORLD_SIZE=48 (3*16)
+      const ox = (entry.tx * 4 - originChunkX * 3) * 16.0;
+      const oy = -originYWorld;
+      const oz = (entry.tz * 4 - originChunkZ * 3) * 16.0;
+
+      if (!aabbInFrustum(
+        frustumPlanes,
+        ox - padXZ, minY, oz - padXZ,
+        ox + FAR_SCATTER_TILE_SIZE + padXZ, maxY, oz + FAR_SCATTER_TILE_SIZE + padXZ
+      )) {
+        continue;
+      }
+
+      const o = count * 8;
+      this._activeMetaF32[o + 0] = ox;
+      this._activeMetaF32[o + 1] = oy;
+      this._activeMetaF32[o + 2] = oz;
+      this._activeMetaF32[o + 3] = entry.fade;
+      this._activeMetaU32[o + 4] = entry.slot >>> 0;
+      this._activeMetaU32[o + 5] = 0;
+      this._activeMetaU32[o + 6] = 0;
+      this._activeMetaU32[o + 7] = 0;
+      count++;
+    }
+
+    this.visibleTileCount = count;
+    if (count > 0) {
+      this.device.queue.writeBuffer(this.activeTilesMetaBuffer, 0, this._activeMetaCpu, 0, count * 32);
+    }
+    return count;
+  }
+}
+
+__exp.FarScatterPool = FarScatterPool;
+},
+/* src/shaders/far-terrain.wgsl.js */
+40: (__req, __exp) => {
 // GPU-Cached Forward-Shifted Far-Terrain & Distant Ocean Clipmap Shaders:
 // 1. FAR_CLIPMAP_UPDATE_WGSL: Incremental toroidal 2D compute pass caching (macroH, normal,
 //    roughness, 4-way blended biome rock/top-cover albedo, concavity AO) into a 4x128x128 GPU buffer.
@@ -10151,12 +10873,12 @@ fn fs_far(in: FarVSOut) -> @location(0) vec4<f32> {
 __exp.FAR_CLIPMAP_UPDATE_WGSL = FAR_CLIPMAP_UPDATE_WGSL; __exp.FAR_TERRAIN_RENDER_WGSL = FAR_TERRAIN_RENDER_WGSL;
 },
 /* src/world/far-clipmap.js */
-39: (__req, __exp) => {
+41: (__req, __exp) => {
 // Forward-Shifted, Frustum-Culled GPU-Cached 2.5D Far-Terrain & Ocean Clipmap Manager.
 // Maintains 4 nested 2x-ratio toroidal height/biome caches (12/24/48/96 m spacing, reaching
 // ~7.5 km straight ahead) with incremental compute strip updates and single-draw-call rendering.
 const { CHUNK_WORLD_SIZE, SEA_LEVEL, FAR_CLIPMAP_LEVELS, FAR_CLIPMAP_CACHE_N, FAR_CLIPMAP_BLOCK_QUADS, FAR_CLIPMAP_BLOCKS_PER_SIDE, FAR_CLIPMAP_BASE_STEP, FAR_PLANET_RADIUS } = __req(0);
-const { FAR_CLIPMAP_UPDATE_WGSL, FAR_TERRAIN_RENDER_WGSL } = __req(38);
+const { FAR_CLIPMAP_UPDATE_WGSL, FAR_TERRAIN_RENDER_WGSL } = __req(40);
 
 const UNIFORM_ALIGN = 256;
 const MAX_STRIP_DISPATCHES = 20;
@@ -10602,7 +11324,7 @@ class FarTerrainClipmap {
 __exp.FarTerrainClipmap = FarTerrainClipmap;
 },
 /* src/flight.js */
-40: (__req, __exp) => {
+42: (__req, __exp) => {
 // Always-upright 6-DOF hover flight controller + Floating Origin + Zero-Memory SDF Collision.
 // Uses virtual-joystick click-drag / touch-drag steering (never locks browser pointer)
 // with bounded turn speed and 30 m/s max flight speed so forward-shifted 3D chunk streaming stays pop-free.
@@ -11254,7 +11976,7 @@ function isTypingInInput(el) {
 __exp.FlightController = FlightController;
 },
 /* src/audio.js */
-41: (__req, __exp) => {
+43: (__req, __exp) => {
 // Procedural Web Audio Soundscape (zero external audio files):
 // - Flight-speed reactive stereo wind
 // - Biome-blended harmonic alien pad/drone
@@ -11613,7 +12335,7 @@ class ProceduralAudio {
 __exp.ProceduralAudio = ProceduralAudio;
 },
 /* src/math.js */
-42: (__req, __exp) => {
+44: (__req, __exp) => {
 // Lightweight 4x4 column-major matrix & frustum math tailored for WebGPU [0, 1] clip depth.
 function mat4PerspectiveZO(fovY, aspect, near, far) {
   const f = 1.0 / Math.tan(fovY * 0.5);
@@ -11780,7 +12502,7 @@ function buildSnappedShadowMatrix(centerLocal, sunDir, halfExtent, shadowMapSize
 __exp.mat4PerspectiveZO = mat4PerspectiveZO; __exp.mat4OrthoZO = mat4OrthoZO; __exp.mat4LookAt = mat4LookAt; __exp.mat4Mul = mat4Mul; __exp.mat4Invert = mat4Invert; __exp.extractFrustumPlanesZO = extractFrustumPlanesZO; __exp.buildSnappedShadowMatrix = buildSnappedShadowMatrix;
 },
 /* src/shaders/terrain.wgsl.js */
-43: (__req, __exp) => {
+45: (__req, __exp) => {
 // Main 3D Surface Nets Terrain Render Shader:
 // Baked 4-way per-vertex biome material blending (zero per-frame Voronoi in vertex shader),
 // analytical 3D gradient bump mapping (strata, cliff fractures, distance-LOD mineral grit),
@@ -12394,7 +13116,7 @@ fn fs_main_fade(in: VSOut) -> @location(0) vec4<f32> {
 __exp.TERRAIN_WGSL = TERRAIN_WGSL;
 },
 /* src/shaders/shadow.wgsl.js */
-44: (__req, __exp) => {
+46: (__req, __exp) => {
 // Depth-only shadow pass for player-following orthographic directional shadow map.
 const { COMMON_WGSL } = __req(33);
 const SHADOW_WGSL = /* wgsl */ `
@@ -12418,7 +13140,7 @@ fn vs_main(@location(0) posAndAO: vec4<f32>) -> @builtin(position) vec4<f32> {
 __exp.SHADOW_WGSL = SHADOW_WGSL;
 },
 /* src/shaders/instances.wgsl.js */
-45: (__req, __exp) => {
+47: (__req, __exp) => {
 // Unified Instanced Renderer for all MeshHandles:
 // Procedural flora, glowing crystals, alien structures, GPU-ambient critters & CPU-stateful creatures.
 // Supports 8 GPU animation modes with zero per-instance CPU overhead.
@@ -12486,7 +13208,9 @@ fn evalInstanceTransform(v: VSIn, instIdx: u32, forShadow: bool) -> InstTransfor
   let t = u.cameraLocal.w;
 
   let basePos = inst.posScale.xyz;
-  let camDist = length(basePos - u.cameraLocal.xyz);
+  let toCam = basePos - u.cameraLocal.xyz;
+  let camDist = length(toCam);
+  let hDist = length(toCam.xz);
 
   var yaw = inst.rotAndMeta.x;
   var pitch = inst.rotAndMeta.y;
@@ -12496,18 +13220,46 @@ fn evalInstanceTransform(v: VSIn, instIdx: u32, forShadow: bool) -> InstTransfor
   let orbitR = f32((packedMeta >> 16u) & 0xFFu);
   let instFlags = (packedMeta >> 24u) & 0xFFu;
 
-  // Dynamic landmarks & stateful creatures dissolve smoothly via Bayer dither near the voxel handoff
-  // instead of shrinking in clear air; chunk-scattered flora & ambient critters keep smooth distance scale-in.
-  let fogDissolve = ((instFlags & 1u) != 0u) || (animMode == 6u || animMode == 7u || animMode == 9u || animMode == 14u);
-  let fadeStart = select(u.fogParams.y * 0.74, u.fogParams.y * 1.04, fogDissolve);
-  let fadeEnd = select(u.fogParams.y * 0.94, u.fogParams.y * 1.12, fogDissolve);
-  let outerFade = 1.0 - smoothstep(fadeStart, fadeEnd, camDist);
-  let ditherAlpha = select(1.0, 1.0 - smoothstep(u.fogParams.y * 0.84, u.fogParams.y * 1.02, camDist), fogDissolve);
+  let isDynamic = ((instFlags & 1u) != 0u) || (animMode == 6u || animMode == 7u || animMode == 9u || animMode == 14u);
+  let isFarTile = (instFlags & 2u) != 0u;
+  let isFarGround = (instFlags & 4u) != 0u;
+  let tileFade = f32((instFlags >> 3u) & 31u) * (1.0 / 31.0);
+
+  let voxelEdge = u.fogParams.y;
+  let instanceEnd = max(u.farInstanceParams.x, voxelEdge);
+
+  // Align far-scatter flora/creatures and distant landmarks to the curved 2.5D far-terrain clipmap
+  var effBasePos = basePos;
+  if (isFarTile || isDynamic) {
+    let planetDrop = evalPlanetDrop(hDist, voxelEdge);
+    var overlapTuck: f32 = 0.0;
+    if (isFarGround) {
+      overlapTuck = (1.0 - smoothstep(voxelEdge - 58.0, voxelEdge + 8.0, hDist)) * 4.2;
+    }
+    effBasePos.y = effBasePos.y - planetDrop - overlapTuck;
+  }
+
+  // Synchronized Bayer cross-dissolve between near 3D voxel instances and far 2D hill instances,
+  // extending flora, creatures & landmarks smoothly out to 2x distance (instanceEnd).
+  var ditherAlpha: f32 = 1.0;
+  var outerFade: f32 = 1.0;
+  if (isFarTile) {
+    let innerIn = smoothstep(voxelEdge - 34.0, voxelEdge + 10.0, hDist);
+    let outerOut = 1.0 - smoothstep(instanceEnd * 0.80, instanceEnd, hDist);
+    ditherAlpha = innerIn * outerOut * tileFade;
+    outerFade = select(1.0, 0.0, ditherAlpha <= 0.002);
+  } else if (isDynamic) {
+    ditherAlpha = 1.0 - smoothstep(instanceEnd * 0.84, instanceEnd, camDist);
+    outerFade = 1.0 - smoothstep(instanceEnd, instanceEnd * 1.06, camDist);
+  } else {
+    ditherAlpha = 1.0 - smoothstep(voxelEdge - 36.0, voxelEdge + 10.0, hDist);
+    outerFade = select(1.0, 0.0, ditherAlpha <= 0.002);
+  }
   var scale = inst.posScale.w * outerFade;
 
   if (forShadow) {
-    // Tiny glowing dust motes, sandstorm streaks, falling embers, and electric bolts never cast opaque shadows
-    if (animMode == 5u || animMode == 11u || animMode == 13u || (animMode == 15u && inst.colorGlow.w > 3.8)) {
+    // Skip far-tile instances (strictly outside near shadow box), tiny motes/streaks, embers, and bolts
+    if (isFarTile || animMode == 5u || animMode == 11u || animMode == 13u || (animMode == 15u && inst.colorGlow.w > 3.8)) {
       scale = 0.0;
     } else if (animMode >= 3u && animMode != 10u && animMode != 12u && animMode != 15u) {
       // Flying critters cast sleek proportional shadows nearby that diffuse smoothly when viewed from high altitude
@@ -12719,12 +13471,18 @@ fn evalInstanceTransform(v: VSIn, instIdx: u32, forShadow: bool) -> InstTransfor
   localP = rotY(rotX(rotZ(localP, bankRoll), pitch), yaw) * scale;
   localN = normalize(rotY(rotX(rotZ(localN, bankRoll), pitch), yaw));
 
-  return InstTransform(basePos + worldOffset + localP, localN, inst.colorGlow.rgb, inst.colorGlow.w, ditherAlpha);
+  return InstTransform(effBasePos + worldOffset + localP, localN, inst.colorGlow.rgb, inst.colorGlow.w, ditherAlpha);
 }
 
 // Depth-only shadow caster pass for all flora, crystals, structures & animated flying creatures
 @vertex
 fn vs_shadow(v: VSIn, @builtin(instance_index) instIdx: u32) -> @builtin(position) vec4<f32> {
+  let inst = visibleInstances[meshDraw.baseInstanceOffset + instIdx];
+  let packedMeta = bitcast<u32>(inst.rotAndMeta.w);
+  let instFlags = (packedMeta >> 24u) & 0xFFu;
+  if ((instFlags & 2u) != 0u) {
+    return vec4<f32>(2.0, 2.0, 2.0, 1.0);
+  }
   let tr = evalInstanceTransform(v, instIdx, true);
   return u.shadowViewProj * vec4<f32>(tr.relPos, 1.0);
 }
@@ -12861,8 +13619,9 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
   let hotCore = select(vec3<f32>(0.0), vec3<f32>(0.92, 0.96, 1.00) * ((in.glowInfo.y - 3.6) * 0.65), in.glowInfo.y > 3.6);
   let emissive = (vividTint * glowIntensity + hotCore) * (glowMask * pulse);
 
-  let horizonDiss = evalHorizonDissolve(dist, u.fogParams.x, u.fogParams.y);
-  var color = baseLit * (1.0 - glowMask * 0.36) + emissive * (1.0 - horizonDiss);
+  let instEnd = max(u.farInstanceParams.x, u.fogParams.y);
+  let horizonDiss = evalHorizonDissolve(dist, u.fogParams.x, instEnd);
+  var color = baseLit * (1.0 - glowMask * 0.36) + emissive * (1.0 - horizonDiss * 0.85);
   color = applyAerialFog(color, dist, viewDir, in.worldY, u, cel);
   return vec4<f32>(color, 1.0);
 }
@@ -12871,7 +13630,7 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
 __exp.INSTANCES_WGSL = INSTANCES_WGSL;
 },
 /* src/shaders/cull-instances.wgsl.js */
-46: (__req, __exp) => {
+48: (__req, __exp) => {
 // Per-frame GPU Instance Culling & Per-MeshId Compaction Compute Shader.
 // Transforms chunk-scattered instances + dynamic CPU entities/structures into camera-relative space,
 // frustum-culls them, and compacts them into contiguous per-meshId draw buffers so ALL flora,
@@ -12989,6 +13748,72 @@ fn cullChunkInstances(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 
 @compute @workgroup_size(64)
+fn cullFarTileInstances(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let tileIdx = gid.y;
+  let localIdx = gid.x;
+  if (tileIdx >= cull.chunkCount || localIdx >= MAX_FAR_INSTANCES_PER_TILE) {
+    return;
+  }
+
+  let cm = activeChunks[tileIdx];
+  let tileFade = clamp(cm.offsetRel.w, 0.0, 1.0);
+  if (tileFade <= 0.004) {
+    return;
+  }
+  let slot = cm.info.x;
+  let instCount = min(slotCounters[slot].instCount, MAX_FAR_INSTANCES_PER_TILE);
+  if (localIdx >= instCount) {
+    return;
+  }
+
+  var inst = slotInstances[slot * MAX_FAR_INSTANCES_PER_TILE + localIdx];
+  let relPos = inst.posScale.xyz + cm.offsetRel.xyz;
+
+  let packedMeta = bitcast<u32>(inst.rotAndMeta.w);
+  let meshId = packedMeta & 0xFFu;
+  let orbitR = f32((packedMeta >> 16u) & 0xFFu);
+  if (meshId >= cull.meshCount) {
+    return;
+  }
+
+  // Annulus radial bounds: skip inside 3D voxel interior and past 2x instance vista
+  let toCamXZ = relPos.xz - u.cameraLocal.xz;
+  let hDist = length(toCamXZ);
+  let voxelEdge = u.fogParams.y;
+  if (hDist < voxelEdge - 42.0 - orbitR) {
+    return;
+  }
+  let maxD = cull.maxDist + orbitR;
+  if (hDist > maxD) {
+    return;
+  }
+
+  // Frustum cull at the curvature-dropped position matching far-terrain.wgsl.js
+  let planetDrop = evalPlanetDrop(hDist, voxelEdge);
+  let cullPos = vec3<f32>(relPos.x, relPos.y - planetDrop, relPos.z);
+  let boundR = inst.posScale.w * 5.0 + orbitR + 12.0;
+  if (!inFrustum(cullPos, boundR)) {
+    return;
+  }
+
+  if (atomicLoad(&meshIndirect[meshId].instanceCount) >= MAX_VISIBLE_PER_MESH) {
+    return;
+  }
+  let outIdx = atomicAdd(&meshIndirect[meshId].instanceCount, 1u);
+  if (outIdx >= MAX_VISIBLE_PER_MESH) {
+    atomicSub(&meshIndirect[meshId].instanceCount, 1u);
+    return;
+  }
+
+  // Pack smooth tile fade-in [0..31] into bits 27..31 of packedMeta (preserves flags in bits 24..26)
+  let fadeQ = u32(clamp(tileFade * 31.0 + 0.5, 0.0, 31.0));
+  let outMeta = (packedMeta & 0x07FFFFFFu) | (fadeQ << 27u);
+  inst.posScale = vec4<f32>(relPos, inst.posScale.w);
+  inst.rotAndMeta.w = bitcast<f32>(outMeta);
+  visibleInstances[meshId * MAX_VISIBLE_PER_MESH + outIdx] = inst;
+}
+
+@compute @workgroup_size(64)
 fn appendDynamic(@builtin(global_invocation_id) gid: vec3<u32>) {
   let idx = gid.x;
   if (idx >= cull.dynamicCount) {
@@ -13003,9 +13828,12 @@ fn appendDynamic(@builtin(global_invocation_id) gid: vec3<u32>) {
   let relPos = inst.posScale.xyz;
   let toCam = relPos - u.cameraLocal.xyz;
   let distSq = dot(toCam, toCam);
+  let hDist = length(toCam.xz);
+  let planetDrop = evalPlanetDrop(hDist, u.fogParams.y);
+  let cullPos = vec3<f32>(relPos.x, relPos.y - planetDrop, relPos.z);
   let shadowRange = u.fogParams.w + 24.0;
   let shadowPad = select(0.0, 42.0, u.fogColor.w > 0.5 && distSq < shadowRange * shadowRange);
-  if (!inFrustum(relPos, inst.posScale.w * 18.0 + 10.0 + shadowPad)) {
+  if (!inFrustum(cullPos, inst.posScale.w * 18.0 + 10.0 + shadowPad)) {
     return;
   }
   if (atomicLoad(&meshIndirect[meshId].instanceCount) >= MAX_VISIBLE_PER_MESH) {
@@ -13023,7 +13851,7 @@ fn appendDynamic(@builtin(global_invocation_id) gid: vec3<u32>) {
 __exp.CULL_INSTANCES_WGSL = CULL_INSTANCES_WGSL;
 },
 /* src/shaders/sky-and-post.wgsl.js */
-47: (__req, __exp) => {
+49: (__req, __exp) => {
 // Alien Sky Dome + HDR Bloom + Screen-Space Volumetric Sun Shafts + ACES Filmic Tonemapping.
 const { COMMON_WGSL } = __req(33);
 const SKY_AND_POST_WGSL = /* wgsl */ `
@@ -14471,7 +15299,7 @@ fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
 __exp.SKY_AND_POST_WGSL = SKY_AND_POST_WGSL; __exp.POST_WGSL = POST_WGSL;
 },
 /* src/shaders/water.wgsl.js */
-48: (__req, __exp) => {
+50: (__req, __exp) => {
 // WebGPU Bioluminescent Alien Ocean Water Shader:
 // - Player-following concentric radial mesh with smooth directional ocean swells (damped near shores)
 // - Pixel-accurate depth testing & vertical water column reconstruction against scene depth buffer
@@ -14842,9 +15670,9 @@ fn fs_water(in: WaterVSOut) -> @location(0) vec4<f32> {
 __exp.WATER_WGSL = WATER_WGSL;
 },
 /* src/main.js */
-49: (__req, __exp) => {
+51: (__req, __exp) => {
 // Main WebGPU Application Bootstrap, Multi-Pass Renderer, HUD & Menu Controller.
-const { CHUNK_WORLD_SIZE, MAX_INSTANCES_PER_SLOT, MAX_VISIBLE_PER_MESH, QUALITY_PRESETS, SEA_LEVEL, VIEW_DISTANCES } = __req(0);
+const { CHUNK_WORLD_SIZE, MAX_FAR_INSTANCES_PER_TILE, MAX_INSTANCES_PER_SLOT, MAX_VISIBLE_PER_MESH, QUALITY_PRESETS, SEA_LEVEL, VIEW_DISTANCES } = __req(0);
 const { buildShareUrl, parseSeedInput, randomSeed, readCoordsFromUrl, readSeedFromUrl, syncLocationToUrl } = __req(1);
 const { CELESTIAL_BUFFER_BYTES, createCelestialSystem, evaluateCelestial, packCelestialBuffer } = __req(2);
 const { REGISTERED_BIOMES, packBiomesForGpu, evalBiomeBlend, blendAtmosphere } = __req(8);
@@ -14854,17 +15682,18 @@ const { registerAllProps } = __req(17);
 const { registerAllEntities, StatefulEntityPool } = __req(31);
 const { registerAllStructures, gatherNearbyStructures } = __req(32);
 const { ChunkPool } = __req(37);
-const { FarTerrainClipmap } = __req(39);
+const { FarScatterPool } = __req(39);
+const { FarTerrainClipmap } = __req(41);
 const { evalCaveEnclosure, evalMacroHeight } = __req(30);
-const { FlightController } = __req(40);
-const { ProceduralAudio } = __req(41);
-const { mat4PerspectiveZO, mat4LookAt, mat4Mul, mat4Invert, extractFrustumPlanesZO, buildSnappedShadowMatrix } = __req(42);
-const { TERRAIN_WGSL } = __req(43);
-const { SHADOW_WGSL } = __req(44);
-const { INSTANCES_WGSL } = __req(45);
-const { CULL_INSTANCES_WGSL } = __req(46);
-const { SKY_AND_POST_WGSL, POST_WGSL } = __req(47);
-const { WATER_WGSL } = __req(48);
+const { FlightController } = __req(42);
+const { ProceduralAudio } = __req(43);
+const { mat4PerspectiveZO, mat4LookAt, mat4Mul, mat4Invert, extractFrustumPlanesZO, buildSnappedShadowMatrix } = __req(44);
+const { TERRAIN_WGSL } = __req(45);
+const { SHADOW_WGSL } = __req(46);
+const { INSTANCES_WGSL } = __req(47);
+const { CULL_INSTANCES_WGSL } = __req(48);
+const { SKY_AND_POST_WGSL, POST_WGSL } = __req(49);
+const { WATER_WGSL } = __req(50);
 
 const UNIFORM_ALIGN = 256;
 const MAX_DYNAMIC_INSTANCES = 1024;
@@ -15044,13 +15873,13 @@ class AlienWorldApp {
   _createCoreBuffers() {
     const dev = this.device;
 
-    // GlobalUniforms: 448 bytes (28 x vec4)
+    // GlobalUniforms: 464 bytes (29 x vec4)
     this.globalUniformBuffer = dev.createBuffer({
       label: 'global-uniforms',
-      size: 448,
+      size: 464,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
-    this._globalCpu = new ArrayBuffer(448);
+    this._globalCpu = new ArrayBuffer(464);
     this._globalF32 = new Float32Array(this._globalCpu);
     this._globalI32 = new Int32Array(this._globalCpu);
     this._globalU32 = new Uint32Array(this._globalCpu);
@@ -15083,6 +15912,16 @@ class AlienWorldApp {
     this._cullCpu = new ArrayBuffer(128);
     this._cullU32 = new Uint32Array(this._cullCpu);
     this._cullF32 = new Float32Array(this._cullCpu);
+
+    // Far-scatter tile culling uniforms (128 bytes; shares cullBGL with zero extra bindings)
+    this.farCullUniformBuffer = dev.createBuffer({
+      label: 'far-cull-uniforms',
+      size: 128,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this._farCullCpu = new ArrayBuffer(128);
+    this._farCullU32 = new Uint32Array(this._farCullCpu);
+    this._farCullF32 = new Float32Array(this._farCullCpu);
 
     // Active chunks metadata buffer for GPU instance culler (max 512 chunks * 32 bytes)
     this.activeChunksMetaBuffer = dev.createBuffer({
@@ -15319,6 +16158,11 @@ class AlienWorldApp {
       layout: cullPL,
       compute: { module: cullMod, entryPoint: 'cullChunkInstances' },
     });
+    this.cullFarTilesPipeline = dev.createComputePipeline({
+      label: 'cull-far-tiles-pipeline',
+      layout: cullPL,
+      compute: { module: cullMod, entryPoint: 'cullFarTileInstances' },
+    });
     this.appendDynamicPipeline = dev.createComputePipeline({
       label: 'append-dynamic-pipeline',
       layout: cullPL,
@@ -15501,9 +16345,22 @@ class AlienWorldApp {
     const preset = QUALITY_PRESETS[this.qualityKey];
     const viewPreset = VIEW_DISTANCES[this.viewDistanceKey];
     if (this.chunkPool) this.chunkPool.destroy();
+    if (this.farScatterPool) this.farScatterPool.destroy();
     if (this.shadowTex) this.shadowTex.destroy();
 
     this.chunkPool = new ChunkPool(
+      this.device,
+      preset,
+      viewPreset,
+      this.biomeGpuBuffer,
+      this.ruleGpuBuffer,
+      this.biomeCount,
+      this.ruleCount,
+      this.effectGpuBuffer,
+      this.effectCount
+    );
+
+    this.farScatterPool = new FarScatterPool(
       this.device,
       preset,
       viewPreset,
@@ -15524,7 +16381,7 @@ class AlienWorldApp {
     });
     this.shadowView = this.shadowTex.createView();
 
-    // Bind groups referencing ChunkPool & ShadowMap
+    // Bind groups referencing ChunkPool, FarScatterPool & ShadowMap
     this.chunkDrawBG = this.device.createBindGroup({
       layout: this.chunkDrawBGL,
       entries: [{ binding: 0, resource: { buffer: this.chunkPool.chunkDrawUniformBuffer, size: 32 } }],
@@ -15561,6 +16418,19 @@ class AlienWorldApp {
         { binding: 5, resource: { buffer: this.visibleInstancesBuffer } },
         { binding: 6, resource: { buffer: this.meshIndirectBuffer } },
         { binding: 7, resource: { buffer: this.chunkPool.slotCountersBuffer } },
+      ],
+    });
+    this.farCullBG = this.device.createBindGroup({
+      layout: this.cullBGL,
+      entries: [
+        { binding: 0, resource: { buffer: this.globalUniformBuffer } },
+        { binding: 1, resource: { buffer: this.farCullUniformBuffer } },
+        { binding: 2, resource: { buffer: this.farScatterPool.activeTilesMetaBuffer } },
+        { binding: 3, resource: { buffer: this.farScatterPool.tileInstancesBuffer } },
+        { binding: 4, resource: { buffer: this.dynamicInstancesBuffer } },
+        { binding: 5, resource: { buffer: this.visibleInstancesBuffer } },
+        { binding: 6, resource: { buffer: this.meshIndirectBuffer } },
+        { binding: 7, resource: { buffer: this.farScatterPool.tileCountersBuffer } },
       ],
     });
 
@@ -15761,7 +16631,7 @@ class AlienWorldApp {
         btn.classList.toggle('active', btn.dataset.viewDistance === this.viewDistanceKey);
       });
       if (viewDistDesc) {
-        viewDistDesc.textContent = `${vp.label} · ${(vp.farHorizonEnd / 1000).toFixed(1)} km horizon · ${Math.round(vp.fogEnd)} m 3D`;
+        viewDistDesc.textContent = `${vp.label} · ${(vp.farHorizonEnd / 1000).toFixed(1)} km horizon · ${Math.round(vp.instanceEnd)} m flora/life`;
       }
     };
     setActiveViewDistBtn();
@@ -15776,6 +16646,7 @@ class AlienWorldApp {
       this.celestialTime = 0.0;
       updateCelestialSummary();
       this.chunkPool.reset();
+      if (this.farScatterPool) this.farScatterPool.reset();
       if (this.farClipmap) this.farClipmap.reset();
       this._teleportTo(0, 0, { syncUrl: false });
       if (syncUrl || this._hasUrlLocation) {
@@ -15978,6 +16849,10 @@ class AlienWorldApp {
         waterRendered: !!this._lastWaterRendered,
         farVisibleBlocks: this.farClipmap ? this.farClipmap.visibleBlockCount : 0,
         farStripUpdates: this.farClipmap ? this.farClipmap.lastStripUpdates : 0,
+        instanceViewEnd: VIEW_DISTANCES[this.viewDistanceKey].instanceEnd,
+        farScatterTiles: this.farScatterPool ? this.farScatterPool.active.size : 0,
+        farScatterMaxTiles: this.farScatterPool ? this.farScatterPool.maxTiles : 0,
+        farVisibleTiles: this.farScatterPool ? this.farScatterPool.visibleTileCount : 0,
         wakeLockWanted: !!this._wakeLockWanted,
         wakeLockActive: !!(this._wakeLock && !this._wakeLock.released),
       }),
@@ -16628,22 +17503,23 @@ class AlienWorldApp {
     effectState.audio.lightningFlash = effectiveFlash;
     this.audio.update(dt, this.flight.speed, biomeBlend, this.caveEnclosureSmooth, wy, effectState.audio);
 
-    // 3. Compute stable 3D voxel handoff radius + multi-kilometer planetary horizon range
+    // 3. Compute stable 3D voxel handoff radius, 2x flora/life vista, and multi-kilometer planetary horizon range
     const effRangeScale = 1.0 + (effectState.fogRangeScale - 1.0) * (1.0 - this.caveEnclosureSmooth * 0.7);
     const dustNearPull = 1.0 - (effectState.dustHaze || 0) * 0.52 * openAir;
     const fogStart = viewPreset.fogStart * Math.max(0.45, effRangeScale * dustNearPull);
     const fogEnd = viewPreset.fogEnd; // rock-steady 3D voxel-to-clipmap handoff radius (m)
+    const instanceEnd = viewPreset.instanceEnd; // 2x forward flora, creature & landmark vista (m)
     const fogDensity = (atm.fogDensity * 1.15) / Math.max(0.55, effRangeScale);
     const farHorizonEnd = viewPreset.farHorizonEnd * Math.max(0.55, effRangeScale);
 
     if (!paused || this.statefulPool.entities.length === 0) {
-      this.statefulPool.update(paused ? 0 : dt, this.time, wx, wy, wz, this.worldSeed, forward, fogEnd);
+      this.statefulPool.update(paused ? 0 : dt, this.time, wx, wy, wz, this.worldSeed, forward, instanceEnd, fogEnd);
     }
     this._structTimer -= dt;
     if (this._structTimer <= 0) {
-      // Keep landmark gather radius well past the 1.02 * fogEnd dissolve ring (+ flight travel cushion)
+      // Keep landmark gather radius well past the 2x instanceEnd dissolve ring (+ flight travel cushion)
       // so landmarks always resolve before entering visible range instead of popping in.
-      const structRad = Math.max(140.0, Math.max(fogEnd, viewPreset.fogEnd) * 1.22 + 45.0);
+      const structRad = Math.max(220.0, instanceEnd * 1.15 + 45.0);
       const maxNewCells = this._warmupFrames > 0 ? Infinity : 2;
       const progress = { pending: false };
       this._cachedStructures = gatherNearbyStructures(
@@ -16678,12 +17554,13 @@ class AlienWorldApp {
     const shadowFrustumPlanes = celState.shadowEnabled ? extractFrustumPlanesZO(shadowViewProj) : null;
     const shadowMaxDist = shadowHalfExtent + Math.hypot(forward[0], forward[2]) * shadowLead;
 
-    // 5. Gather distant storms/anomalies & upload GlobalUniforms (448 bytes), CelestialUniforms, DistantEffectsUniforms
+    // 5. Gather distant storms/anomalies & upload GlobalUniforms (464 bytes), CelestialUniforms, DistantEffectsUniforms
     const distMeta = { anyMovingNearTerrain: false };
     const distantEffects = gatherDistantEffects(
       wx, wz, this.worldSeed, this.time, forward[0], forward[2], 4200.0, forwardReachMeters + 180.0, distMeta
     );
     const hasMovingNearTerrain = distMeta.anyMovingNearTerrain || (effectBlend.movingW0 > 0.001);
+    const fHorizLen = Math.hypot(forward[0], forward[2]) || 1.0;
 
     const gf = this._globalF32;
     const gi = this._globalI32;
@@ -16713,6 +17590,10 @@ class AlienWorldApp {
     gf[109] = this._activeStrikePos[1] - originY * CHUNK_WORLD_SIZE;
     gf[110] = this._activeStrikePos[2] - originZ * CHUNK_WORLD_SIZE;
     gf[111] = effectState.lightningRate || 0.0;
+    gf[112] = instanceEnd;
+    gf[113] = forward[0] / fHorizLen;
+    gf[114] = forward[2] / fHorizLen;
+    gf[115] = 0.0;
     this.device.queue.writeBuffer(this.globalUniformBuffer, 0, this._globalCpu);
 
     packCelestialBuffer(celState, this._celestialF32, this._celestialU32);
@@ -16729,19 +17610,25 @@ class AlienWorldApp {
     if (this._warmupFrames > 0) this._warmupFrames--;
     this.chunkPool.update(encoder, originX, originY, originZ, forward, this.worldSeed, dt, boostBuild);
 
+    // 6a1. Forward-Cone 2D Far-Scatter Tile Streaming (flora, anomalies & airborne life out to 2x distance)
+    this.farScatterPool.update(encoder, wx, wz, forward, this.worldSeed, dt, boostBuild);
+
     // 6a2. Forward-Shifted Far-Terrain & Distant Ocean Clipmap (incremental toroidal compute strip updates)
     this.farClipmap.update(encoder, wx, wz, forward[0], forward[2], this.worldSeed, this.biomeCount);
 
-    // 6b. Frustum-cull active chunks & far-clipmap patch blocks
+    // 6b. Frustum-cull active chunks, far-scatter tiles & far-clipmap patch blocks
     const { visibleOpaque, visibleFade, instVisible: instChunks, shadowVisible, anyWaterChunk } = this.chunkPool.prepareDrawList(
       originX, originY, originZ, frustumPlanes, dt, camLocal, fogEnd, shadowFrustumPlanes
+    );
+    const farVisibleTiles = this.farScatterPool.prepareDrawList(
+      originX, originY, originZ, frustumPlanes, dt
     );
     this.farClipmap.updateVoxelCoverage(this.chunkPool, originX, originZ, this.worldSeed);
     this.farClipmap.prepareDrawList(
       originX, originY, originZ, frustumPlanes, camLocal, fogEnd, farHorizonEnd
     );
 
-    // 6c. GPU Instance Culling & Compaction (uses wider 84 m instChunks so orbiting/elevated creatures never vanish mid-air)
+    // 6c. GPU Instance Culling & Compaction (near 3D chunks + 2x forward-cone far tiles + dynamic entities/landmarks)
     const dynCount = this._uploadDynamicInstances(originX, originY, originZ);
     const activeCount = Math.min(512, instChunks.length);
     for (let i = 0; i < activeCount; i++) {
@@ -16764,7 +17651,7 @@ class AlienWorldApp {
     this._cullU32[1] = dynCount;
     this._cullU32[2] = this.meshCount;
     this._cullU32[3] = 0;
-    this._cullF32[4] = fogEnd + 32.0;
+    this._cullF32[4] = fogEnd + 24.0;
     for (let p = 0; p < 6; p++) {
       this._cullF32[8 + p * 4 + 0] = frustumPlanes[p][0];
       this._cullF32[8 + p * 4 + 1] = frustumPlanes[p][1];
@@ -16772,6 +17659,22 @@ class AlienWorldApp {
       this._cullF32[8 + p * 4 + 3] = frustumPlanes[p][3];
     }
     this.device.queue.writeBuffer(this.cullUniformBuffer, 0, this._cullCpu);
+
+    if (farVisibleTiles > 0) {
+      this._farCullU32[0] = farVisibleTiles;
+      this._farCullU32[1] = 0;
+      this._farCullU32[2] = this.meshCount;
+      this._farCullU32[3] = 0;
+      this._farCullF32[4] = instanceEnd + 24.0;
+      for (let p = 0; p < 6; p++) {
+        this._farCullF32[8 + p * 4 + 0] = frustumPlanes[p][0];
+        this._farCullF32[8 + p * 4 + 1] = frustumPlanes[p][1];
+        this._farCullF32[8 + p * 4 + 2] = frustumPlanes[p][2];
+        this._farCullF32[8 + p * 4 + 3] = frustumPlanes[p][3];
+      }
+      this.device.queue.writeBuffer(this.farCullUniformBuffer, 0, this._farCullCpu);
+    }
+
     this.device.queue.writeBuffer(this.meshIndirectBuffer, 0, this._meshIndirectReset);
 
     const cullPass = encoder.beginComputePass({ label: 'cull-instances-pass' });
@@ -16779,6 +17682,11 @@ class AlienWorldApp {
       cullPass.setPipeline(this.cullChunksPipeline);
       cullPass.setBindGroup(0, this.cullBG);
       cullPass.dispatchWorkgroups(Math.ceil(MAX_INSTANCES_PER_SLOT / 64), activeCount, 1);
+    }
+    if (farVisibleTiles > 0) {
+      cullPass.setPipeline(this.cullFarTilesPipeline);
+      cullPass.setBindGroup(0, this.farCullBG);
+      cullPass.dispatchWorkgroups(Math.ceil(MAX_FAR_INSTANCES_PER_TILE / 64), farVisibleTiles, 1);
     }
     if (dynCount > 0) {
       cullPass.setPipeline(this.appendDynamicPipeline);
@@ -17109,7 +18017,7 @@ function __req(id) {
   __mods[id](__req, exp);
   return exp;
 }
-__req(49);
+__req(51);
 })();
 </script>
 </body>

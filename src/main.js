@@ -2,6 +2,7 @@
 
 import {
   CHUNK_WORLD_SIZE,
+  MAX_FAR_INSTANCES_PER_TILE,
   MAX_INSTANCES_PER_SLOT,
   MAX_VISIBLE_PER_MESH,
   QUALITY_PRESETS,
@@ -42,6 +43,7 @@ import { registerAllProps } from './props/index.js';
 import { registerAllEntities, StatefulEntityPool } from './entities/index.js';
 import { registerAllStructures, gatherNearbyStructures } from './structures/index.js';
 import { ChunkPool } from './world/chunk-pool.js';
+import { FarScatterPool } from './world/far-scatter.js';
 import { FarTerrainClipmap } from './world/far-clipmap.js';
 import { evalCaveEnclosure, evalMacroHeight } from './world/density.js';
 import { FlightController } from './flight.js';
@@ -240,13 +242,13 @@ class AlienWorldApp {
   _createCoreBuffers() {
     const dev = this.device;
 
-    // GlobalUniforms: 448 bytes (28 x vec4)
+    // GlobalUniforms: 464 bytes (29 x vec4)
     this.globalUniformBuffer = dev.createBuffer({
       label: 'global-uniforms',
-      size: 448,
+      size: 464,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
-    this._globalCpu = new ArrayBuffer(448);
+    this._globalCpu = new ArrayBuffer(464);
     this._globalF32 = new Float32Array(this._globalCpu);
     this._globalI32 = new Int32Array(this._globalCpu);
     this._globalU32 = new Uint32Array(this._globalCpu);
@@ -279,6 +281,16 @@ class AlienWorldApp {
     this._cullCpu = new ArrayBuffer(128);
     this._cullU32 = new Uint32Array(this._cullCpu);
     this._cullF32 = new Float32Array(this._cullCpu);
+
+    // Far-scatter tile culling uniforms (128 bytes; shares cullBGL with zero extra bindings)
+    this.farCullUniformBuffer = dev.createBuffer({
+      label: 'far-cull-uniforms',
+      size: 128,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this._farCullCpu = new ArrayBuffer(128);
+    this._farCullU32 = new Uint32Array(this._farCullCpu);
+    this._farCullF32 = new Float32Array(this._farCullCpu);
 
     // Active chunks metadata buffer for GPU instance culler (max 512 chunks * 32 bytes)
     this.activeChunksMetaBuffer = dev.createBuffer({
@@ -515,6 +527,11 @@ class AlienWorldApp {
       layout: cullPL,
       compute: { module: cullMod, entryPoint: 'cullChunkInstances' },
     });
+    this.cullFarTilesPipeline = dev.createComputePipeline({
+      label: 'cull-far-tiles-pipeline',
+      layout: cullPL,
+      compute: { module: cullMod, entryPoint: 'cullFarTileInstances' },
+    });
     this.appendDynamicPipeline = dev.createComputePipeline({
       label: 'append-dynamic-pipeline',
       layout: cullPL,
@@ -697,9 +714,22 @@ class AlienWorldApp {
     const preset = QUALITY_PRESETS[this.qualityKey];
     const viewPreset = VIEW_DISTANCES[this.viewDistanceKey];
     if (this.chunkPool) this.chunkPool.destroy();
+    if (this.farScatterPool) this.farScatterPool.destroy();
     if (this.shadowTex) this.shadowTex.destroy();
 
     this.chunkPool = new ChunkPool(
+      this.device,
+      preset,
+      viewPreset,
+      this.biomeGpuBuffer,
+      this.ruleGpuBuffer,
+      this.biomeCount,
+      this.ruleCount,
+      this.effectGpuBuffer,
+      this.effectCount
+    );
+
+    this.farScatterPool = new FarScatterPool(
       this.device,
       preset,
       viewPreset,
@@ -720,7 +750,7 @@ class AlienWorldApp {
     });
     this.shadowView = this.shadowTex.createView();
 
-    // Bind groups referencing ChunkPool & ShadowMap
+    // Bind groups referencing ChunkPool, FarScatterPool & ShadowMap
     this.chunkDrawBG = this.device.createBindGroup({
       layout: this.chunkDrawBGL,
       entries: [{ binding: 0, resource: { buffer: this.chunkPool.chunkDrawUniformBuffer, size: 32 } }],
@@ -757,6 +787,19 @@ class AlienWorldApp {
         { binding: 5, resource: { buffer: this.visibleInstancesBuffer } },
         { binding: 6, resource: { buffer: this.meshIndirectBuffer } },
         { binding: 7, resource: { buffer: this.chunkPool.slotCountersBuffer } },
+      ],
+    });
+    this.farCullBG = this.device.createBindGroup({
+      layout: this.cullBGL,
+      entries: [
+        { binding: 0, resource: { buffer: this.globalUniformBuffer } },
+        { binding: 1, resource: { buffer: this.farCullUniformBuffer } },
+        { binding: 2, resource: { buffer: this.farScatterPool.activeTilesMetaBuffer } },
+        { binding: 3, resource: { buffer: this.farScatterPool.tileInstancesBuffer } },
+        { binding: 4, resource: { buffer: this.dynamicInstancesBuffer } },
+        { binding: 5, resource: { buffer: this.visibleInstancesBuffer } },
+        { binding: 6, resource: { buffer: this.meshIndirectBuffer } },
+        { binding: 7, resource: { buffer: this.farScatterPool.tileCountersBuffer } },
       ],
     });
 
@@ -957,7 +1000,7 @@ class AlienWorldApp {
         btn.classList.toggle('active', btn.dataset.viewDistance === this.viewDistanceKey);
       });
       if (viewDistDesc) {
-        viewDistDesc.textContent = `${vp.label} · ${(vp.farHorizonEnd / 1000).toFixed(1)} km horizon · ${Math.round(vp.fogEnd)} m 3D`;
+        viewDistDesc.textContent = `${vp.label} · ${(vp.farHorizonEnd / 1000).toFixed(1)} km horizon · ${Math.round(vp.instanceEnd)} m flora/life`;
       }
     };
     setActiveViewDistBtn();
@@ -972,6 +1015,7 @@ class AlienWorldApp {
       this.celestialTime = 0.0;
       updateCelestialSummary();
       this.chunkPool.reset();
+      if (this.farScatterPool) this.farScatterPool.reset();
       if (this.farClipmap) this.farClipmap.reset();
       this._teleportTo(0, 0, { syncUrl: false });
       if (syncUrl || this._hasUrlLocation) {
@@ -1174,6 +1218,10 @@ class AlienWorldApp {
         waterRendered: !!this._lastWaterRendered,
         farVisibleBlocks: this.farClipmap ? this.farClipmap.visibleBlockCount : 0,
         farStripUpdates: this.farClipmap ? this.farClipmap.lastStripUpdates : 0,
+        instanceViewEnd: VIEW_DISTANCES[this.viewDistanceKey].instanceEnd,
+        farScatterTiles: this.farScatterPool ? this.farScatterPool.active.size : 0,
+        farScatterMaxTiles: this.farScatterPool ? this.farScatterPool.maxTiles : 0,
+        farVisibleTiles: this.farScatterPool ? this.farScatterPool.visibleTileCount : 0,
         wakeLockWanted: !!this._wakeLockWanted,
         wakeLockActive: !!(this._wakeLock && !this._wakeLock.released),
       }),
@@ -1824,22 +1872,23 @@ class AlienWorldApp {
     effectState.audio.lightningFlash = effectiveFlash;
     this.audio.update(dt, this.flight.speed, biomeBlend, this.caveEnclosureSmooth, wy, effectState.audio);
 
-    // 3. Compute stable 3D voxel handoff radius + multi-kilometer planetary horizon range
+    // 3. Compute stable 3D voxel handoff radius, 2x flora/life vista, and multi-kilometer planetary horizon range
     const effRangeScale = 1.0 + (effectState.fogRangeScale - 1.0) * (1.0 - this.caveEnclosureSmooth * 0.7);
     const dustNearPull = 1.0 - (effectState.dustHaze || 0) * 0.52 * openAir;
     const fogStart = viewPreset.fogStart * Math.max(0.45, effRangeScale * dustNearPull);
     const fogEnd = viewPreset.fogEnd; // rock-steady 3D voxel-to-clipmap handoff radius (m)
+    const instanceEnd = viewPreset.instanceEnd; // 2x forward flora, creature & landmark vista (m)
     const fogDensity = (atm.fogDensity * 1.15) / Math.max(0.55, effRangeScale);
     const farHorizonEnd = viewPreset.farHorizonEnd * Math.max(0.55, effRangeScale);
 
     if (!paused || this.statefulPool.entities.length === 0) {
-      this.statefulPool.update(paused ? 0 : dt, this.time, wx, wy, wz, this.worldSeed, forward, fogEnd);
+      this.statefulPool.update(paused ? 0 : dt, this.time, wx, wy, wz, this.worldSeed, forward, instanceEnd, fogEnd);
     }
     this._structTimer -= dt;
     if (this._structTimer <= 0) {
-      // Keep landmark gather radius well past the 1.02 * fogEnd dissolve ring (+ flight travel cushion)
+      // Keep landmark gather radius well past the 2x instanceEnd dissolve ring (+ flight travel cushion)
       // so landmarks always resolve before entering visible range instead of popping in.
-      const structRad = Math.max(140.0, Math.max(fogEnd, viewPreset.fogEnd) * 1.22 + 45.0);
+      const structRad = Math.max(220.0, instanceEnd * 1.15 + 45.0);
       const maxNewCells = this._warmupFrames > 0 ? Infinity : 2;
       const progress = { pending: false };
       this._cachedStructures = gatherNearbyStructures(
@@ -1874,12 +1923,13 @@ class AlienWorldApp {
     const shadowFrustumPlanes = celState.shadowEnabled ? extractFrustumPlanesZO(shadowViewProj) : null;
     const shadowMaxDist = shadowHalfExtent + Math.hypot(forward[0], forward[2]) * shadowLead;
 
-    // 5. Gather distant storms/anomalies & upload GlobalUniforms (448 bytes), CelestialUniforms, DistantEffectsUniforms
+    // 5. Gather distant storms/anomalies & upload GlobalUniforms (464 bytes), CelestialUniforms, DistantEffectsUniforms
     const distMeta = { anyMovingNearTerrain: false };
     const distantEffects = gatherDistantEffects(
       wx, wz, this.worldSeed, this.time, forward[0], forward[2], 4200.0, forwardReachMeters + 180.0, distMeta
     );
     const hasMovingNearTerrain = distMeta.anyMovingNearTerrain || (effectBlend.movingW0 > 0.001);
+    const fHorizLen = Math.hypot(forward[0], forward[2]) || 1.0;
 
     const gf = this._globalF32;
     const gi = this._globalI32;
@@ -1909,6 +1959,10 @@ class AlienWorldApp {
     gf[109] = this._activeStrikePos[1] - originY * CHUNK_WORLD_SIZE;
     gf[110] = this._activeStrikePos[2] - originZ * CHUNK_WORLD_SIZE;
     gf[111] = effectState.lightningRate || 0.0;
+    gf[112] = instanceEnd;
+    gf[113] = forward[0] / fHorizLen;
+    gf[114] = forward[2] / fHorizLen;
+    gf[115] = 0.0;
     this.device.queue.writeBuffer(this.globalUniformBuffer, 0, this._globalCpu);
 
     packCelestialBuffer(celState, this._celestialF32, this._celestialU32);
@@ -1925,19 +1979,25 @@ class AlienWorldApp {
     if (this._warmupFrames > 0) this._warmupFrames--;
     this.chunkPool.update(encoder, originX, originY, originZ, forward, this.worldSeed, dt, boostBuild);
 
+    // 6a1. Forward-Cone 2D Far-Scatter Tile Streaming (flora, anomalies & airborne life out to 2x distance)
+    this.farScatterPool.update(encoder, wx, wz, forward, this.worldSeed, dt, boostBuild);
+
     // 6a2. Forward-Shifted Far-Terrain & Distant Ocean Clipmap (incremental toroidal compute strip updates)
     this.farClipmap.update(encoder, wx, wz, forward[0], forward[2], this.worldSeed, this.biomeCount);
 
-    // 6b. Frustum-cull active chunks & far-clipmap patch blocks
+    // 6b. Frustum-cull active chunks, far-scatter tiles & far-clipmap patch blocks
     const { visibleOpaque, visibleFade, instVisible: instChunks, shadowVisible, anyWaterChunk } = this.chunkPool.prepareDrawList(
       originX, originY, originZ, frustumPlanes, dt, camLocal, fogEnd, shadowFrustumPlanes
+    );
+    const farVisibleTiles = this.farScatterPool.prepareDrawList(
+      originX, originY, originZ, frustumPlanes, dt
     );
     this.farClipmap.updateVoxelCoverage(this.chunkPool, originX, originZ, this.worldSeed);
     this.farClipmap.prepareDrawList(
       originX, originY, originZ, frustumPlanes, camLocal, fogEnd, farHorizonEnd
     );
 
-    // 6c. GPU Instance Culling & Compaction (uses wider 84 m instChunks so orbiting/elevated creatures never vanish mid-air)
+    // 6c. GPU Instance Culling & Compaction (near 3D chunks + 2x forward-cone far tiles + dynamic entities/landmarks)
     const dynCount = this._uploadDynamicInstances(originX, originY, originZ);
     const activeCount = Math.min(512, instChunks.length);
     for (let i = 0; i < activeCount; i++) {
@@ -1960,7 +2020,7 @@ class AlienWorldApp {
     this._cullU32[1] = dynCount;
     this._cullU32[2] = this.meshCount;
     this._cullU32[3] = 0;
-    this._cullF32[4] = fogEnd + 32.0;
+    this._cullF32[4] = fogEnd + 24.0;
     for (let p = 0; p < 6; p++) {
       this._cullF32[8 + p * 4 + 0] = frustumPlanes[p][0];
       this._cullF32[8 + p * 4 + 1] = frustumPlanes[p][1];
@@ -1968,6 +2028,22 @@ class AlienWorldApp {
       this._cullF32[8 + p * 4 + 3] = frustumPlanes[p][3];
     }
     this.device.queue.writeBuffer(this.cullUniformBuffer, 0, this._cullCpu);
+
+    if (farVisibleTiles > 0) {
+      this._farCullU32[0] = farVisibleTiles;
+      this._farCullU32[1] = 0;
+      this._farCullU32[2] = this.meshCount;
+      this._farCullU32[3] = 0;
+      this._farCullF32[4] = instanceEnd + 24.0;
+      for (let p = 0; p < 6; p++) {
+        this._farCullF32[8 + p * 4 + 0] = frustumPlanes[p][0];
+        this._farCullF32[8 + p * 4 + 1] = frustumPlanes[p][1];
+        this._farCullF32[8 + p * 4 + 2] = frustumPlanes[p][2];
+        this._farCullF32[8 + p * 4 + 3] = frustumPlanes[p][3];
+      }
+      this.device.queue.writeBuffer(this.farCullUniformBuffer, 0, this._farCullCpu);
+    }
+
     this.device.queue.writeBuffer(this.meshIndirectBuffer, 0, this._meshIndirectReset);
 
     const cullPass = encoder.beginComputePass({ label: 'cull-instances-pass' });
@@ -1975,6 +2051,11 @@ class AlienWorldApp {
       cullPass.setPipeline(this.cullChunksPipeline);
       cullPass.setBindGroup(0, this.cullBG);
       cullPass.dispatchWorkgroups(Math.ceil(MAX_INSTANCES_PER_SLOT / 64), activeCount, 1);
+    }
+    if (farVisibleTiles > 0) {
+      cullPass.setPipeline(this.cullFarTilesPipeline);
+      cullPass.setBindGroup(0, this.farCullBG);
+      cullPass.dispatchWorkgroups(Math.ceil(MAX_FAR_INSTANCES_PER_TILE / 64), farVisibleTiles, 1);
     }
     if (dynCount > 0) {
       cullPass.setPipeline(this.appendDynamicPipeline);

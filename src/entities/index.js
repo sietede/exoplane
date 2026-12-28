@@ -73,30 +73,38 @@ export class StatefulEntityPool {
     this._initialized = false;
   }
 
-  _updateHorizonRadii(fogEnd) {
-    const effFog = Math.max(180.0, fogEnd || 340.0);
-    this.fogEnd = effFog;
-    // Live-spawn ring sits strictly outside instances.wgsl.js's 1.02 * fogEnd zero-alpha dissolve cutoff
+  _updateHorizonRadii(instanceEnd, voxelEdge = null) {
+    const effRange = Math.max(240.0, instanceEnd || 650.0);
+    const effNear = Math.max(160.0, voxelEdge || effRange * 0.5);
+    this.fogEnd = effRange;
+    this.voxelEdge = effNear;
+    // Live-spawn ring sits strictly outside instances.wgsl.js's 1.00 * instanceEnd zero-alpha dissolve cutoff
     // so flying creatures & Astral Spindles always enter completely invisible and dissolve in smoothly.
-    this.spawnMinRadius = effFog * 1.03;
-    this.spawnRadius = effFog * 1.09;
-    this.despawnRadius = effFog * 1.16;
+    this.spawnMinRadius = effRange * 1.01;
+    this.spawnRadius = effRange * 1.07;
+    this.despawnRadius = effRange * 1.14;
+    this.rearDespawnRadius = Math.max(effNear * 0.85, effRange * 0.45);
   }
 
   _spawnOne(playerX, playerY, playerZ, seed, forwardDir = null, initial = false, time = 0.0) {
     let ang;
     let dist;
     if (initial) {
-      // Initial world populate on load/teleport: spread across mid-to-far sky already at full scale
-      ang = Math.random() * Math.PI * 2;
-      const minD = Math.min(82.0, this.fogEnd * 0.30);
-      const maxD = this.fogEnd * 0.88;
+      // Initial world populate on load/teleport: bias 75% into forward vista from near sky out to 2x distance
+      if (forwardDir && Math.random() < 0.75) {
+        const baseAng = Math.atan2(forwardDir[2], forwardDir[0]);
+        ang = baseAng + (Math.random() - 0.5) * 2.55;
+      } else {
+        ang = Math.random() * Math.PI * 2;
+      }
+      const minD = Math.min(82.0, this.voxelEdge * 0.30);
+      const maxD = this.fogEnd * 0.90;
       dist = minD + Math.random() * Math.max(20.0, maxD - minD);
     } else {
-      // Live flight recycling: ALWAYS spawn inside the distant horizon fog band, biased ahead of flight
-      if (forwardDir && Math.random() < 0.78) {
+      // Live flight recycling: ALWAYS spawn outside the 2x dissolve rim, strongly biased into the forward cone
+      if (forwardDir && Math.random() < 0.86) {
         const baseAng = Math.atan2(forwardDir[2], forwardDir[0]);
-        ang = baseAng + (Math.random() - 0.5) * 2.05;
+        ang = baseAng + (Math.random() - 0.5) * 1.95;
       } else {
         ang = Math.random() * Math.PI * 2;
       }
@@ -124,13 +132,13 @@ export class StatefulEntityPool {
       if (ei < 0 || ew < 0.20) continue;
       const eff = REGISTERED_EFFECTS[ei];
       for (const c of (eff.statefulEntities || [])) {
-        // Cap colossal Astral Spindles so processions feel majestic without overcrowding the horizon
+        // Cap colossal Astral Spindles so processions feel majestic across the 2x vista without overcrowding
         if (c.id === 'astralSpindle') {
           let spindleCount = 0;
           for (const existing of this.entities) {
             if (existing.plugin.id === 'astralSpindle') spindleCount++;
           }
-          if (spindleCount >= 6) continue;
+          if (spindleCount >= 8) continue;
         }
         choices.push({ spec: c, weight: (c.weight ?? 1.0) * ew * 2.8, fromEffect: true });
       }
@@ -155,8 +163,8 @@ export class StatefulEntityPool {
     // For initial spawns of colossal migrators, keep them gracefully distant so none start right in front of the nose
     let spawnX = wx;
     let spawnZ = wz;
-    if (initial && plugin.id === 'astralSpindle' && dist < this.fogEnd * 0.44) {
-      const pushDist = this.fogEnd * (0.44 + Math.random() * 0.42);
+    if (initial && plugin.id === 'astralSpindle' && dist < this.voxelEdge * 0.44) {
+      const pushDist = this.voxelEdge * 0.48 + Math.random() * (this.fogEnd * 0.85 - this.voxelEdge * 0.48);
       spawnX = playerX + Math.cos(ang) * pushDist;
       spawnZ = playerZ + Math.sin(ang) * pushDist;
     }
@@ -218,15 +226,15 @@ export class StatefulEntityPool {
       });
     }
     ent.baseScale = ent.scale;
-    // Live spawns begin deep inside opaque horizon fog so they glide into view at full scale
+    // Live spawns begin outside the 2x dissolve boundary so they glide into view smoothly
     if (!initial) {
       ent.scale = ent.baseScale * 0.01;
     }
     return ent;
   }
 
-  update(dt, time, playerX, playerY, playerZ, seed, forwardDir = null, fogEnd = 340.0) {
-    this._updateHorizonRadii(fogEnd);
+  update(dt, time, playerX, playerY, playerZ, seed, forwardDir = null, instanceEnd = 650.0, voxelEdge = null) {
+    this._updateHorizonRadii(instanceEnd, voxelEdge);
 
     const env = {
       time,
@@ -234,7 +242,7 @@ export class StatefulEntityPool {
       evalNormal: (x, y, z) => evalDensityNormal(x, y, z, seed, 0.7),
     };
 
-    // Populate initial flock once around spawn so the sky feels alive immediately
+    // Populate initial flock once around spawn so the sky feels alive immediately across near and far hills
     if (!this._initialized) {
       this._initialized = true;
       for (let i = 0; i < this.maxCount; i++) {
@@ -243,8 +251,13 @@ export class StatefulEntityPool {
       }
     }
 
+    const fLen = forwardDir ? Math.hypot(forwardDir[0], forwardDir[2]) : 0.0;
+    const fx = fLen > 0.05 ? forwardDir[0] / fLen : 0.0;
+    const fz = fLen > 0.05 ? forwardDir[2] / fLen : 0.0;
+
     const despawnSq = this.despawnRadius * this.despawnRadius;
-    const edgeFadeStart = this.fogEnd * 1.02;
+    const rearDespawnSq = this.rearDespawnRadius * this.rearDespawnRadius;
+    const edgeFadeStart = this.fogEnd * 1.00;
     for (let i = this.entities.length - 1; i >= 0; i--) {
       const e = this.entities[i];
       e.age += dt;
@@ -252,8 +265,10 @@ export class StatefulEntityPool {
       const dx = e.wx - playerX;
       const dz = e.wz - playerZ;
       const dSq = dx * dx + dz * dz;
-      if (dSq > despawnSq) {
-        // Recycle slot far out in the horizon fog band (never visible in clear air!)
+      const dist = Math.sqrt(dSq);
+      // Recycle either past the 2x outer ring OR well behind the camera (strictly outside frustum, invisible!)
+      const behindOffscreen = fLen > 0.05 && dSq > rearDespawnSq && ((dx * fx + dz * fz) / Math.max(dist, 1.0)) < -0.35;
+      if (dSq > despawnSq || behindOffscreen) {
         const replacement = this._spawnOne(playerX, playerY, playerZ, seed, forwardDir, false, time);
         if (replacement) {
           this.entities[i] = replacement;
@@ -261,8 +276,7 @@ export class StatefulEntityPool {
           this.entities.splice(i, 1);
         }
       } else {
-        // Gentle safety ramp completes while still veiled in horizon fog; full scale across all clear sky
-        const dist = Math.sqrt(dSq);
+        // Gentle safety ramp completes outside visible dissolve rim; full scale across all clear sky
         const ageFade = smoothstep01(0.0, 1.2, e.age);
         const edgeFade = 1.0 - smoothstep01(edgeFadeStart, this.despawnRadius, dist);
         e.scale = Math.max(0.001, e.baseScale * ageFade * edgeFade);

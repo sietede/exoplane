@@ -16,6 +16,10 @@ import {
   MOVING_DRIFT_SPEED_MIN,
   MOVING_DRIFT_SPEED_MAX,
   FAR_PLANET_RADIUS,
+  MAX_VISIBLE_PER_MESH,
+  FAR_SCATTER_TILE_SIZE,
+  FAR_SCATTER_GRID,
+  MAX_FAR_INSTANCES_PER_TILE,
 } from '../config.js';
 
 const WGSL_SUN_SLOTS = Math.max(1, MAX_SUNS);
@@ -41,7 +45,10 @@ const MOVING_DRIFT_SPEED_MAX: f32 = ${MOVING_DRIFT_SPEED_MAX.toFixed(3)};
 const MAX_VERTS_PER_SLOT: u32 = 9216u;
 const MAX_INDICES_PER_SLOT: u32 = 49152u;
 const MAX_INSTANCES_PER_SLOT: u32 = 512u;
-const MAX_VISIBLE_PER_MESH: u32 = 6144u;
+const MAX_VISIBLE_PER_MESH: u32 = ${MAX_VISIBLE_PER_MESH}u;
+const FAR_SCATTER_TILE_SIZE: f32 = ${FAR_SCATTER_TILE_SIZE.toFixed(1)};
+const FAR_SCATTER_GRID: u32 = ${FAR_SCATTER_GRID}u;
+const MAX_FAR_INSTANCES_PER_TILE: u32 = ${MAX_FAR_INSTANCES_PER_TILE}u;
 const MAX_SUNS: u32 = ${MAX_SUNS}u;
 const MAX_MOONS: u32 = ${MAX_MOONS}u;
 
@@ -90,6 +97,7 @@ struct GlobalUniforms {
   effectSkyAndPost: vec4<f32>,   // x = cloudCoverBoost, y = gravAurora, z = ashHaze, w = dustHaze
   effectTint: vec4<f32>,         // rgb = atmospheric post tint, w = vignetteStrength
   effectElectric: vec4<f32>,     // xyz = active strike relPos, w = lightningRate (0..1)
+  farInstanceParams: vec4<f32>,  // x = instanceEnd (m), y = fwdDir.x, z = fwdDir.z, w = unused
 };
 
 const MAX_DISTANT_EFFECTS: u32 = 24u;

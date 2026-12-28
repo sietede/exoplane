@@ -67,7 +67,9 @@ fn evalInstanceTransform(v: VSIn, instIdx: u32, forShadow: bool) -> InstTransfor
   let t = u.cameraLocal.w;
 
   let basePos = inst.posScale.xyz;
-  let camDist = length(basePos - u.cameraLocal.xyz);
+  let toCam = basePos - u.cameraLocal.xyz;
+  let camDist = length(toCam);
+  let hDist = length(toCam.xz);
 
   var yaw = inst.rotAndMeta.x;
   var pitch = inst.rotAndMeta.y;
@@ -77,18 +79,46 @@ fn evalInstanceTransform(v: VSIn, instIdx: u32, forShadow: bool) -> InstTransfor
   let orbitR = f32((packedMeta >> 16u) & 0xFFu);
   let instFlags = (packedMeta >> 24u) & 0xFFu;
 
-  // Dynamic landmarks & stateful creatures dissolve smoothly via Bayer dither near the voxel handoff
-  // instead of shrinking in clear air; chunk-scattered flora & ambient critters keep smooth distance scale-in.
-  let fogDissolve = ((instFlags & 1u) != 0u) || (animMode == 6u || animMode == 7u || animMode == 9u || animMode == 14u);
-  let fadeStart = select(u.fogParams.y * 0.74, u.fogParams.y * 1.04, fogDissolve);
-  let fadeEnd = select(u.fogParams.y * 0.94, u.fogParams.y * 1.12, fogDissolve);
-  let outerFade = 1.0 - smoothstep(fadeStart, fadeEnd, camDist);
-  let ditherAlpha = select(1.0, 1.0 - smoothstep(u.fogParams.y * 0.84, u.fogParams.y * 1.02, camDist), fogDissolve);
+  let isDynamic = ((instFlags & 1u) != 0u) || (animMode == 6u || animMode == 7u || animMode == 9u || animMode == 14u);
+  let isFarTile = (instFlags & 2u) != 0u;
+  let isFarGround = (instFlags & 4u) != 0u;
+  let tileFade = f32((instFlags >> 3u) & 31u) * (1.0 / 31.0);
+
+  let voxelEdge = u.fogParams.y;
+  let instanceEnd = max(u.farInstanceParams.x, voxelEdge);
+
+  // Align far-scatter flora/creatures and distant landmarks to the curved 2.5D far-terrain clipmap
+  var effBasePos = basePos;
+  if (isFarTile || isDynamic) {
+    let planetDrop = evalPlanetDrop(hDist, voxelEdge);
+    var overlapTuck: f32 = 0.0;
+    if (isFarGround) {
+      overlapTuck = (1.0 - smoothstep(voxelEdge - 58.0, voxelEdge + 8.0, hDist)) * 4.2;
+    }
+    effBasePos.y = effBasePos.y - planetDrop - overlapTuck;
+  }
+
+  // Synchronized Bayer cross-dissolve between near 3D voxel instances and far 2D hill instances,
+  // extending flora, creatures & landmarks smoothly out to 2x distance (instanceEnd).
+  var ditherAlpha: f32 = 1.0;
+  var outerFade: f32 = 1.0;
+  if (isFarTile) {
+    let innerIn = smoothstep(voxelEdge - 34.0, voxelEdge + 10.0, hDist);
+    let outerOut = 1.0 - smoothstep(instanceEnd * 0.80, instanceEnd, hDist);
+    ditherAlpha = innerIn * outerOut * tileFade;
+    outerFade = select(1.0, 0.0, ditherAlpha <= 0.002);
+  } else if (isDynamic) {
+    ditherAlpha = 1.0 - smoothstep(instanceEnd * 0.84, instanceEnd, camDist);
+    outerFade = 1.0 - smoothstep(instanceEnd, instanceEnd * 1.06, camDist);
+  } else {
+    ditherAlpha = 1.0 - smoothstep(voxelEdge - 36.0, voxelEdge + 10.0, hDist);
+    outerFade = select(1.0, 0.0, ditherAlpha <= 0.002);
+  }
   var scale = inst.posScale.w * outerFade;
 
   if (forShadow) {
-    // Tiny glowing dust motes, sandstorm streaks, falling embers, and electric bolts never cast opaque shadows
-    if (animMode == 5u || animMode == 11u || animMode == 13u || (animMode == 15u && inst.colorGlow.w > 3.8)) {
+    // Skip far-tile instances (strictly outside near shadow box), tiny motes/streaks, embers, and bolts
+    if (isFarTile || animMode == 5u || animMode == 11u || animMode == 13u || (animMode == 15u && inst.colorGlow.w > 3.8)) {
       scale = 0.0;
     } else if (animMode >= 3u && animMode != 10u && animMode != 12u && animMode != 15u) {
       // Flying critters cast sleek proportional shadows nearby that diffuse smoothly when viewed from high altitude
@@ -300,12 +330,18 @@ fn evalInstanceTransform(v: VSIn, instIdx: u32, forShadow: bool) -> InstTransfor
   localP = rotY(rotX(rotZ(localP, bankRoll), pitch), yaw) * scale;
   localN = normalize(rotY(rotX(rotZ(localN, bankRoll), pitch), yaw));
 
-  return InstTransform(basePos + worldOffset + localP, localN, inst.colorGlow.rgb, inst.colorGlow.w, ditherAlpha);
+  return InstTransform(effBasePos + worldOffset + localP, localN, inst.colorGlow.rgb, inst.colorGlow.w, ditherAlpha);
 }
 
 // Depth-only shadow caster pass for all flora, crystals, structures & animated flying creatures
 @vertex
 fn vs_shadow(v: VSIn, @builtin(instance_index) instIdx: u32) -> @builtin(position) vec4<f32> {
+  let inst = visibleInstances[meshDraw.baseInstanceOffset + instIdx];
+  let packedMeta = bitcast<u32>(inst.rotAndMeta.w);
+  let instFlags = (packedMeta >> 24u) & 0xFFu;
+  if ((instFlags & 2u) != 0u) {
+    return vec4<f32>(2.0, 2.0, 2.0, 1.0);
+  }
   let tr = evalInstanceTransform(v, instIdx, true);
   return u.shadowViewProj * vec4<f32>(tr.relPos, 1.0);
 }
@@ -442,8 +478,9 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
   let hotCore = select(vec3<f32>(0.0), vec3<f32>(0.92, 0.96, 1.00) * ((in.glowInfo.y - 3.6) * 0.65), in.glowInfo.y > 3.6);
   let emissive = (vividTint * glowIntensity + hotCore) * (glowMask * pulse);
 
-  let horizonDiss = evalHorizonDissolve(dist, u.fogParams.x, u.fogParams.y);
-  var color = baseLit * (1.0 - glowMask * 0.36) + emissive * (1.0 - horizonDiss);
+  let instEnd = max(u.farInstanceParams.x, u.fogParams.y);
+  let horizonDiss = evalHorizonDissolve(dist, u.fogParams.x, instEnd);
+  var color = baseLit * (1.0 - glowMask * 0.36) + emissive * (1.0 - horizonDiss * 0.85);
   color = applyAerialFog(color, dist, viewDir, in.worldY, u, cel);
   return vec4<f32>(color, 1.0);
 }
