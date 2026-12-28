@@ -439,7 +439,7 @@ export const DISTANT_EFFECTS_BUFFER_BYTES = 16 + MAX_DISTANT_EFFECTS * 48; // 40
 
 const EFFECT_BEACON_HEIGHTS = {
   'dust-maelstrom':   [480.0, 180.0],
-  'ichor-bloom':      [190.0,  90.0],
+  'ichor-bloom':      [125.0,  65.0],
   'astral-migration': [560.0, 200.0],
   'grav-shear':       [680.0, 240.0],
   'voltaic-squall':   [580.0, 200.0],

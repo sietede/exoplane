@@ -422,7 +422,10 @@ fn evalSkyBackdrop(dir: vec3<f32>, u: GlobalUniforms, cel: CelestialUniforms) ->
   let horizonCurve = pow(max(1e-5, 1.0 - clamp(h, 0.0, 1.0)), 3.2);
   var baseSky = mix(u.skyZenith.rgb, u.skyHorizon.rgb, horizonCurve);
   if (dir.y < 0.0) {
-    baseSky = mix(u.skyHorizon.rgb, u.fogColor.rgb * 0.78, smoothstep(0.0, -0.25, dir.y));
+    let subH = -dir.y;
+    let groundHaze = mix(u.fogColor.rgb * 0.76, u.ambientGround.rgb * 0.82 + u.fogColor.rgb * 0.22, 0.34);
+    let surfDrop = smoothstep(0.0, 0.055, subH) * 0.48 + smoothstep(0.025, 0.25, subH) * 0.52;
+    baseSky = mix(u.skyHorizon.rgb, groundHaze, surfDrop);
   }
   let dustEnv = u.effectSkyAndPost.w * (1.0 - u.skyZenith.w * 0.85);
   let twilight = cel.env.y;
