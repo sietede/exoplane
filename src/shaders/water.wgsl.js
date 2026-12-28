@@ -96,33 +96,7 @@ fn vs_water(v: WaterVSIn) -> WaterVSOut {
   return out;
 }
 
-// Analytical 2D value noise gradient (x=val, y=dn/dx, z=dn/dz) — 3x fewer hashes than 3-tap finite diff
-fn noise2DGrad(x: f32, z: f32, seed: u32) -> vec3<f32> {
-  let fx0 = floor(x);
-  let fz0 = floor(z);
-  let ix = i32(fx0);
-  let iz = i32(fz0);
-  let tx = x - fx0;
-  let tz = z - fz0;
-  let ux = fadeCurve(tx);
-  let uz = fadeCurve(tz);
-  let dux = fadeDeriv(tx);
-  let duz = fadeDeriv(tz);
-
-  let a = hashToSigned(hash2i(ix,     iz,     seed));
-  let b = hashToSigned(hash2i(ix + 1, iz,     seed));
-  let c = hashToSigned(hash2i(ix,     iz + 1, seed));
-  let d = hashToSigned(hash2i(ix + 1, iz + 1, seed));
-
-  let k1 = b - a;
-  let k2 = c - a;
-  let k3 = a - b - c + d;
-  return vec3<f32>(
-    a + k1 * ux + k2 * uz + k3 * ux * uz,
-    dux * (k1 + k3 * uz),
-    duz * (k2 + k3 * ux)
-  );
-}
+// Uses shared analytical noise2DGrad() from COMMON_WGSL (x=val, y=dn/dx, z=dn/dz)
 
 // Multi-octave analytical wave surface gradient (crisp swells + cross-ripples, distance-filtered against aliasing)
 fn evalWaterNormal(relXZ: vec2<f32>, waveXZ: vec2<f32>, originXZ: vec2<i32>, t: f32, dist: f32, shallowAtten: f32) -> vec3<f32> {

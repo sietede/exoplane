@@ -85,7 +85,7 @@ fn evalCraterField(p: vec3<f32>, sunCel: vec3<f32>, seed: u32) -> vec2<f32> {
     }
   }
   let normD = minDist / max(bestRad, 0.05);
-  let bowl = smoothstep(0.86, 0.22, normD);
+  let bowl = 1.0 - smoothstep(0.22, 0.86, normD);
   let dr = (normD - 0.88) / 0.13;
   let rimRing = exp(-(dr * dr));
   let slopeDir = bestVec / max(minDist, 1e-4);
@@ -108,7 +108,7 @@ fn evalStarLayer(dir: vec3<f32>, scale: f32, thresh: f32, salt: u32, time: f32) 
   let jy = 0.25 + 0.50 * hashToFloat01(pcg32(sh ^ 0x22u));
   let jz = 0.25 + 0.50 * hashToFloat01(pcg32(sh ^ 0x33u));
   let sd = length(frac - vec3<f32>(jx, jy, jz));
-  let dotFalloff = smoothstep(0.20, 0.03, sd);
+  let dotFalloff = 1.0 - smoothstep(0.03, 0.20, sd);
   let twinkle = 0.65 + 0.35 * sin(time * 2.2 + sr * 400.0);
   let starTint = mix(vec3<f32>(0.76, 0.88, 1.0), vec3<f32>(1.0, 0.90, 0.78), hashToFloat01(pcg32(sh ^ 0x44u)));
   return starTint * (dotFalloff * ((sr - thresh) / (1.0 - thresh)) * twinkle);
@@ -543,7 +543,7 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
           let dLat = (lat - vLat) / (vRad * 0.66);
           let dLon = (lon - vLon) / (vRad * 1.18);
           let rEll = sqrt(dLat * dLat + dLon * dLon);
-          let swirlAmt = smoothstep(1.42, 0.0, rEll);
+          let swirlAmt = 1.0 - smoothstep(0.0, 1.42, rEll);
           let swirlAng = swirlAmt * swirlAmt * 4.4;
           let cs = cos(swirlAng);
           let sn = sin(swirlAng);
@@ -562,7 +562,7 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
           var stormCol = mix(colA * 0.78, colB * 0.96, bandA);
           stormCol = mix(stormCol, mix(colA, colB, 0.72), bandB * 0.36);
 
-          let eyeCore = smoothstep(1.05, 0.16, rEll);
+          let eyeCore = 1.0 - smoothstep(0.16, 1.05, rEll);
           let dc = (rEll - 1.04) / 0.16;
           let eyeCollar = exp(-(dc * dc));
           let eyeAng = atan2(sLat, select(sLon, 1e-6, abs(sLon) < 1e-6 && abs(sLat) < 1e-6));

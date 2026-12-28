@@ -462,7 +462,7 @@ fn shadeTerrain(in: VSOut, relPos: vec3<f32>, toCam: vec3<f32>, dist: f32) -> ve
     let ashCover = smoothstep(0.28, 0.76, bumpN.y + macroVar * 0.28) * ashW * exposed;
     albedo = mix(albedo, mix(in.effColorBAndOoze.rgb, in.effColorAAndRough.rgb, 0.50 + 0.50 * cragCavity), ashCover * 0.88);
     effRoughness = mix(effRoughness, 0.95, ashCover * 0.90);
-    let emberCrack = smoothstep(0.45, 0.06, cragCavity) * smoothstep(0.24, 0.68, noise3D(matPos.x * 0.34, matPos.y * 0.34, matPos.z * 0.34, 5119u));
+    let emberCrack = (1.0 - smoothstep(0.06, 0.45, cragCavity)) * smoothstep(0.24, 0.68, noise3D(matPos.x * 0.34, matPos.y * 0.34, matPos.z * 0.34, 5119u));
     let emberPulse = 0.70 + 0.30 * sin(u.cameraLocal.w * 2.6 + matPos.x * 0.20 + matPos.z * 0.18);
     effEmissive = effEmissive + in.effEmissiveAndStr.rgb * (emberCrack * ashW * aboveSea * in.effEmissiveAndStr.w * 0.92 * emberPulse);
   }
