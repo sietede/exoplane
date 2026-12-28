@@ -975,13 +975,14 @@ fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
       let localDustMask = 1.0 - dustEnv * 0.82;
       let sunDir = normalize(u.sunDir.xyz);
 
-      let hCurve = pow(max(1e-5, 1.0 - clamp(viewDir.y, 0.0, 1.0)), 3.2);
+      let softH = 0.5 * (viewDir.y + sqrt(viewDir.y * viewDir.y + 0.0064));
+      let hPos = clamp(softH, 0.0, 1.0);
+      let hCurve = pow(max(1e-5, 1.0 - hPos), 3.0);
       var atmSkyCol = mix(u.skyZenith.rgb, u.skyHorizon.rgb, hCurve);
       if (viewDir.y < 0.0) {
-        let subH = -viewDir.y;
-        let groundHaze = mix(u.fogColor.rgb * 0.76, u.ambientGround.rgb * 0.82 + u.fogColor.rgb * 0.22, 0.34);
-        let surfDrop = smoothstep(0.0, 0.055, subH) * 0.48 + smoothstep(0.025, 0.25, subH) * 0.52;
-        atmSkyCol = mix(u.skyHorizon.rgb, groundHaze, surfDrop);
+        let deepMist = smoothstep(0.10, 0.78, -viewDir.y);
+        let lowerMist = mix(u.skyHorizon.rgb, u.fogColor.rgb, 0.25);
+        atmSkyCol = mix(atmSkyCol, lowerMist, deepMist * 0.42);
       }
 
       // Per-pixel interleaved gradient noise dithers 6 volumetric steps smoothly without banding
@@ -1004,28 +1005,22 @@ fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
         let effIdx = u32(item.posRadType.w + 0.5);
         let isSkyOnly = (effIdx == 2u);
         let topH = max(item.visual.x, 100.0);
-        let minY = select(groundY, groundY + 0.04 * topH, isSkyOnly);
+        let minY = select(groundY - 0.08 * topH, groundY + 0.04 * topH, isSkyOnly);
         let maxY = groundY + 1.04 * topH;
 
         var tStart = hit.x;
         var tEnd = hit.y;
-        var hasGroundHit = false;
-        var tGroundHit: f32 = 0.0;
 
-        // Clamp ray segment strictly to the active above-ground vertical slab [minY, maxY]
+        // Clamp ray segment to the active vertical slab [minY, maxY]
         if (abs(viewDir.y) > 1e-4) {
           let tY0 = (minY - camWorldY) / viewDir.y;
           let tY1 = (maxY - camWorldY) / viewDir.y;
           tStart = max(tStart, min(tY0, tY1));
           tEnd = min(tEnd, max(tY0, tY1));
-          if (!isSkyOnly && viewDir.y < -1e-4 && tY0 > max(hit.x, 18.0) && tY0 < hit.y) {
-            hasGroundHit = true;
-            tGroundHit = tY0;
-          }
         } else {
           if (camWorldY < minY || camWorldY > maxY) { continue; }
         }
-        if (tEnd <= tStart + 1.0 && !hasGroundHit) { continue; }
+        if (tEnd <= tStart + 1.0) { continue; }
 
         // Skip effects completely behind opaque foreground terrain
         if (tStart > effDist + 14.0 && skyReveal <= 0.003) { continue; }
@@ -1065,304 +1060,222 @@ fn fs_composite(in: PostVSOut) -> @location(0) vec4<f32> {
         var trans: f32 = 1.0;
         var nearOccAcc: f32 = 0.0;
 
-        if (tEnd > tStart + 1.0) {
-          for (var si: i32 = 0; si < 6; si = si + 1) {
-            if (trans < 0.03) { break; }
-            let ts = tStart + (f32(si) + jitter) * stepDt;
-            let nearClear = smoothstep(18.0, 85.0, ts);
-            if (nearClear <= 0.002) { continue; }
+        for (var si: i32 = 0; si < 6; si = si + 1) {
+          if (trans < 0.03) { break; }
+          let ts = tStart + (f32(si) + jitter) * stepDt;
+          let nearClear = smoothstep(18.0, 85.0, ts);
+          if (nearClear <= 0.002) { continue; }
 
-            let behindTerrain = smoothstep(effDist - 8.0, effDist + 8.0, ts);
-            let sampleOcc = mix(1.0, skyReveal, behindTerrain);
-            let stepW = sampleOcc * nearClear;
-            if (stepW <= 0.002) { continue; }
+          let behindTerrain = smoothstep(effDist - 8.0, effDist + 8.0, ts);
+          let sampleOcc = mix(1.0, skyReveal, behindTerrain);
+          let stepW = sampleOcc * nearClear;
+          if (stepW <= 0.002) { continue; }
 
-            let pXZ = viewDir.xz * ts - cXZ;
-            let ex = dot(pXZ, hDir) / rad;
-            let ez = dot(pXZ, hPerp) * asp / rad;
-            let r2 = ex * ex + ez * ez;
-            if (r2 >= 0.96) { continue; }
-            let r = sqrt(r2);
-            let h = (camWorldY + viewDir.y * ts - groundY) / topH;
-            if (h < -0.02 || h > 1.02) { continue; }
-            let hC = max(0.0, h);
+          let pXZ = viewDir.xz * ts - cXZ;
+          let ex = dot(pXZ, hDir) / rad;
+          let ez = dot(pXZ, hPerp) * asp / rad;
+          let r2 = ex * ex + ez * ez;
+          if (r2 >= 0.96) { continue; }
+          let r = sqrt(r2);
+          let h = (camWorldY + viewDir.y * ts - groundY) / topH;
+          if (h < -0.08 || h > 1.02) { continue; }
+          let hC = max(0.0, h);
 
-            // Soft outer safety envelope guarantees density reaches strictly 0 before the bounding ellipse wall
-            let outerSoft = 1.0 - smoothstep(0.68, 0.95, r);
+          // Soft outer radial & lower mist-veil envelope: phenomena dissolve smoothly into horizon mist
+          // with zero hard bottom edge and zero flat water-like ground-plane projection.
+          let outerSoft = 1.0 - smoothstep(0.68, 0.95, r);
+          let baseMistSoft = smoothstep(-0.08, 0.14, h);
 
-            if (effIdx == 0u) {
-              // 0: Ochre Dust Maelstrom — wide heavy haboob dust wall grounded firmly on the surface,
-              // rolling upward into a towering turbulent sunlit dust crest
-              let ang = hC * 2.6 - t * 0.22 + phase;
-              let ca = cos(ang);
-              let sa = sin(ang);
-              let sx = ex * ca - ez * sa;
-              let sz = ex * sa + ez * ca;
-              let billow = 0.5 + 0.5 * fbm3D(sx * 2.7 + phase, hC * 3.1 - t * 0.07, sz * 2.7, u.worldParams.x ^ 0x5197u, 2);
+          if (effIdx == 0u) {
+            // 0: Ochre Dust Maelstrom — wide heavy haboob dust wall rising smoothly out of the horizon mist,
+            // rolling upward into a towering turbulent sunlit dust crest
+            let ang = hC * 2.6 - t * 0.22 + phase;
+            let ca = cos(ang);
+            let sa = sin(ang);
+            let sx = ex * ca - ez * sa;
+            let sz = ex * sa + ez * ca;
+            let billow = 0.5 + 0.5 * fbm3D(sx * 2.7 + phase, hC * 3.1 - t * 0.07, sz * 2.7, u.worldParams.x ^ 0x5197u, 2);
 
-              let wallR = mix(0.94, 0.62, smoothstep(0.08, 0.62, hC));
-              let crestR = mix(wallR, 0.48, smoothstep(0.60, 0.94, hC));
-              let radialMask = 1.0 - smoothstep(crestR * 0.24, crestR, r + (1.0 - billow) * 0.26);
-              let topFade = 1.0 - smoothstep(0.68, 0.98, hC + (0.5 - billow) * 0.18);
-              let baseBoost = 1.0 + (1.0 - smoothstep(0.0, 0.30, hC)) * 0.45;
-              let dens = radialMask * topFade * outerSoft * baseBoost * (0.55 + 0.55 * billow) * stepW;
+            let wallR = mix(0.94, 0.62, smoothstep(0.08, 0.62, hC));
+            let crestR = mix(wallR, 0.48, smoothstep(0.60, 0.94, hC));
+            let radialMask = 1.0 - smoothstep(crestR * 0.24, crestR, r + (1.0 - billow) * 0.26);
+            let topFade = 1.0 - smoothstep(0.68, 0.98, hC + (0.5 - billow) * 0.18);
+            let baseBoost = 1.0 + (1.0 - smoothstep(0.0, 0.30, hC)) * 0.35;
+            let dens = radialMask * topFade * outerSoft * baseMistSoft * baseBoost * (0.55 + 0.55 * billow) * stepW;
 
-              if (dens > 0.003) {
-                let stepA = clamp(1.0 - exp(-dens * dsNorm * 2.10), 0.0, 0.90);
-                let rawN = vec3<f32>(ex, (hC - 0.22) * 1.35 + 0.12, ez);
-                let sNorm = rawN / max(length(rawN), 1e-4);
-                let sFace = clamp(dot(sNorm, sunDir) * 0.5 + 0.5, 0.0, 1.0);
-                let groundWeight = mix(0.66, 1.0, smoothstep(0.0, 0.26, hC));
-                let shadowC = mix(atmSkyCol * 0.56, vec3<f32>(0.34, 0.18, 0.09) * litScale, 0.58 + 0.42 * daylight);
-                let sunlitC = mix(atmSkyCol * 0.85, vec3<f32>(0.90, 0.58, 0.26) * litScale, 0.52 + 0.48 * daylight);
-                var dustCol = mix(shadowC, sunlitC, clamp((sFace * 0.68 + billow * 0.26 + hC * 0.20) * groundWeight, 0.0, 1.0));
-                dustCol = mix(dustCol, atmSkyCol, distHaze);
-                accumCol = accumCol + trans * dustCol * stepA;
-                nearOccAcc = nearOccAcc + trans * stepA * (1.0 - behindTerrain);
-                trans = trans * (1.0 - stepA);
-              }
-            } else if (effIdx == 4u) {
-              // 4: Voltaic Squall — sculpted supercell cumulonimbus thunderhead anvil + grounded rain foot + 3D lightning
-              let cNoise = 0.5 + 0.5 * fbm3D(ex * 2.6 + t * 0.025 + phase, hC * 3.0, ez * 2.6 - t * 0.02, u.worldParams.x ^ 0x4A29u, 2);
+            if (dens > 0.003) {
+              let stepA = clamp(1.0 - exp(-dens * dsNorm * 2.10), 0.0, 0.90);
+              let rawN = vec3<f32>(ex, (hC - 0.22) * 1.35 + 0.12, ez);
+              let sNorm = rawN / max(length(rawN), 1e-4);
+              let sFace = clamp(dot(sNorm, sunDir) * 0.5 + 0.5, 0.0, 1.0);
+              let groundWeight = mix(0.66, 1.0, smoothstep(0.0, 0.26, hC));
+              let shadowC = mix(atmSkyCol * 0.56, vec3<f32>(0.34, 0.18, 0.09) * litScale, 0.58 + 0.42 * daylight);
+              let sunlitC = mix(atmSkyCol * 0.85, vec3<f32>(0.90, 0.58, 0.26) * litScale, 0.52 + 0.48 * daylight);
+              var dustCol = mix(shadowC, sunlitC, clamp((sFace * 0.68 + billow * 0.26 + hC * 0.20) * groundWeight, 0.0, 1.0));
+              dustCol = mix(dustCol, atmSkyCol, distHaze);
+              accumCol = accumCol + trans * dustCol * stepA;
+              nearOccAcc = nearOccAcc + trans * stepA * (1.0 - behindTerrain);
+              trans = trans * (1.0 - stepA);
+            }
+          } else if (effIdx == 4u) {
+            // 4: Voltaic Squall — sculpted supercell cumulonimbus thunderhead anvil + rain veil + 3D lightning
+            let cNoise = 0.5 + 0.5 * fbm3D(ex * 2.6 + t * 0.025 + phase, hC * 3.0, ez * 2.6 - t * 0.02, u.worldParams.x ^ 0x4A29u, 2);
 
-              // Flared grounded rain-foot outflow -> dark rain shaft -> bulging convective tower -> flared anvil crown
-              let rainR = mix(0.60, 0.46, smoothstep(0.0, 0.22, hC));
-              let towerR = mix(0.54, 0.66, smoothstep(0.24, 0.58, hC));
-              let anvilR = mix(towerR, 0.84, smoothstep(0.56, 0.78, hC));
-              let profR = mix(rainR, anvilR, smoothstep(0.18, 0.34, hC));
+            // Flared rain veil dissolving into mist -> dark rain shaft -> bulging convective tower -> flared anvil crown
+            let rainR = mix(0.58, 0.46, smoothstep(0.0, 0.22, hC));
+            let towerR = mix(0.54, 0.66, smoothstep(0.24, 0.58, hC));
+            let anvilR = mix(towerR, 0.84, smoothstep(0.56, 0.78, hC));
+            let profR = mix(rainR, anvilR, smoothstep(0.18, 0.34, hC));
 
-              let cloudMask = 1.0 - smoothstep(profR * 0.22, profR, r + (1.0 - cNoise) * 0.26);
-              let topCap = 1.0 - smoothstep(0.76, 0.98, hC + (0.5 - cNoise) * 0.14);
-              let rainWeight = mix(0.64, 1.0, smoothstep(0.18, 0.36, hC));
-              let dens = cloudMask * topCap * outerSoft * rainWeight * (0.55 + 0.50 * cNoise) * stepW;
+            let cloudMask = 1.0 - smoothstep(profR * 0.22, profR, r + (1.0 - cNoise) * 0.26);
+            let topCap = 1.0 - smoothstep(0.76, 0.98, hC + (0.5 - cNoise) * 0.14);
+            let rainWeight = mix(0.62, 1.0, smoothstep(0.18, 0.36, hC));
+            let dens = cloudMask * topCap * outerSoft * baseMistSoft * rainWeight * (0.55 + 0.50 * cNoise) * stepW;
 
-              if (dens > 0.003) {
-                let stepA = clamp(1.0 - exp(-dens * dsNorm * 1.85), 0.0, 0.86);
-                let rawN = vec3<f32>(ex, (hC - 0.30) * 1.4 + 0.18, ez);
-                let sNorm = rawN / max(length(rawN), 1e-4);
-                let sFace = clamp(dot(sNorm, sunDir) * 0.5 + 0.5, 0.0, 1.0);
-                // Keep night thunderhead harmonious with storm-indigo atmosphere (never a pitch-black cutout hole)
-                let darkBelly = mix(atmSkyCol * 0.44, vec3<f32>(0.045, 0.055, 0.13), 0.54 + 0.34 * daylight);
-                let anvilRim = mix(atmSkyCol * 0.95, vec3<f32>(0.26, 0.30, 0.50) * litScale, 0.55 + 0.45 * daylight);
-                var stormCol = mix(darkBelly, anvilRim, clamp(sFace * 0.62 * smoothstep(0.32, 0.88, hC) + cNoise * 0.22, 0.0, 1.0));
+            if (dens > 0.003) {
+              let stepA = clamp(1.0 - exp(-dens * dsNorm * 1.85), 0.0, 0.86);
+              let rawN = vec3<f32>(ex, (hC - 0.30) * 1.4 + 0.18, ez);
+              let sNorm = rawN / max(length(rawN), 1e-4);
+              let sFace = clamp(dot(sNorm, sunDir) * 0.5 + 0.5, 0.0, 1.0);
+              // Keep night thunderhead harmonious with storm-indigo atmosphere (never a pitch-black cutout hole)
+              let darkBelly = mix(atmSkyCol * 0.44, vec3<f32>(0.045, 0.055, 0.13), 0.54 + 0.34 * daylight);
+              let anvilRim = mix(atmSkyCol * 0.95, vec3<f32>(0.26, 0.30, 0.50) * litScale, 0.55 + 0.45 * daylight);
+              var stormCol = mix(darkBelly, anvilRim, clamp(sFace * 0.62 * smoothstep(0.32, 0.88, hC) + cNoise * 0.22, 0.0, 1.0));
 
-                if (flashPow > 0.02) {
-                  let dxF = ex - fx;
-                  let dyF = (hC - fy) * 1.9;
-                  let dzF = ez - fz;
-                  let pocket = exp(-(dxF * dxF + dyF * dyF + dzF * dzF) * 5.2) * flashPow * (0.55 + 0.45 * cNoise);
-                  stormCol = stormCol + vec3<f32>(0.58, 0.72, 1.42) * (pocket * 1.15);
-                }
-
-                stormCol = mix(stormCol, atmSkyCol, distHaze * 0.82);
-                accumCol = accumCol + trans * stormCol * stepA;
-                nearOccAcc = nearOccAcc + trans * stepA * (1.0 - behindTerrain);
-                trans = trans * (1.0 - stepA);
+              if (flashPow > 0.02) {
+                let dxF = ex - fx;
+                let dyF = (hC - fy) * 1.9;
+                let dzF = ez - fz;
+                let pocket = exp(-(dxF * dxF + dyF * dyF + dzF * dzF) * 5.2) * flashPow * (0.55 + 0.45 * cNoise);
+                stormCol = stormCol + vec3<f32>(0.58, 0.72, 1.42) * (pocket * 1.15);
               }
 
-              // Crisp descending jagged lightning bolt reaching all the way down to the grounded surface
-              if (pulse > 0.24 && hC < 0.42) {
-                let zigX = sin(hC * 34.0 + fBucket * 5.3) * 0.026 + sin(hC * 71.0 - fBucket * 3.1) * 0.011;
-                let zigZ = cos(hC * 29.0 + fBucket * 4.1) * 0.026;
-                let bdx = ex - fx - zigX;
-                let bdz = ez - fz - zigZ;
-                let bR2 = bdx * bdx + bdz * bdz;
-                let boltCore = exp(-bR2 * 1900.0) + exp(-bR2 * 160.0) * 0.24;
-                let boltFade = (1.0 - smoothstep(0.24, 0.42, hC)) * smoothstep(0.24, 0.68, pulse);
-                accumEmit = accumEmit + vec3<f32>(0.82, 0.90, 1.65) * (boltCore * boltFade * stepW * dsNorm * 3.8 * (1.0 - distHaze * 0.4));
-              }
-            } else if (effIdx == 5u) {
-              // 5: Cinderfall Drift — brooding dark volcanic ash plume rooted on the surface,
-              // shearing downwind into a smoky canopy with smoldering crimson-ember vent underglow
-              let shearX = ex - hC * 0.16;
-              let rShear = sqrt(shearX * shearX + ez * ez);
-              let aNoise = 0.5 + 0.5 * fbm3D(shearX * 2.7 + phase, hC * 3.0 - t * 0.04, ez * 2.7, u.worldParams.x ^ 0x7135u, 2);
+              stormCol = mix(stormCol, atmSkyCol, distHaze * 0.82);
+              accumCol = accumCol + trans * stormCol * stepA;
+              nearOccAcc = nearOccAcc + trans * stepA * (1.0 - behindTerrain);
+              trans = trans * (1.0 - stepA);
+            }
 
-              let stemR = mix(0.62, 0.46, smoothstep(0.0, 0.24, hC));
-              let midR = mix(stemR, 0.54, smoothstep(0.22, 0.46, hC));
-              let canopyR = mix(midR, 0.82, smoothstep(0.42, 0.74, hC));
-              let plumeMask = 1.0 - smoothstep(canopyR * 0.20, canopyR, rShear + (1.0 - aNoise) * 0.26);
-              let topCap = 1.0 - smoothstep(0.74, 0.98, hC + (0.5 - aNoise) * 0.16);
-              let dens = plumeMask * topCap * outerSoft * (0.54 + 0.52 * aNoise) * stepW;
+            // Crisp descending jagged lightning bolt fading smoothly into lower horizon mist
+            if (pulse > 0.24 && hC < 0.42) {
+              let zigX = sin(hC * 34.0 + fBucket * 5.3) * 0.026 + sin(hC * 71.0 - fBucket * 3.1) * 0.011;
+              let zigZ = cos(hC * 29.0 + fBucket * 4.1) * 0.026;
+              let bdx = ex - fx - zigX;
+              let bdz = ez - fz - zigZ;
+              let bR2 = bdx * bdx + bdz * bdz;
+              let boltCore = exp(-bR2 * 1900.0) + exp(-bR2 * 160.0) * 0.24;
+              let boltFade = (1.0 - smoothstep(0.24, 0.42, hC)) * smoothstep(0.24, 0.68, pulse) * baseMistSoft;
+              accumEmit = accumEmit + vec3<f32>(0.82, 0.90, 1.65) * (boltCore * boltFade * stepW * dsNorm * 3.8 * (1.0 - distHaze * 0.4));
+            }
+          } else if (effIdx == 5u) {
+            // 5: Cinderfall Drift — brooding dark volcanic ash plume rising from horizon mist,
+            // shearing downwind into a smoky canopy with smoldering crimson-ember vent underglow
+            let shearX = ex - hC * 0.16;
+            let rShear = sqrt(shearX * shearX + ez * ez);
+            let aNoise = 0.5 + 0.5 * fbm3D(shearX * 2.7 + phase, hC * 3.0 - t * 0.04, ez * 2.7, u.worldParams.x ^ 0x7135u, 2);
 
-              if (dens > 0.003) {
-                let stepA = clamp(1.0 - exp(-dens * dsNorm * 1.75), 0.0, 0.85);
-                let rawN = vec3<f32>(shearX, (hC - 0.26) * 1.35 + 0.15, ez);
-                let sNorm = rawN / max(length(rawN), 1e-4);
-                let sFace = clamp(dot(sNorm, sunDir) * 0.5 + 0.5, 0.0, 1.0);
-                let ashDark = mix(atmSkyCol * 0.46, vec3<f32>(0.09, 0.085, 0.10), 0.58 + 0.34 * daylight);
-                let ashLit = mix(atmSkyCol * 0.92, vec3<f32>(0.32, 0.28, 0.27) * litScale, 0.55 + 0.45 * daylight);
-                var ashCol = mix(ashDark, ashLit, clamp(sFace * 0.65 * smoothstep(0.28, 0.88, hC) + aNoise * 0.20, 0.0, 1.0));
+            let stemR = mix(0.60, 0.46, smoothstep(0.0, 0.24, hC));
+            let midR = mix(stemR, 0.54, smoothstep(0.22, 0.46, hC));
+            let canopyR = mix(midR, 0.82, smoothstep(0.42, 0.74, hC));
+            let plumeMask = 1.0 - smoothstep(canopyR * 0.20, canopyR, rShear + (1.0 - aNoise) * 0.26);
+            let topCap = 1.0 - smoothstep(0.74, 0.98, hC + (0.5 - aNoise) * 0.16);
+            let dens = plumeMask * topCap * outerSoft * baseMistSoft * (0.54 + 0.52 * aNoise) * stepW;
 
-                // Restrained volcanic ember glow strictly near grounded core + subtle underside bounce on canopy belly
-                let coreFalloff = exp(-rShear * rShear * 6.0);
-                let baseEmber = (1.0 - smoothstep(0.0, 0.26, hC)) * coreFalloff * (0.45 + 0.55 * aNoise);
-                let bellyBounce = smoothstep(0.18, 0.44, hC) * (1.0 - smoothstep(0.44, 0.68, hC)) * exp(-rShear * rShear * 3.0) * (1.0 - aNoise * 0.4) * 0.18;
-                let emberPulse = 0.88 + 0.12 * sin(t * 1.2 + phase + aNoise * 4.0);
-                ashCol = ashCol + vec3<f32>(0.86, 0.24, 0.05) * ((baseEmber * (0.28 + 0.22 * nightVis) + bellyBounce * (0.16 + 0.18 * nightVis)) * emberPulse);
+            if (dens > 0.003) {
+              let stepA = clamp(1.0 - exp(-dens * dsNorm * 1.75), 0.0, 0.85);
+              let rawN = vec3<f32>(shearX, (hC - 0.26) * 1.35 + 0.15, ez);
+              let sNorm = rawN / max(length(rawN), 1e-4);
+              let sFace = clamp(dot(sNorm, sunDir) * 0.5 + 0.5, 0.0, 1.0);
+              let ashDark = mix(atmSkyCol * 0.46, vec3<f32>(0.09, 0.085, 0.10), 0.58 + 0.34 * daylight);
+              let ashLit = mix(atmSkyCol * 0.92, vec3<f32>(0.32, 0.28, 0.27) * litScale, 0.55 + 0.45 * daylight);
+              var ashCol = mix(ashDark, ashLit, clamp(sFace * 0.65 * smoothstep(0.28, 0.88, hC) + aNoise * 0.20, 0.0, 1.0));
 
-                ashCol = mix(ashCol, atmSkyCol, distHaze * 0.84);
-                accumCol = accumCol + trans * ashCol * stepA;
-                nearOccAcc = nearOccAcc + trans * stepA * (1.0 - behindTerrain);
-                trans = trans * (1.0 - stepA);
-              }
-            } else if (effIdx == 1u) {
-              // 1: Xenomycelial Ichor Bloom — low ground-hugging bioluminescent spore-mist rising directly off the surface
-              let mistN = 0.5 + 0.5 * fbm3D(ex * 3.1 + phase, hC * 4.0 - t * 0.08, ez * 3.1, u.worldParams.x ^ 0x2C91u, 2);
-              let domeTop = max(0.08, (1.0 - r2 * 0.92) * (0.64 + 0.36 * mistN));
-              let vMask = 1.0 - smoothstep(0.0, domeTop, hC);
-              let baseThick = 0.72 + 0.55 * (1.0 - smoothstep(0.0, 0.35, hC));
-              let rMask = 1.0 - smoothstep(0.24, 0.94, r);
-              let dens = vMask * baseThick * rMask * outerSoft * (0.42 + 0.58 * mistN) * stepW;
+              // Restrained volcanic ember glow near core + subtle underside bounce on canopy belly
+              let coreFalloff = exp(-rShear * rShear * 6.0);
+              let baseEmber = (1.0 - smoothstep(0.0, 0.26, hC)) * coreFalloff * (0.45 + 0.55 * aNoise);
+              let bellyBounce = smoothstep(0.18, 0.44, hC) * (1.0 - smoothstep(0.44, 0.68, hC)) * exp(-rShear * rShear * 3.0) * (1.0 - aNoise * 0.4) * 0.18;
+              let emberPulse = 0.88 + 0.12 * sin(t * 1.2 + phase + aNoise * 4.0);
+              ashCol = ashCol + vec3<f32>(0.86, 0.24, 0.05) * ((baseEmber * (0.28 + 0.22 * nightVis) + bellyBounce * (0.16 + 0.18 * nightVis)) * emberPulse);
 
-              if (dens > 0.003) {
-                let stepA = clamp(1.0 - exp(-dens * dsNorm * (0.58 + 0.26 * nightVis)), 0.0, 0.48);
-                let mistBase = mix(vec3<f32>(0.05, 0.22, 0.12), vec3<f32>(0.13, 0.42, 0.16), mistN) * (0.35 + 0.65 * litScale);
-                let bioTint = mix(vec3<f32>(0.09, 0.46, 0.22), vec3<f32>(0.32, 0.74, 0.20), mistN * mistN);
-                let ichorCol = mix(mistBase + bioTint * ((0.08 + 0.28 * nightVis) * (0.85 + 0.15 * pulse)), atmSkyCol, distHaze * 0.72);
-                accumCol = accumCol + trans * ichorCol * stepA;
-                accumEmit = accumEmit + bioTint * (dens * dsNorm * (0.025 + 0.095 * nightVis) * (1.0 - distHaze * 0.60));
-                trans = trans * (1.0 - stepA);
-              }
-            } else if (effIdx == 2u) {
-              // 2: Astral Spindle Migration — undulating opalescent high-altitude sky procession river with gliding Spindles
-              let streamH = 0.44 + 0.11 * sin(ex * 3.1 + phase) + 0.05 * cos(ex * 5.4 - t * 0.16);
-              let alongEnv = 1.0 - smoothstep(0.42, 0.92, abs(ex));
-              let acrossEnv = 1.0 - smoothstep(0.16, 0.82, abs(ez));
-              let dh = (hC - streamH) / (0.17 + 0.05 * sin(ex * 4.2 + phase));
-              let bandEnv = exp(-dh * dh * 2.8);
-              let wakeN = 0.5 + 0.5 * fbm3D(ex * 3.8 - t * 0.12 + phase, dh * 1.9, ez * 2.8, u.worldParams.x ^ 0xA213u, 2);
-              let veilDens = alongEnv * acrossEnv * bandEnv * (0.28 + 0.72 * wakeN) * stepW;
+              ashCol = mix(ashCol, atmSkyCol, distHaze * 0.84);
+              accumCol = accumCol + trans * ashCol * stepA;
+              nearOccAcc = nearOccAcc + trans * stepA * (1.0 - behindTerrain);
+              trans = trans * (1.0 - stepA);
+            }
+          } else if (effIdx == 1u) {
+            // 1: Xenomycelial Ichor Bloom — soft rising bioluminescent spore-mist wisps hovering gently in the distance
+            let mistN = 0.5 + 0.5 * fbm3D(ex * 3.1 + phase, hC * 3.4 - t * 0.08, ez * 3.1, u.worldParams.x ^ 0x2C91u, 2);
+            let domeTop = max(0.16, (1.0 - r2 * 0.88) * (0.68 + 0.32 * mistN));
+            let vMask = smoothstep(-0.04, 0.18, h) * (1.0 - smoothstep(0.14, domeTop, hC));
+            let rMask = 1.0 - smoothstep(0.18, 0.90, r);
+            let dens = vMask * rMask * outerSoft * (0.35 + 0.65 * mistN) * stepW;
 
-              if (veilDens > 0.002) {
-                let wakeCol = mix(vec3<f32>(0.48, 0.40, 0.94), vec3<f32>(0.88, 0.40, 0.80), clamp(wakeN * 0.85 + 0.15 * sin(ex * 4.0 + phase), 0.0, 1.0));
-                accumEmit = accumEmit + wakeCol * (veilDens * dsNorm * (0.14 + 0.28 * nightVis) * (1.0 - distHaze * 0.45));
-              }
+            if (dens > 0.003) {
+              let stepA = clamp(1.0 - exp(-dens * dsNorm * (0.36 + 0.22 * nightVis)), 0.0, 0.34);
+              let mistBase = mix(vec3<f32>(0.05, 0.20, 0.12), vec3<f32>(0.12, 0.36, 0.16), mistN) * (0.35 + 0.65 * litScale);
+              let bioTint = mix(vec3<f32>(0.09, 0.42, 0.20), vec3<f32>(0.30, 0.70, 0.20), mistN * mistN);
+              let ichorCol = mix(mistBase + bioTint * ((0.06 + 0.24 * nightVis) * (0.85 + 0.15 * pulse)), atmSkyCol, 0.28 + distHaze * 0.62);
+              accumCol = accumCol + trans * ichorCol * stepA;
+              accumEmit = accumEmit + bioTint * (dens * dsNorm * (0.018 + 0.085 * nightVis) * (1.0 - distHaze * 0.60));
+              trans = trans * (1.0 - stepA);
+            }
+          } else if (effIdx == 2u) {
+            // 2: Astral Spindle Migration — undulating opalescent high-altitude sky procession river with gliding Spindles
+            let streamH = 0.44 + 0.11 * sin(ex * 3.1 + phase) + 0.05 * cos(ex * 5.4 - t * 0.16);
+            let alongEnv = 1.0 - smoothstep(0.42, 0.92, abs(ex));
+            let acrossEnv = 1.0 - smoothstep(0.16, 0.82, abs(ez));
+            let dh = (hC - streamH) / (0.17 + 0.05 * sin(ex * 4.2 + phase));
+            let bandEnv = exp(-dh * dh * 2.8);
+            let wakeN = 0.5 + 0.5 * fbm3D(ex * 3.8 - t * 0.12 + phase, dh * 1.9, ez * 2.8, u.worldParams.x ^ 0xA213u, 2);
+            let veilDens = alongEnv * acrossEnv * bandEnv * (0.28 + 0.72 * wakeN) * stepW;
 
-              // Faint vertical crystalline Astral Spindles gliding serenely along the corridor stream
-              if (alongEnv > 0.02 && acrossEnv > 0.02 && bandEnv > 0.05) {
-                let uFlow = ex * 3.4 - t * 0.065 + phase * 2.0;
-                let cellU = floor(uFlow);
-                let fracU = uFlow - cellU - 0.5;
-                let spH = hash2i(i32(cellU), i32(phase * 50.0), u.worldParams.x ^ 0xA571u);
-                if (hashToFloat01(spH) > 0.34) {
-                  let spOffZ = (hashToFloat01(pcg32(spH ^ 0x13u)) - 0.5) * 0.38;
-                  let spOffH = (hashToFloat01(pcg32(spH ^ 0x29u)) - 0.5) * 0.12;
-                  let dEx = fracU * 1.15;
-                  let dEz = (ez - spOffZ) * 3.2;
-                  let dH = (hC - (streamH + spOffH)) * 2.2;
-                  let spD2 = dEx * dEx * 20.0 + dEz * dEz * 14.0 + dH * dH * 3.4;
-                  let spCore = exp(-spD2 * 4.2);
-                  let ringRad = sqrt(dEx * dEx * 14.0 + dEz * dEz * 10.0);
-                  let ringD = abs(dH * 3.6) + abs(ringRad - 0.50) * 3.0;
-                  let spRing = exp(-ringD * ringD * 4.2) * 0.34;
-                  let spCol = mix(vec3<f32>(0.96, 0.78, 0.62), vec3<f32>(0.95, 0.52, 0.90), clamp(ringRad, 0.0, 1.0));
-                  accumEmit = accumEmit + spCol * ((spCore + spRing) * alongEnv * acrossEnv * stepW * dsNorm * (0.42 + 0.65 * nightVis) * (1.0 - distHaze * 0.35));
-                }
-              }
-            } else if (effIdx == 3u) {
-              // 3: Grav-Shear Anomaly — sinuous 3D folded cyan-violet aurora ribbons rooted to a grounded surface rift
-              let zCurve1 = sin(ex * 3.3 + phase + t * 0.11) * 0.34 + cos(ex * 1.8 - t * 0.07) * 0.12;
-              let zCurve2 = cos(ex * 2.7 - phase * 1.3 + t * 0.08) * 0.36 - 0.10;
-              let dz1 = (ez - zCurve1) * 4.2;
-              let dz2 = (ez - zCurve2) * 4.6;
-              let sheet = exp(-dz1 * dz1) + exp(-dz2 * dz2) * 0.65;
+            if (veilDens > 0.002) {
+              let wakeCol = mix(vec3<f32>(0.48, 0.40, 0.94), vec3<f32>(0.88, 0.40, 0.80), clamp(wakeN * 0.85 + 0.15 * sin(ex * 4.0 + phase), 0.0, 1.0));
+              accumEmit = accumEmit + wakeCol * (veilDens * dsNorm * (0.14 + 0.28 * nightVis) * (1.0 - distHaze * 0.45));
+            }
 
-              let rayN = 0.42 + 0.58 * fbm2D(ex * 9.0 + t * 0.22 + phase, hC * 1.4 - t * 0.16, u.worldParams.x ^ 0x3A9Du, 2);
-              let altEnv = smoothstep(0.14, 0.32, hC) * (1.0 - smoothstep(0.56, 0.96, hC));
-              let radEnv = 1.0 - smoothstep(0.38, 0.90, r);
-              let aurDens = sheet * rayN * altEnv * radEnv * stepW;
-
-              // Grounded cyan-teal surface-rift mist & faint ascending shear filaments linking ground to aurora
-              let riftCore = 1.0 - smoothstep(0.16, 0.72, r);
-              let riftGlow = (1.0 - smoothstep(0.0, 0.26, hC)) * riftCore * 0.24 * stepW;
-              let shearLift = (1.0 - smoothstep(0.18, 0.48, hC)) * sheet * rayN * riftCore * 0.22 * stepW;
-
-              if (aurDens > 0.002 || riftGlow > 0.002 || shearLift > 0.002) {
-                let aurCol = mix(vec3<f32>(0.16, 0.88, 0.96), vec3<f32>(0.58, 0.34, 0.98), smoothstep(0.24, 0.84, hC));
-                let riftCol = vec3<f32>(0.24, 0.78, 0.90);
-                accumEmit = accumEmit + (aurCol * (aurDens + shearLift * 0.55) + riftCol * riftGlow) * (dsNorm * (0.16 + 0.34 * nightVis) * (1.0 - distHaze * 0.45));
+            // Faint vertical crystalline Astral Spindles gliding serenely along the corridor stream
+            if (alongEnv > 0.02 && acrossEnv > 0.02 && bandEnv > 0.05) {
+              let uFlow = ex * 3.4 - t * 0.065 + phase * 2.0;
+              let cellU = floor(uFlow);
+              let fracU = uFlow - cellU - 0.5;
+              let spH = hash2i(i32(cellU), i32(phase * 50.0), u.worldParams.x ^ 0xA571u);
+              if (hashToFloat01(spH) > 0.34) {
+                let spOffZ = (hashToFloat01(pcg32(spH ^ 0x13u)) - 0.5) * 0.38;
+                let spOffH = (hashToFloat01(pcg32(spH ^ 0x29u)) - 0.5) * 0.12;
+                let dEx = fracU * 1.15;
+                let dEz = (ez - spOffZ) * 3.2;
+                let dH = (hC - (streamH + spOffH)) * 2.2;
+                let spD2 = dEx * dEx * 20.0 + dEz * dEz * 14.0 + dH * dH * 3.4;
+                let spCore = exp(-spD2 * 4.2);
+                let ringRad = sqrt(dEx * dEx * 14.0 + dEz * dEz * 10.0);
+                let ringD = abs(dH * 3.6) + abs(ringRad - 0.50) * 3.0;
+                let spRing = exp(-ringD * ringD * 4.2) * 0.34;
+                let spCol = mix(vec3<f32>(0.96, 0.78, 0.62), vec3<f32>(0.95, 0.52, 0.90), clamp(ringRad, 0.0, 1.0));
+                accumEmit = accumEmit + spCol * ((spCore + spRing) * alongEnv * acrossEnv * stepW * dsNorm * (0.42 + 0.65 * nightVis) * (1.0 - distHaze * 0.35));
               }
             }
-          }
-        }
+          } else if (effIdx == 3u) {
+            // 3: Grav-Shear Anomaly — sinuous 3D folded cyan-violet aurora ribbons with soft lower shear mist
+            let zCurve1 = sin(ex * 3.3 + phase + t * 0.11) * 0.34 + cos(ex * 1.8 - t * 0.07) * 0.12;
+            let zCurve2 = cos(ex * 2.7 - phase * 1.3 + t * 0.08) * 0.36 - 0.10;
+            let dz1 = (ez - zCurve1) * 4.2;
+            let dz2 = (ez - zCurve2) * 4.6;
+            let sheet = exp(-dz1 * dz1) + exp(-dz2 * dz2) * 0.65;
 
-        // Perspective-foreshortened grounded surface footprint & contact shadow on Y = groundY (only over distant
-        // unrendered surface via skyReveal, so foreground terrain and ocean waves cleanly occlude it with zero seam).
-        if (hasGroundHit && trans > 0.03 && skyReveal > 0.003) {
-          let nearClearG = smoothstep(18.0, 85.0, tGroundHit);
-          let grazeSoft = 0.38 + 0.62 * smoothstep(0.008, 0.065, -viewDir.y);
-          let footW = skyReveal * nearClearG * grazeSoft;
-          if (footW > 0.003) {
-            let gXZ = viewDir.xz * tGroundHit - cXZ;
-            let exG = dot(gXZ, hDir) / rad;
-            let ezG = dot(gXZ, hPerp) * asp / rad;
-            let r2G = exG * exG + ezG * ezG;
-            if (r2G < 0.94) {
-              let rG = sqrt(r2G);
-              let gOuter = 1.0 - smoothstep(0.56, 0.94, rG);
-              let footHaze = smoothstep(700.0, 3400.0, tGroundHit) * 0.58;
+            let rayN = 0.42 + 0.58 * fbm2D(ex * 9.0 + t * 0.22 + phase, hC * 1.4 - t * 0.16, u.worldParams.x ^ 0x3A9Du, 2);
+            let altEnv = smoothstep(0.14, 0.32, hC) * (1.0 - smoothstep(0.56, 0.96, hC));
+            let radEnv = 1.0 - smoothstep(0.38, 0.90, r);
+            let aurDens = sheet * rayN * altEnv * radEnv * stepW;
 
-              if (effIdx == 0u) {
-                // Grounded swirling ochre haboob dust carpet & soft contact shadow on the distant surface
-                let gN = 0.5 + 0.5 * fbm2D(exG * 3.0 + phase - t * 0.05, ezG * 3.0 + t * 0.03, u.worldParams.x ^ 0x5197u, 2);
-                let gMask = (1.0 - smoothstep(0.12, 0.92, rG + (0.5 - gN) * 0.20)) * gOuter;
-                let footA = clamp(gMask * (0.48 + 0.18 * gN) * footW, 0.0, 0.62);
-                let coreShadow = mix(0.74, 1.0, smoothstep(0.15, 0.85, rG));
-                let baseDust = mix(atmSkyCol * 0.58, vec3<f32>(0.42, 0.24, 0.12) * litScale, 0.55 + 0.45 * daylight) * coreShadow;
-                let footCol = mix(baseDust, atmSkyCol, footHaze);
-                accumCol = accumCol + trans * footCol * footA;
-                trans = trans * (1.0 - footA);
-              } else if (effIdx == 4u) {
-                // Soft rain-squall shadow footprint + reflected lightning splash on the surface
-                let gN = 0.5 + 0.5 * fbm2D(exG * 2.8 + phase, ezG * 2.8, u.worldParams.x ^ 0x4A29u, 2);
-                let gMask = (1.0 - smoothstep(0.10, 0.84, rG + (0.5 - gN) * 0.18)) * gOuter;
-                let footA = clamp(gMask * (0.40 + 0.16 * gN) * footW, 0.0, 0.52);
-                var footCol = mix(atmSkyCol * 0.48, vec3<f32>(0.05, 0.06, 0.14), 0.52 + 0.34 * daylight);
-                if (flashPow > 0.02) {
-                  let dxG = exG - fx;
-                  let dzG = ezG - fz;
-                  let splash = exp(-(dxG * dxG + dzG * dzG) * 7.5) * flashPow;
-                  footCol = footCol + vec3<f32>(0.54, 0.68, 1.38) * (splash * 0.85);
-                }
-                footCol = mix(footCol, atmSkyCol, footHaze * 0.86);
-                accumCol = accumCol + trans * footCol * footA;
-                trans = trans * (1.0 - footA);
-                if (pulse > 0.24) {
-                  let dxG = exG - fx;
-                  let dzG = ezG - fz;
-                  let strikePool = exp(-(dxG * dxG + dzG * dzG) * 28.0) * smoothstep(0.24, 0.68, pulse);
-                  accumEmit = accumEmit + vec3<f32>(0.78, 0.88, 1.60) * (strikePool * footW * (1.0 - footHaze * 0.45) * 0.65);
-                }
-              } else if (effIdx == 5u) {
-                // Soft charcoal ash-blanket base & restrained smoldering vent-core glow on the surface
-                let gN = 0.5 + 0.5 * fbm2D(exG * 3.0 + phase, ezG * 3.0, u.worldParams.x ^ 0x7135u, 2);
-                let gMask = (1.0 - smoothstep(0.10, 0.84, rG + (0.5 - gN) * 0.18)) * gOuter;
-                let footA = clamp(gMask * (0.40 + 0.16 * gN) * footW, 0.0, 0.52);
-                var footCol = mix(atmSkyCol * 0.50, vec3<f32>(0.085, 0.08, 0.095), 0.54 + 0.32 * daylight);
-                let ventGlow = exp(-r2G * 5.5) * (0.45 + 0.55 * gN);
-                let emberPulse = 0.88 + 0.12 * sin(t * 1.2 + phase + gN * 4.0);
-                footCol = footCol + vec3<f32>(0.86, 0.24, 0.05) * (ventGlow * (0.24 + 0.24 * nightVis) * emberPulse);
-                footCol = mix(footCol, atmSkyCol, footHaze * 0.86);
-                accumCol = accumCol + trans * footCol * footA;
-                trans = trans * (1.0 - footA);
-              } else if (effIdx == 1u) {
-                // Ground-hugging obsidian-emerald ichor-infested surface slick & pulsing bioluminescent mist carpet
-                let gN = 0.5 + 0.5 * fbm2D(exG * 3.4 + phase, ezG * 3.4, u.worldParams.x ^ 0x2C91u, 2);
-                let gMask = (1.0 - smoothstep(0.14, 0.90, rG + (0.5 - gN) * 0.18)) * gOuter;
-                let footA = clamp(gMask * (0.38 + 0.22 * gN) * footW, 0.0, 0.54);
-                let slickBase = mix(vec3<f32>(0.04, 0.15, 0.10), vec3<f32>(0.11, 0.35, 0.15), gN) * (0.35 + 0.65 * litScale);
-                let bioVein = mix(vec3<f32>(0.08, 0.44, 0.20), vec3<f32>(0.34, 0.78, 0.22), gN * gN);
-                let footCol = mix(slickBase + bioVein * ((0.10 + 0.30 * nightVis) * (0.85 + 0.15 * pulse)), atmSkyCol, footHaze * 0.78);
-                accumCol = accumCol + trans * footCol * footA;
-                accumEmit = accumEmit + bioVein * (gMask * gN * footW * (0.03 + 0.12 * nightVis) * (1.0 - footHaze * 0.62));
-                trans = trans * (1.0 - footA);
-              } else if (effIdx == 3u) {
-                // Subtle cyan-teal gravitational rift shimmer anchoring the aurora on the distant surface
-                let gMask = (1.0 - smoothstep(0.14, 0.74, rG)) * gOuter;
-                let riftCol = vec3<f32>(0.22, 0.78, 0.92);
-                accumEmit = accumEmit + riftCol * (gMask * footW * (0.05 + 0.16 * nightVis) * (1.0 - footHaze * 0.55));
-              }
+            let riftCore = 1.0 - smoothstep(0.16, 0.72, r);
+            let riftGlow = (1.0 - smoothstep(0.0, 0.26, hC)) * baseMistSoft * riftCore * 0.20 * stepW;
+            let shearLift = (1.0 - smoothstep(0.18, 0.48, hC)) * baseMistSoft * sheet * rayN * riftCore * 0.22 * stepW;
+
+            if (aurDens > 0.002 || riftGlow > 0.002 || shearLift > 0.002) {
+              let aurCol = mix(vec3<f32>(0.16, 0.88, 0.96), vec3<f32>(0.58, 0.34, 0.98), smoothstep(0.24, 0.84, hC));
+              let riftCol = vec3<f32>(0.24, 0.78, 0.90);
+              accumEmit = accumEmit + (aurCol * (aurDens + shearLift * 0.55) + riftCol * riftGlow) * (dsNorm * (0.16 + 0.34 * nightVis) * (1.0 - distHaze * 0.45));
             }
           }
         }

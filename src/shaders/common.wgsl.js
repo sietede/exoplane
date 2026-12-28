@@ -418,14 +418,16 @@ fn packBiomeInfo(b0: u32, b1: u32, w0: f32, caveFactor: f32) -> u32 {
 // ---------------- Atmospheric Sky-Matched Fog Helpers ----------------
 
 fn evalSkyBackdrop(dir: vec3<f32>, u: GlobalUniforms, cel: CelestialUniforms) -> vec3<f32> {
-  let h = clamp(dir.y, -0.25, 1.0);
-  let horizonCurve = pow(max(1e-5, 1.0 - clamp(h, 0.0, 1.0)), 3.2);
+  // C-infinity smooth elevation knee across dir.y = 0 so the sky transitions seamlessly into
+  // luminous atmospheric mist with zero sharp sea-horizon line or flat dark water-like plane.
+  let softH = 0.5 * (dir.y + sqrt(dir.y * dir.y + 0.0064));
+  let hPos = clamp(softH, 0.0, 1.0);
+  let horizonCurve = pow(max(1e-5, 1.0 - hPos), 3.0);
   var baseSky = mix(u.skyZenith.rgb, u.skyHorizon.rgb, horizonCurve);
   if (dir.y < 0.0) {
-    let subH = -dir.y;
-    let groundHaze = mix(u.fogColor.rgb * 0.76, u.ambientGround.rgb * 0.82 + u.fogColor.rgb * 0.22, 0.34);
-    let surfDrop = smoothstep(0.0, 0.055, subH) * 0.48 + smoothstep(0.025, 0.25, subH) * 0.52;
-    baseSky = mix(u.skyHorizon.rgb, groundHaze, surfDrop);
+    let deepMist = smoothstep(0.10, 0.78, -dir.y);
+    let lowerMist = mix(u.skyHorizon.rgb, u.fogColor.rgb, 0.25);
+    baseSky = mix(baseSky, lowerMist, deepMist * 0.42);
   }
   let dustEnv = u.effectSkyAndPost.w * (1.0 - u.skyZenith.w * 0.85);
   let twilight = cel.env.y;
@@ -498,15 +500,14 @@ fn applyAerialFog(
   let fogAmt = clamp(max(max(aerialHaze, dustExt), dissolve), 0.0, 1.0);
 
   // Use cohesive biome fogColor across the vista so mountains stay opaque silhouettes,
-  // transitioning to exact skyBackdrop only inside the outer horizon dissolve rim.
+  // gently brightening into exact skyBackdrop mist before the outer horizon dissolve rim.
   let skyBackdrop = evalSkyBackdrop(viewDir, u, cel);
   let sunDot = max(1e-5, dot(viewDir, normalize(u.sunDir.xyz)));
   let mie = pow(sunDot, 5.0) * 0.50 + pow(sunDot, 24.0) * 0.40 * (1.0 - dustEnv * 0.72);
   let baseFogCol = mix(u.fogColor.rgb, mix(u.fogColor.rgb, u.skyHorizon.rgb, 0.24 + 0.22 * dustBillow), dustEnv * 0.82);
   let nearFogColor = baseFogCol + u.sunTint.rgb * mie * (0.36 - dustEnv * 0.14) * (1.0 - u.skyZenith.w * 0.8);
-  let dissolveStart = mix(fogStart, fogEnd, 0.72);
-  let skyMatchStart = max(0.0, dissolveStart - 16.0);
-  let skyMatchEnd = max(skyMatchStart + 1.0, fogEnd * 0.97);
+  let skyMatchStart = mix(fogStart, fogEnd, 0.48);
+  let skyMatchEnd = max(skyMatchStart + 1.0, fogEnd * 0.96);
   let skyMatchT = smoothstep(skyMatchStart, skyMatchEnd, dist);
   let finalFogColor = mix(nearFogColor, skyBackdrop, skyMatchT);
 
