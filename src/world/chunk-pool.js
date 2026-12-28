@@ -665,8 +665,12 @@ export class ChunkPool {
           visibleFade.push(item);
         }
         instVisible.push(item);
-      } else if (sphereInFrustum(cx, cy, cz, 84.0, frustumPlanes)) {
-        // Wider 84 m sphere keeps elevated & orbiting creatures visible even after their parent ground chunk passes below/behind camera
+      } else if (
+        sphereInFrustum(cx, cy, cz, 96.0, frustumPlanes) ||
+        (shadowFrustumPlanes && sphereInFrustum(cx, cy, cz, 96.0, shadowFrustumPlanes))
+      ) {
+        // Wider 96 m sphere keeps elevated & orbiting creatures/shards visible even after their parent ground
+        // chunk passes below/behind camera, and keeps off-camera shadow casters active inside the shadow frustum
         instVisible.push({ ...entry, ox, oy, oz });
       }
     }

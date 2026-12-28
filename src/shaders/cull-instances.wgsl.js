@@ -59,6 +59,18 @@ fn inFrustum(pos: vec3<f32>, radius: f32) -> bool {
   return true;
 }
 
+fn inShadowFrustum(pos: vec3<f32>, radius: f32) -> bool {
+  let sc = u.shadowViewProj * vec4<f32>(pos, 1.0);
+  // Exact world-to-NDC scales from the orthographic shadow matrix row lengths
+  let sx = length(vec3<f32>(u.shadowViewProj[0].x, u.shadowViewProj[1].x, u.shadowViewProj[2].x));
+  let sy = length(vec3<f32>(u.shadowViewProj[0].y, u.shadowViewProj[1].y, u.shadowViewProj[2].y));
+  let sz = length(vec3<f32>(u.shadowViewProj[0].z, u.shadowViewProj[1].z, u.shadowViewProj[2].z));
+  let padX = radius * sx;
+  let padY = radius * sy;
+  let padZ = radius * sz;
+  return abs(sc.x) <= 1.0 + padX && abs(sc.y) <= 1.0 + padY && sc.z >= -padZ && sc.z <= 1.0 + padZ;
+}
+
 @compute @workgroup_size(64)
 fn cullChunkInstances(@builtin(global_invocation_id) gid: vec3<u32>) {
   let chunkIdx = gid.y;
@@ -86,6 +98,7 @@ fn cullChunkInstances(@builtin(global_invocation_id) gid: vec3<u32>) {
   let distSq = dot(toCam, toCam);
   let packedMeta = bitcast<u32>(inst.rotAndMeta.w);
   let meshId = packedMeta & 0xFFu;
+  let animMode = (packedMeta >> 8u) & 0xFFu;
   let orbitR = f32((packedMeta >> 16u) & 0xFFu);
   if (meshId >= cull.meshCount) {
     return;
@@ -95,11 +108,12 @@ fn cullChunkInstances(@builtin(global_invocation_id) gid: vec3<u32>) {
     return;
   }
 
-  // Frustum cull (generous shadow-caster & orbit margin so creatures never pop out near screen edges)
-  let shadowRange = u.fogParams.w + 16.0;
-  let shadowPad = select(0.0, 38.0, u.fogColor.w > 0.5 && distSq < shadowRange * shadowRange);
-  let boundR = inst.posScale.w * 5.0 + orbitR + 10.0 + shadowPad;
-  if (!inFrustum(relPos, boundR)) {
+  // Dual frustum cull: retain instances visible in the camera frustum OR shadow-casting instances inside
+  // the orthographic directional shadow box (prevents elevated Grav-Shear shards & overhead flora/creatures
+  // from dropping their shadows right under the player's feet as they pass above/behind the camera).
+  let boundR = inst.posScale.w * 5.0 + orbitR + 10.0;
+  let castsShadow = u.fogColor.w > 0.5 && animMode != 5u && animMode != 11u && animMode != 13u;
+  if (!inFrustum(relPos, boundR) && !(castsShadow && inShadowFrustum(relPos, boundR))) {
     return;
   }
 
@@ -191,18 +205,18 @@ fn appendDynamic(@builtin(global_invocation_id) gid: vec3<u32>) {
   let inst = dynamicInstances[idx];
   let packedMeta = bitcast<u32>(inst.rotAndMeta.w);
   let meshId = packedMeta & 0xFFu;
+  let animMode = (packedMeta >> 8u) & 0xFFu;
   if (meshId >= cull.meshCount) {
     return;
   }
   let relPos = inst.posScale.xyz;
   let toCam = relPos - u.cameraLocal.xyz;
-  let distSq = dot(toCam, toCam);
   let hDist = length(toCam.xz);
   let planetDrop = evalPlanetDrop(hDist, u.fogParams.y);
   let cullPos = vec3<f32>(relPos.x, relPos.y - planetDrop, relPos.z);
-  let shadowRange = u.fogParams.w + 24.0;
-  let shadowPad = select(0.0, 42.0, u.fogColor.w > 0.5 && distSq < shadowRange * shadowRange);
-  if (!inFrustum(cullPos, inst.posScale.w * 18.0 + 10.0 + shadowPad)) {
+  let boundR = inst.posScale.w * 18.0 + 10.0;
+  let castsShadow = u.fogColor.w > 0.5 && animMode != 5u && animMode != 11u && animMode != 13u && !(animMode == 15u && inst.colorGlow.w > 3.8);
+  if (!inFrustum(cullPos, boundR) && !(castsShadow && inShadowFrustum(cullPos, boundR))) {
     return;
   }
   if (atomicLoad(&meshIndirect[meshId].instanceCount) >= MAX_VISIBLE_PER_MESH) {
