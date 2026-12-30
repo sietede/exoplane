@@ -246,7 +246,8 @@ fn fs_mesh(in: MeshVSOut, @builtin(front_facing) isFront: bool) -> @location(0) 
   let fillWrap = max(0.0, (dot(nrm, fillDir) + 0.35) / 1.35);
   let backlit = pow(max(1e-5, dot(viewDir, sunDir)), 3.2) * 0.34;
 
-  let halfVec = normalize(sunDir - viewDir);
+  let hvRaw = sunDir - viewDir;
+  let halfVec = hvRaw / max(length(hvRaw), 1e-4);
   let spec = pow(max(1e-5, dot(nrm, halfVec)), 44.0) * 0.58 * mix(1.0, 0.32, night);
 
   let objColor = u.objectColor.rgb;
@@ -505,6 +506,15 @@ void main() {
     } else {
       p.y += bob * 0.72;
     }
+  } else if (uAnimMode == 15) {
+    if (aw > 0.02) {
+      float snapT = floor(t * 24.0);
+      float jx = sin(snapT * 19.7 + p.y * 3.8) * 0.14 * aw;
+      float jz = cos(snapT * 23.3 + p.y * 4.3) * 0.14 * aw;
+      float arcW = 0.80 + 0.36 * abs(sin(snapT * 11.3));
+      p.x = p.x * arcW + jx;
+      p.z = p.z * arcW + jz;
+    }
   }
   float rootShade = clamp(abs(aPos.y) * 0.55 + 0.28, 0.22, 1.0);
   vWorldPos = p;
@@ -541,7 +551,8 @@ void main() {
   float fillWrap = max(0.0, (dot(nrm, fillDir) + 0.35) / 1.35);
   float backlit = pow(max(1e-5, dot(viewDir, sunDir)), 3.2) * 0.34;
 
-  vec3 halfVec = normalize(sunDir - viewDir);
+  vec3 hvRaw = sunDir - viewDir;
+  vec3 halfVec = hvRaw / max(length(hvRaw), 1e-4);
   float spec = pow(max(1e-5, dot(nrm, halfVec)), 44.0) * 0.58 * mix(1.0, 0.32, uNight);
 
   float fresnel = pow(max(1e-5, 1.0 - abs(dot(nrm, -viewDir))), 2.8);

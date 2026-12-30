@@ -1245,6 +1245,13 @@ class AlienWorldApp {
 
     exploreBtn.addEventListener('click', () => {
       applySeed(seedInput.value, { syncUrl: true });
+      if (coordXInput && coordZInput) {
+        const xRaw = coordXInput.value.trim();
+        const zRaw = coordZInput.value.trim();
+        if (xRaw !== this._syncedCoordX || zRaw !== this._syncedCoordZ) {
+          if (!applyCoords({ syncUrl: true })) return;
+        }
+      }
       if (!this.audio.muted) {
         this.audio.start();
       }

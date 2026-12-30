@@ -498,7 +498,7 @@ fn shadeTerrain(in: VSOut, relPos: vec3<f32>, toCam: vec3<f32>, dist: f32) -> ve
   var directLight = u.sunTint.rgb * (ndl * 2.45 * sunVis);
 
   // Specular mineral glints on crystalline / wet / ichor-coated cliff facets
-  let halfVec = normalize(sunDir - viewDir);
+  let halfVec = safeNormalize(sunDir - viewDir);
   let specPow = mix(96.0, 18.0, effRoughness);
   let specAmt = pow(max(1e-5, dot(bumpN, halfVec)), specPow) * (1.0 - effRoughness * 0.82) * 0.85;
   var specLight = u.sunTint.rgb * specAmt * sunVis;
@@ -514,7 +514,7 @@ fn shadeTerrain(in: VSOut, relPos: vec3<f32>, toCam: vec3<f32>, dist: f32) -> ve
         let sCol = cel.suns[si].colorAndPower.rgb * sVis;
         let sNdl = max(0.0, dot(bumpN, sDir));
         directLight = directLight + sCol * (sNdl * 1.95 * caveSunMask);
-        let sHalf = normalize(sDir - viewDir);
+        let sHalf = safeNormalize(sDir - viewDir);
         let sSpec = pow(max(1e-5, dot(bumpN, sHalf)), specPow) * (1.0 - effRoughness * 0.82) * 0.45;
         specLight = specLight + sCol * sSpec * caveSunMask;
       }
@@ -545,7 +545,7 @@ fn shadeTerrain(in: VSOut, relPos: vec3<f32>, toCam: vec3<f32>, dist: f32) -> ve
     let sNdl = max(0.0, dot(bumpN, sDir));
     let strikeCol = vec3<f32>(0.85, 0.98, 1.80) * (flash * sAtten * caveSunMask);
     directLight = directLight + strikeCol * (sNdl * 3.8 + 0.55);
-    let sHalf = normalize(sDir - viewDir);
+    let sHalf = safeNormalize(sDir - viewDir);
     let sSpec = pow(max(1e-5, dot(bumpN, sHalf)), specPow) * (1.0 - effRoughness * 0.80) * 1.45;
     specLight = specLight + strikeCol * sSpec;
   }
@@ -567,8 +567,8 @@ fn shadeTerrain(in: VSOut, relPos: vec3<f32>, toCam: vec3<f32>, dist: f32) -> ve
   let caveGate = smoothstep(0.45, 0.90, cave);
   var emissive = effEmissive;
   if (caveGate > 0.005) {
-    let nFleck = max(0.0, noise3D(matPos.x * 0.42, matPos.y * 0.42, matPos.z * 0.42, 7717u));
-    let fleck = pow(nFleck, 4.5);
+    let nFleck = max(1e-5, noise3D(matPos.x * 0.42, matPos.y * 0.42, matPos.z * 0.42, 7717u));
+    let fleck = pow(max(1e-5, nFleck), 4.5);
     let patchMask = smoothstep(0.10, 0.55, noise3D(matPos.x * 0.055, matPos.y * 0.065, matPos.z * 0.055, 3191u));
     let pulse = 0.84 + 0.16 * sin(u.cameraLocal.w * 1.2 + matPos.x * 0.06 + matPos.z * 0.06);
     emissive = emissive + emissiveColor * (fleck * patchMask * caveGate * emissiveStr * 1.35 * pulse);
@@ -580,7 +580,7 @@ fn shadeTerrain(in: VSOut, relPos: vec3<f32>, toCam: vec3<f32>, dist: f32) -> ve
     let t = u.cameraLocal.w;
     let c1 = sin(matPos.x * 0.52 + t * 1.35 + sin(matPos.z * 0.44 - t * 0.95) * 1.6);
     let c2 = sin(matPos.z * 0.58 - t * 1.15 + sin(matPos.x * 0.48 + t * 1.05) * 1.5);
-    let caustic = pow(clamp(0.5 + 0.5 * (c1 * c2), 0.0, 1.0), 4.2);
+    let caustic = pow(clamp(0.5 + 0.5 * (c1 * c2), 1e-5, 1.0), 4.2);
     directLight = directLight + u.sunTint.rgb * (caustic * depthAtten * max(0.2, bumpN.y) * 1.65 * sunVis);
 
     let reefPatch = smoothstep(0.18, 0.68, noise3D(matPos.x * 0.09, matPos.y * 0.12, matPos.z * 0.09, 4903u));

@@ -7623,6 +7623,15 @@ fn unpackNormalOct(packed: u32) -> vec3<f32> {
   return normalize(n);
 }
 
+// Guarded vector normalization that never emits NaN when inputs cancel (e.g. sunDir - viewDir == 0)
+fn safeNormalize(v: vec3<f32>) -> vec3<f32> {
+  let lenSq = dot(v, v);
+  if (lenSq > 1e-10) {
+    return v * inverseSqrt(lenSq);
+  }
+  return vec3<f32>(0.0, 1.0, 0.0);
+}
+
 fn packBiomeIds(bl: BiomeBlend) -> u32 {
   return (bl.b0 & 0xFFu) | ((bl.b1 & 0xFFu) << 8u) | ((bl.b2 & 0xFFu) << 16u) | ((bl.b3 & 0xFFu) << 24u);
 }
@@ -7839,7 +7848,7 @@ fn evalBiomeBlend(wx: f32, wz: f32, seed: u32, biomeCount: u32) -> BiomeBlend {
 
       let sx = (f32(cx) + 0.15 + 0.70 * hashToFloat01(hA)) * cellSize;
       let sz = (f32(cz) + 0.15 + 0.70 * hashToFloat01(hB)) * cellSize;
-      let rr = pow(hashToFloat01(hR), 1.35) * 0.58 * cellSize;
+      let rr = pow(max(1e-5, hashToFloat01(hR)), 1.35) * 0.58 * cellSize;
 
       let ddx = px - sx;
       let ddz = pz - sz;
@@ -10890,7 +10899,7 @@ fn fs_far(in: FarVSOut) -> @location(0) vec4<f32> {
     let macroShadow = mix(0.84, 0.72, smoothstep(450.0, 2600.0, dist)) * (0.65 + 0.35 * smoothstep(0.02, 0.36, ndl));
     var directLight = u.sunTint.rgb * (ndl * 2.15 * macroShadow);
 
-    let halfVec = normalize(sunDir - viewDir);
+    let halfVec = safeNormalize(sunDir - viewDir);
     let specPow = mix(64.0, 14.0, rough);
     let specAmt = pow(max(1e-5, dot(nrm, halfVec)), specPow) * (1.0 - rough * 0.84) * 0.42 * macroShadow;
     var specLight = u.sunTint.rgb * specAmt;
@@ -10962,7 +10971,7 @@ fn fs_far(in: FarVSOut) -> @location(0) vec4<f32> {
 
     if (u.sunDir.w > 0.005) {
       let sunDir = normalize(u.sunDir.xyz);
-      let hVec = normalize(sunDir - viewDir);
+      let hVec = safeNormalize(sunDir - viewDir);
       let ndh = max(1e-5, dot(wNrm, hVec));
       let glint = pow(ndh, 240.0) * 2.2 + pow(ndh, 64.0) * 0.18;
       oceanCol = oceanCol + u.sunTint.rgb * (glint * smoothstep(-0.02, 0.08, sunDir.y));
@@ -13129,7 +13138,7 @@ fn shadeTerrain(in: VSOut, relPos: vec3<f32>, toCam: vec3<f32>, dist: f32) -> ve
   var directLight = u.sunTint.rgb * (ndl * 2.45 * sunVis);
 
   // Specular mineral glints on crystalline / wet / ichor-coated cliff facets
-  let halfVec = normalize(sunDir - viewDir);
+  let halfVec = safeNormalize(sunDir - viewDir);
   let specPow = mix(96.0, 18.0, effRoughness);
   let specAmt = pow(max(1e-5, dot(bumpN, halfVec)), specPow) * (1.0 - effRoughness * 0.82) * 0.85;
   var specLight = u.sunTint.rgb * specAmt * sunVis;
@@ -13145,7 +13154,7 @@ fn shadeTerrain(in: VSOut, relPos: vec3<f32>, toCam: vec3<f32>, dist: f32) -> ve
         let sCol = cel.suns[si].colorAndPower.rgb * sVis;
         let sNdl = max(0.0, dot(bumpN, sDir));
         directLight = directLight + sCol * (sNdl * 1.95 * caveSunMask);
-        let sHalf = normalize(sDir - viewDir);
+        let sHalf = safeNormalize(sDir - viewDir);
         let sSpec = pow(max(1e-5, dot(bumpN, sHalf)), specPow) * (1.0 - effRoughness * 0.82) * 0.45;
         specLight = specLight + sCol * sSpec * caveSunMask;
       }
@@ -13176,7 +13185,7 @@ fn shadeTerrain(in: VSOut, relPos: vec3<f32>, toCam: vec3<f32>, dist: f32) -> ve
     let sNdl = max(0.0, dot(bumpN, sDir));
     let strikeCol = vec3<f32>(0.85, 0.98, 1.80) * (flash * sAtten * caveSunMask);
     directLight = directLight + strikeCol * (sNdl * 3.8 + 0.55);
-    let sHalf = normalize(sDir - viewDir);
+    let sHalf = safeNormalize(sDir - viewDir);
     let sSpec = pow(max(1e-5, dot(bumpN, sHalf)), specPow) * (1.0 - effRoughness * 0.80) * 1.45;
     specLight = specLight + strikeCol * sSpec;
   }
@@ -13198,8 +13207,8 @@ fn shadeTerrain(in: VSOut, relPos: vec3<f32>, toCam: vec3<f32>, dist: f32) -> ve
   let caveGate = smoothstep(0.45, 0.90, cave);
   var emissive = effEmissive;
   if (caveGate > 0.005) {
-    let nFleck = max(0.0, noise3D(matPos.x * 0.42, matPos.y * 0.42, matPos.z * 0.42, 7717u));
-    let fleck = pow(nFleck, 4.5);
+    let nFleck = max(1e-5, noise3D(matPos.x * 0.42, matPos.y * 0.42, matPos.z * 0.42, 7717u));
+    let fleck = pow(max(1e-5, nFleck), 4.5);
     let patchMask = smoothstep(0.10, 0.55, noise3D(matPos.x * 0.055, matPos.y * 0.065, matPos.z * 0.055, 3191u));
     let pulse = 0.84 + 0.16 * sin(u.cameraLocal.w * 1.2 + matPos.x * 0.06 + matPos.z * 0.06);
     emissive = emissive + emissiveColor * (fleck * patchMask * caveGate * emissiveStr * 1.35 * pulse);
@@ -13211,7 +13220,7 @@ fn shadeTerrain(in: VSOut, relPos: vec3<f32>, toCam: vec3<f32>, dist: f32) -> ve
     let t = u.cameraLocal.w;
     let c1 = sin(matPos.x * 0.52 + t * 1.35 + sin(matPos.z * 0.44 - t * 0.95) * 1.6);
     let c2 = sin(matPos.z * 0.58 - t * 1.15 + sin(matPos.x * 0.48 + t * 1.05) * 1.5);
-    let caustic = pow(clamp(0.5 + 0.5 * (c1 * c2), 0.0, 1.0), 4.2);
+    let caustic = pow(clamp(0.5 + 0.5 * (c1 * c2), 1e-5, 1.0), 4.2);
     directLight = directLight + u.sunTint.rgb * (caustic * depthAtten * max(0.2, bumpN.y) * 1.65 * sunVis);
 
     let reefPatch = smoothstep(0.18, 0.68, noise3D(matPos.x * 0.09, matPos.y * 0.12, matPos.z * 0.09, 4903u));
@@ -13710,7 +13719,7 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
   var spec: f32 = 0.0;
   if (shadow > 0.005) {
     backlit = pow(max(1e-5, dot(viewDir, sunDir)), 3.2) * 0.34;
-    let halfVec = normalize(sunDir - viewDir);
+    let halfVec = safeNormalize(sunDir - viewDir);
     spec = pow(max(1e-5, dot(nrm, halfVec)), 44.0) * 0.58 * shadow;
   }
 
@@ -14671,7 +14680,7 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
             }
 
             let sunFacing = dot(pn, sDir);
-            let sphereShade = 0.28 + 0.72 * pow(max(0.0, sunFacing), 0.72);
+            let sphereShade = 0.28 + 0.72 * pow(max(1e-5, sunFacing), 0.72);
             let lit = smoothstep(-0.06, 0.24, sunFacing) * sphereShade * planetRingShadow;
             let fres = pow(max(1e-5, 1.0 - max(0.0, dot(pn, -dir))), rimPower);
             let rim = fres * smoothstep(-0.08, 0.42, sunFacing) * rimStrength;
@@ -14842,7 +14851,7 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
   // Ethereal vertical aurora curtains high in the sky during Grav-Shear Anomalies
   let auroraStr = u.effectSkyAndPost.y;
   if (auroraStr > 0.01 && dir.y > 0.05) {
-    let az = atan2(dir.z, dir.x);
+    let az = atan2(dir.z, select(dir.x, 1e-6, abs(dir.x) < 1e-6 && abs(dir.z) < 1e-6));
     let waveA = sin(az * 5.0 + u.cameraLocal.w * 0.28 + sin(az * 2.0 - u.cameraLocal.w * 0.17) * 1.4);
     let ribbon = smoothstep(0.22, 0.92, waveA * 0.5 + 0.5);
     let rays = 0.55 + 0.45 * sin(az * 28.0 + u.cameraLocal.w * 1.1 + dir.y * 6.0);
@@ -15805,7 +15814,7 @@ fn fs_water(in: WaterVSOut) -> @location(0) vec4<f32> {
   var waterCol = mix(fallbackWater, seabedColor * transmittance + bodyCol * (1.0 - transmittance), underwaterVis) + sss;
 
   // Fresnel sky dome reflection + crisp GGX specular sun & moon glitter tracks
-  let fresnel = clamp(0.025 + 0.975 * pow(1.0 - ndv, 4.6), 0.025, 0.96);
+  let fresnel = clamp(0.025 + 0.975 * pow(max(1e-5, 1.0 - ndv), 4.6), 0.025, 0.96);
   let reflectDir = reflect(viewDir, nrm);
   let clampedRefl = normalize(vec3<f32>(reflectDir.x, max(0.015, reflectDir.y), reflectDir.z));
   var skyRefl = evalSkyBackdrop(clampedRefl, u, cel);
@@ -15816,7 +15825,7 @@ fn fs_water(in: WaterVSOut) -> @location(0) vec4<f32> {
   // Dominant shadowed directional specular glint (sun by day, moon by night)
   var specAccum = vec3<f32>(0.0);
   if (u.sunDir.w > 0.005) {
-    let hVec = normalize(sunDir - viewDir);
+    let hVec = safeNormalize(sunDir - viewDir);
     let ndh = max(1e-5, dot(nrm, hVec));
     let tightGlint = pow(ndh, 480.0) * 4.2;
     let broadGlint = pow(ndh, 96.0) * 0.20;
@@ -15831,7 +15840,7 @@ fn fs_water(in: WaterVSOut) -> @location(0) vec4<f32> {
       let sDir = normalize(cel.suns[si].dirAndRadius.xyz);
       let sVis = smoothstep(-0.02, 0.08, sDir.y) * cel.suns[si].colorAndPower.w;
       if (sVis > 0.005) {
-        let sh = normalize(sDir - viewDir);
+        let sh = safeNormalize(sDir - viewDir);
         let ndh = max(1e-5, dot(nrm, sh));
         specAccum = specAccum + cel.suns[si].colorAndPower.rgb * ((pow(ndh, 360.0) * 3.0 + pow(ndh, 80.0) * 0.16) * sVis);
       }
@@ -15844,7 +15853,7 @@ fn fs_water(in: WaterVSOut) -> @location(0) vec4<f32> {
       let mCol = cel.moons[mi].lightAndPhase.rgb;
       if (mCol.r + mCol.g + mCol.b > 0.005) {
         let mDir = normalize(cel.moons[mi].dirAndRadius.xyz);
-        let mh = normalize(mDir - viewDir);
+        let mh = safeNormalize(mDir - viewDir);
         let ndh = max(1e-5, dot(nrm, mh));
         specAccum = specAccum + mCol * (pow(ndh, 240.0) * 2.5 + pow(ndh, 52.0) * 0.20);
       }
@@ -15854,8 +15863,8 @@ fn fs_water(in: WaterVSOut) -> @location(0) vec4<f32> {
     let toStrike = u.effectElectric.xyz - in.relPos;
     let sDistSq = dot(toStrike, toStrike);
     let sAtten = 1.0 / (1.0 + sDistSq * 0.00035);
-    let sDir = normalize(toStrike + vec3<f32>(0.0, 24.0, 0.0));
-    let sh = normalize(sDir - viewDir);
+    let sDir = safeNormalize(toStrike + vec3<f32>(0.0, 24.0, 0.0));
+    let sh = safeNormalize(sDir - viewDir);
     let ndh = max(1e-5, dot(nrm, sh));
     let strikeGlint = pow(ndh, 120.0) * 3.2 + pow(ndh, 24.0) * 0.35;
     specAccum = specAccum + vec3<f32>(0.78, 0.90, 1.65) * (u.effectWindAndFlash.w * sAtten * (strikeGlint + 0.22));
@@ -15882,7 +15891,7 @@ fn fs_water(in: WaterVSOut) -> @location(0) vec4<f32> {
     let bioSparkle = smoothstep(0.30, 0.78, noise2D(in.waveXZ.x * 0.45 - t * 0.35, in.waveXZ.y * 0.45 + t * 0.28, 3541u));
     let bioTime = 0.22 + nightVis * 1.15 + cel.env.y * 0.45;
     let bioShore = foamMask * (0.45 + 0.55 * bioPatch) * 0.65;
-    let bioCrest = pow(in.waveCrest, 2.2) * bioPatch * (0.35 + 0.65 * bioSparkle) * 0.38;
+    let bioCrest = pow(max(1e-5, in.waveCrest), 2.2) * bioPatch * (0.35 + 0.65 * bioSparkle) * 0.38;
     let bioCol = vec3<f32>(0.08, 0.88, 1.00);
     waterCol = waterCol + bioCol * ((bioShore + bioCrest) * bioTime * bioDistFade);
   }
@@ -17114,6 +17123,13 @@ class AlienWorldApp {
 
     exploreBtn.addEventListener('click', () => {
       applySeed(seedInput.value, { syncUrl: true });
+      if (coordXInput && coordZInput) {
+        const xRaw = coordXInput.value.trim();
+        const zRaw = coordZInput.value.trim();
+        if (xRaw !== this._syncedCoordX || zRaw !== this._syncedCoordZ) {
+          if (!applyCoords({ syncUrl: true })) return;
+        }
+      }
       if (!this.audio.muted) {
         this.audio.start();
       }

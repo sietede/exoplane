@@ -341,7 +341,7 @@ fn fs_far(in: FarVSOut) -> @location(0) vec4<f32> {
     let macroShadow = mix(0.84, 0.72, smoothstep(450.0, 2600.0, dist)) * (0.65 + 0.35 * smoothstep(0.02, 0.36, ndl));
     var directLight = u.sunTint.rgb * (ndl * 2.15 * macroShadow);
 
-    let halfVec = normalize(sunDir - viewDir);
+    let halfVec = safeNormalize(sunDir - viewDir);
     let specPow = mix(64.0, 14.0, rough);
     let specAmt = pow(max(1e-5, dot(nrm, halfVec)), specPow) * (1.0 - rough * 0.84) * 0.42 * macroShadow;
     var specLight = u.sunTint.rgb * specAmt;
@@ -413,7 +413,7 @@ fn fs_far(in: FarVSOut) -> @location(0) vec4<f32> {
 
     if (u.sunDir.w > 0.005) {
       let sunDir = normalize(u.sunDir.xyz);
-      let hVec = normalize(sunDir - viewDir);
+      let hVec = safeNormalize(sunDir - viewDir);
       let ndh = max(1e-5, dot(wNrm, hVec));
       let glint = pow(ndh, 240.0) * 2.2 + pow(ndh, 64.0) * 0.18;
       oceanCol = oceanCol + u.sunTint.rgb * (glint * smoothstep(-0.02, 0.08, sunDir.y));

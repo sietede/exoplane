@@ -602,7 +602,7 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
             }
 
             let sunFacing = dot(pn, sDir);
-            let sphereShade = 0.28 + 0.72 * pow(max(0.0, sunFacing), 0.72);
+            let sphereShade = 0.28 + 0.72 * pow(max(1e-5, sunFacing), 0.72);
             let lit = smoothstep(-0.06, 0.24, sunFacing) * sphereShade * planetRingShadow;
             let fres = pow(max(1e-5, 1.0 - max(0.0, dot(pn, -dir))), rimPower);
             let rim = fres * smoothstep(-0.08, 0.42, sunFacing) * rimStrength;
@@ -773,7 +773,7 @@ fn fs_sky(in: SkyVSOut) -> @location(0) vec4<f32> {
   // Ethereal vertical aurora curtains high in the sky during Grav-Shear Anomalies
   let auroraStr = u.effectSkyAndPost.y;
   if (auroraStr > 0.01 && dir.y > 0.05) {
-    let az = atan2(dir.z, dir.x);
+    let az = atan2(dir.z, select(dir.x, 1e-6, abs(dir.x) < 1e-6 && abs(dir.z) < 1e-6));
     let waveA = sin(az * 5.0 + u.cameraLocal.w * 0.28 + sin(az * 2.0 - u.cameraLocal.w * 0.17) * 1.4);
     let ribbon = smoothstep(0.22, 0.92, waveA * 0.5 + 0.5);
     let rays = 0.55 + 0.45 * sin(az * 28.0 + u.cameraLocal.w * 1.1 + dir.y * 6.0);

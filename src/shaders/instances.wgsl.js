@@ -421,7 +421,7 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
   var spec: f32 = 0.0;
   if (shadow > 0.005) {
     backlit = pow(max(1e-5, dot(viewDir, sunDir)), 3.2) * 0.34;
-    let halfVec = normalize(sunDir - viewDir);
+    let halfVec = safeNormalize(sunDir - viewDir);
     spec = pow(max(1e-5, dot(nrm, halfVec)), 44.0) * 0.58 * shadow;
   }
 

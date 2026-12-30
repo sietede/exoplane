@@ -440,6 +440,15 @@ fn unpackNormalOct(packed: u32) -> vec3<f32> {
   return normalize(n);
 }
 
+// Guarded vector normalization that never emits NaN when inputs cancel (e.g. sunDir - viewDir == 0)
+fn safeNormalize(v: vec3<f32>) -> vec3<f32> {
+  let lenSq = dot(v, v);
+  if (lenSq > 1e-10) {
+    return v * inverseSqrt(lenSq);
+  }
+  return vec3<f32>(0.0, 1.0, 0.0);
+}
+
 fn packBiomeIds(bl: BiomeBlend) -> u32 {
   return (bl.b0 & 0xFFu) | ((bl.b1 & 0xFFu) << 8u) | ((bl.b2 & 0xFFu) << 16u) | ((bl.b3 & 0xFFu) << 24u);
 }
@@ -656,7 +665,7 @@ fn evalBiomeBlend(wx: f32, wz: f32, seed: u32, biomeCount: u32) -> BiomeBlend {
 
       let sx = (f32(cx) + 0.15 + 0.70 * hashToFloat01(hA)) * cellSize;
       let sz = (f32(cz) + 0.15 + 0.70 * hashToFloat01(hB)) * cellSize;
-      let rr = pow(hashToFloat01(hR), 1.35) * 0.58 * cellSize;
+      let rr = pow(max(1e-5, hashToFloat01(hR)), 1.35) * 0.58 * cellSize;
 
       let ddx = px - sx;
       let ddz = pz - sz;

@@ -267,7 +267,7 @@ fn fs_water(in: WaterVSOut) -> @location(0) vec4<f32> {
   var waterCol = mix(fallbackWater, seabedColor * transmittance + bodyCol * (1.0 - transmittance), underwaterVis) + sss;
 
   // Fresnel sky dome reflection + crisp GGX specular sun & moon glitter tracks
-  let fresnel = clamp(0.025 + 0.975 * pow(1.0 - ndv, 4.6), 0.025, 0.96);
+  let fresnel = clamp(0.025 + 0.975 * pow(max(1e-5, 1.0 - ndv), 4.6), 0.025, 0.96);
   let reflectDir = reflect(viewDir, nrm);
   let clampedRefl = normalize(vec3<f32>(reflectDir.x, max(0.015, reflectDir.y), reflectDir.z));
   var skyRefl = evalSkyBackdrop(clampedRefl, u, cel);
@@ -278,7 +278,7 @@ fn fs_water(in: WaterVSOut) -> @location(0) vec4<f32> {
   // Dominant shadowed directional specular glint (sun by day, moon by night)
   var specAccum = vec3<f32>(0.0);
   if (u.sunDir.w > 0.005) {
-    let hVec = normalize(sunDir - viewDir);
+    let hVec = safeNormalize(sunDir - viewDir);
     let ndh = max(1e-5, dot(nrm, hVec));
     let tightGlint = pow(ndh, 480.0) * 4.2;
     let broadGlint = pow(ndh, 96.0) * 0.20;
@@ -293,7 +293,7 @@ fn fs_water(in: WaterVSOut) -> @location(0) vec4<f32> {
       let sDir = normalize(cel.suns[si].dirAndRadius.xyz);
       let sVis = smoothstep(-0.02, 0.08, sDir.y) * cel.suns[si].colorAndPower.w;
       if (sVis > 0.005) {
-        let sh = normalize(sDir - viewDir);
+        let sh = safeNormalize(sDir - viewDir);
         let ndh = max(1e-5, dot(nrm, sh));
         specAccum = specAccum + cel.suns[si].colorAndPower.rgb * ((pow(ndh, 360.0) * 3.0 + pow(ndh, 80.0) * 0.16) * sVis);
       }
@@ -306,7 +306,7 @@ fn fs_water(in: WaterVSOut) -> @location(0) vec4<f32> {
       let mCol = cel.moons[mi].lightAndPhase.rgb;
       if (mCol.r + mCol.g + mCol.b > 0.005) {
         let mDir = normalize(cel.moons[mi].dirAndRadius.xyz);
-        let mh = normalize(mDir - viewDir);
+        let mh = safeNormalize(mDir - viewDir);
         let ndh = max(1e-5, dot(nrm, mh));
         specAccum = specAccum + mCol * (pow(ndh, 240.0) * 2.5 + pow(ndh, 52.0) * 0.20);
       }
@@ -316,8 +316,8 @@ fn fs_water(in: WaterVSOut) -> @location(0) vec4<f32> {
     let toStrike = u.effectElectric.xyz - in.relPos;
     let sDistSq = dot(toStrike, toStrike);
     let sAtten = 1.0 / (1.0 + sDistSq * 0.00035);
-    let sDir = normalize(toStrike + vec3<f32>(0.0, 24.0, 0.0));
-    let sh = normalize(sDir - viewDir);
+    let sDir = safeNormalize(toStrike + vec3<f32>(0.0, 24.0, 0.0));
+    let sh = safeNormalize(sDir - viewDir);
     let ndh = max(1e-5, dot(nrm, sh));
     let strikeGlint = pow(ndh, 120.0) * 3.2 + pow(ndh, 24.0) * 0.35;
     specAccum = specAccum + vec3<f32>(0.78, 0.90, 1.65) * (u.effectWindAndFlash.w * sAtten * (strikeGlint + 0.22));
@@ -344,7 +344,7 @@ fn fs_water(in: WaterVSOut) -> @location(0) vec4<f32> {
     let bioSparkle = smoothstep(0.30, 0.78, noise2D(in.waveXZ.x * 0.45 - t * 0.35, in.waveXZ.y * 0.45 + t * 0.28, 3541u));
     let bioTime = 0.22 + nightVis * 1.15 + cel.env.y * 0.45;
     let bioShore = foamMask * (0.45 + 0.55 * bioPatch) * 0.65;
-    let bioCrest = pow(in.waveCrest, 2.2) * bioPatch * (0.35 + 0.65 * bioSparkle) * 0.38;
+    let bioCrest = pow(max(1e-5, in.waveCrest), 2.2) * bioPatch * (0.35 + 0.65 * bioSparkle) * 0.38;
     let bioCol = vec3<f32>(0.08, 0.88, 1.00);
     waterCol = waterCol + bioCol * ((bioShore + bioCrest) * bioTime * bioDistFade);
   }
