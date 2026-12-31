@@ -1,11 +1,12 @@
 // Biome 2: Ochre Arches & Cavern Reef
-// Warm rust/terracotta canyons, sweeping sandstone mega-arches, 3D cave tunnels, amber fissures.
+// Warm rust/terracotta canyons, sweeping sandstone mega-arches, 3D cave tunnels,
+// coiled horn flora, sinter geysers, lantern-scarabs, plume-gliders, and weaving ribbon-wyrms.
 
 export default {
   id: 'ochre-arches',
   name: 'Ochre Arches & Cavern Reef',
   accentColor: '#ff944d',
-  rarity: 1.05,
+  rarity: 1.02,
 
   terrain: {
     baseHeight: 22.0,
@@ -41,28 +42,53 @@ export default {
     ambientGround: [0.22, 0.11, 0.06],
   },
 
-  props: [
-    { id: 'sporeVent',      placement: 'ground',  density: 0.28, scaleMin: 1.0,  scaleMax: 2.6, colorA: [0.42, 0.18, 0.10], colorB: [0.98, 0.44, 0.10], glow: 1.70 },
-    { id: 'crystalCluster', placement: 'ground',  density: 0.19, scaleMin: 0.7,  scaleMax: 2.1, colorA: [0.95, 0.46, 0.12], colorB: [1.00, 0.72, 0.20], glow: 1.50 },
-    { id: 'alienFrond',     placement: 'ground',  density: 0.17, scaleMin: 0.9,  scaleMax: 2.2, colorA: [0.36, 0.20, 0.08], colorB: [0.76, 0.44, 0.14], glow: 0.25 },
-    // Rare storm-scarred / geothermal geological formations independent of weather fronts
-    { id: 'voltaicSpire',   placement: 'ground',  density: 0.045, scaleMin: 1.0, scaleMax: 2.8, colorA: [0.26, 0.18, 0.28], colorB: [0.68, 0.76, 1.00], glow: 2.75 },
-    { id: 'ashCairn',       placement: 'ground',  density: 0.062, scaleMin: 0.9, scaleMax: 2.5, colorA: [0.20, 0.15, 0.14], colorB: [1.00, 0.40, 0.10], glow: 2.15 },
-  ],
+  ecology: {
+    floraA:   [0.42, 0.20, 0.10],
+    floraB:   [0.86, 0.48, 0.16],
+    accentA:  [0.98, 0.48, 0.12],
+    accentB:  [1.00, 0.76, 0.24],
+    critterA: [0.74, 0.36, 0.18],
+    critterB: [1.00, 0.72, 0.30],
+    ventA:    [0.36, 0.16, 0.10],
+    ventB:    [1.00, 0.46, 0.12],
+    glowScale: 1.02,
+  },
 
-  ambientEntities: [
-    { id: 'sporeMote', density: 0.20,  scaleMin: 0.12, scaleMax: 0.26, colorA: [1.00, 0.74, 0.34], colorB: [1.00, 0.45, 0.15], glow: 2.1, speed: 0.55, orbitRadius: 7.0 },
-    { id: 'skyRay',    density: 0.025, scaleMin: 0.85, scaleMax: 1.55, colorA: [0.72, 0.36, 0.18], colorB: [1.00, 0.72, 0.30], glow: 1.1, speed: 0.85, orbitRadius: 22.0 },
-  ],
+  compatible: {
+    ground: [
+      { id: 'spiralHornFlora', density: 0.36 },
+      { id: 'sporeVent',       density: 0.30 },
+      { id: 'sinterGeyser',    density: 0.24 },
+      { id: 'crimsonCycad',    density: 0.28 },
+      { id: 'crystalCluster',  density: 0.24 },
+      { id: 'ashCairn',        density: 0.18 },
+      { id: 'alienFrond',      density: 0.22 },
+    ],
+    ceiling: [
+      { id: 'hangingTendril', density: 0.38 },
+      { id: 'icicleCluster',  density: 0.34 },
+    ],
+    submerged: [],
+    airCritters: [
+      { id: 'skyRay',        weight: 1.00 },
+      { id: 'lanternScarab', weight: 0.95 },
+      { id: 'ribbonWyrm',    weight: 0.90 },
+      { id: 'plumeGlider',   weight: 0.85 },
+      { id: 'ashDrifter',    weight: 0.80 },
+    ],
+    waterCritters: [],
+    motes: [
+      { id: 'sporeMote', density: 0.19 },
+    ],
+    structures: [
+      { id: 'stoneRing' },
+      { id: 'sunkenRibVault' },
+      { id: 'alienObelisk' },
+      { id: 'triSpireCairn' },
+    ],
+  },
 
-  statefulEntities: [
-    { id: 'skyRay', weight: 1.0, colorA: [0.76, 0.38, 0.18], colorB: [1.00, 0.72, 0.32], glow: 1.3 },
-  ],
-
-  structures: [
-    { id: 'stoneRing',    weight: 0.9, colorA: [0.36, 0.17, 0.10], colorB: [1.00, 0.62, 0.18], glow: 2.2 },
-    { id: 'alienObelisk', weight: 0.6, colorA: [0.32, 0.15, 0.09], colorB: [1.00, 0.74, 0.28], glow: 2.0 },
-  ],
+  quotas: { ground: 3, ceiling: 1, submerged: 0, air: 2, water: 0, mote: 1, structure: 2 },
 
   audio: {
     baseFreq: 55.0, // A1

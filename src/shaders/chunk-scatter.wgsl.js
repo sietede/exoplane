@@ -208,21 +208,48 @@ fn scatterProps(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
   }
 
-  // 1. Surface props (ground, ceiling, submerged reef, or coastal shore) from biome's variable-length slice
-  let propStart = bio.meta0.y;
-  let propCount = bio.meta0.z;
+  // 1. Surface props (ground/shore, ceiling, or submerged reef) via niche-grouped deterministic ecology
+  let isRegionMode = buildParams.scatter.y > 0.5;
+  var regionKey: u32 = seed;
+  var hasRegionKey: bool = false;
   let biomeFloraScale = 1.0 - floraSuppress;
 
-  if ((wantGround || wantCeil) && propCount > 0u) {
-    let rulePick = propStart + (hash3i(vx, vy, vz, seed ^ 0x1F2E3D4Cu) % propCount);
+  let isSubmergedVert = wantGround && wyM < SEA_LEVEL - 0.6 && wyM > SEA_LEVEL - 18.0;
+  let isDryGroundVert = wantGround && wyM >= SEA_LEVEL - 0.5;
+  let isCeilVert = wantCeil && wyM >= SEA_LEVEL + 0.5;
+
+  var propNiche: u32 = 0u;
+  var propSalt: u32 = 0x1B873593u;
+  var isSubNiche: bool = false;
+  if (isDryGroundVert) {
+    propNiche = bitcast<u32>(bio.topCoverColor.w);
+    propSalt = 0x1B873593u;
+  } else if (isCeilVert) {
+    propNiche = bitcast<u32>(bio.emissiveColor.w);
+    propSalt = 0x85EBCA6Bu;
+  } else if (isSubmergedVert) {
+    propNiche = bitcast<u32>(bio.skyZenith.w);
+    propSalt = 0xC2B2AE35u;
+    isSubNiche = true;
+  }
+
+  let nichePropCount = (propNiche >> 16u) & 0xFFu;
+  // Fast upper-bound pre-filter avoids Voronoi cell hash on ~88% of vertices in Per-Region mode!
+  let effFloraScale = select(biomeFloraScale, 1.0, isSubNiche);
+  let maxPropProb = 0.13 * densityScale * clumpMult * effFloraScale;
+  if (nichePropCount > 0u && r0 < maxPropProb) {
+    if (isRegionMode && !hasRegionKey) {
+      regionKey = evalPrimaryBiomeCellHash(wxM, wzM, seed);
+      hasRegionKey = true;
+    }
+    let hPick = hash3i(vx, vy, vz, seed ^ 0x1F2E3D4Cu);
+    let rulePick = pickNicheRuleIndex(propNiche, bio.meta0.x, propSalt, regionKey, hPick, isRegionMode);
     let rule = scatterRules[rulePick];
     let mode = rule.ruleMeta.y;
     let modeOk =
-      (wantGround && mode == 0u && wyM >= SEA_LEVEL - 0.5) ||
-      (wantCeil && mode == 1u && wyM >= SEA_LEVEL + 0.5) ||
-      (wantGround && mode == 3u && wyM < SEA_LEVEL - 0.6 && wyM > SEA_LEVEL - 18.0) ||
-      (wantGround && mode == 4u && wyM >= SEA_LEVEL - 0.4);
-    let effFloraScale = select(biomeFloraScale, 1.0, mode == 3u);
+      (isDryGroundVert && (mode == 0u || mode == 4u)) ||
+      (isCeilVert && mode == 1u) ||
+      (isSubmergedVert && mode == 3u);
     if (modeOk && r0 < rule.params.x * 0.12 * densityScale * clumpMult * effFloraScale) {
       let iSlot = atomicAdd(&slotCounters[slot].instCount, 1u);
       if (iSlot < MAX_INSTANCES_PER_SLOT) {
@@ -255,81 +282,118 @@ fn scatterProps(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
   }
 
-  // 2. Ambient moving creatures & spores (airborne above SEA_LEVEL, or underwater swimmers below SEA_LEVEL)
-  let ambStart = bio.meta0.w & 0xFFFFu;
-  let ambCount = (bio.meta0.w >> 16u) & 0xFFFFu;
-  if (nrm.y > 0.35 && ambCount > 0u) {
+  // 2. Ambient moving creatures & spores (airborne critters, underwater swimmers, or atmospheric motes)
+  if (nrm.y > 0.35) {
+    let airNiche = bitcast<u32>(bio.skyHorizon.w);
+    let waterNiche = bitcast<u32>(bio.fogColor.w);
+    let moteNiche = bio.meta0.w;
+    let airCount = (airNiche >> 16u) & 0xFFu;
+    let waterCount = (waterNiche >> 16u) & 0xFFu;
+    let moteCount = (moteNiche >> 16u) & 0xFFu;
+
     let hAmb = hash3i(vx, vy, vz, seed ^ 0x71B3D5F7u);
-    let rulePick = ambStart + (hAmb % ambCount);
-    let rule = scatterRules[rulePick];
-    let isWaterHabit = rule.ruleMeta.w == 2u;
     let rAmb = hashToFloat01(pcg32(hAmb));
-    if (rAmb < rule.params.x * 0.055 * densityScale) {
-      let h1 = pcg32(hAmb ^ 0x13572468u);
-      let h2 = pcg32(h1 ^ 0x86427531u);
-      var validSpawn = true;
-      var spawnY = pos.y;
-      if (isWaterHabit) {
-        // Spawn glowing pelagic swimmers in open shallow/mid water visible from above the surface
-        let waterDepth = SEA_LEVEL - wyM;
-        if (waterDepth < 3.5 || waterDepth > 22.0) {
-          validSpawn = false;
-        } else {
-          // Verify perimeter around orbit stays submerged so shoals never swim straight into sea stacks or beaches
-          let swimR = max(5.0, clamp(rule.colorB.w, 0.0, 255.0)) * 0.72;
-          let blP = evalBiomeBlend(wxM + swimR, wzM, seed, biomeCount);
-          let hP1 = evalMacroHeightWithParams(wxM + swimR, wzM, blendTerrain(blP), seed);
-          let blM = evalBiomeBlend(wxM - swimR, wzM, seed, biomeCount);
-          let hP2 = evalMacroHeightWithParams(wxM - swimR, wzM, blendTerrain(blM), seed);
-          let blZ1 = evalBiomeBlend(wxM, wzM + swimR, seed, biomeCount);
-          let hP3 = evalMacroHeightWithParams(wxM, wzM + swimR, blendTerrain(blZ1), seed);
-          let blZ2 = evalBiomeBlend(wxM, wzM - swimR, seed, biomeCount);
-          let hP4 = evalMacroHeightWithParams(wxM, wzM - swimR, blendTerrain(blZ2), seed);
-          let maxFloor = max(wyM, max(max(hP1, hP2), max(hP3, hP4)));
-          if (maxFloor > SEA_LEVEL - 2.6) {
-            validSpawn = false;
-          } else {
-            let safeWaterDepth = SEA_LEVEL - maxFloor;
-            let depthFrac = 0.22 + hashToFloat01(pcg32(h1 ^ 0x2222u)) * 0.45;
-            let targetWorldY = min(SEA_LEVEL - 1.6, maxFloor + safeWaterDepth * depthFrac);
-            spawnY = targetWorldY - f32(buildParams.chunkCoord.y) * CHUNK_WORLD_SIZE;
-          }
-        }
-      } else {
-        // Keep airborne ambient life cleanly above both terrain slopes across its entire orbit ring and ocean surface
-        let orbitR = clamp(rule.colorB.w, 0.0, 255.0);
-        var clearFloor = max(wyM, SEA_LEVEL + 1.5);
-        if (orbitR >= 8.0) {
-          let rChk = orbitR;
-          let h1 = evalMacroHeightWithParams(wxM + rChk, wzM, blendTerrain(evalBiomeBlend(wxM + rChk, wzM, seed, biomeCount)), seed);
-          let h2 = evalMacroHeightWithParams(wxM - rChk, wzM, blendTerrain(evalBiomeBlend(wxM - rChk, wzM, seed, biomeCount)), seed);
-          let h3 = evalMacroHeightWithParams(wxM, wzM + rChk, blendTerrain(evalBiomeBlend(wxM, wzM + rChk, seed, biomeCount)), seed);
-          let h4 = evalMacroHeightWithParams(wxM, wzM - rChk, blendTerrain(evalBiomeBlend(wxM, wzM - rChk, seed, biomeCount)), seed);
-          clearFloor = max(clearFloor, max(max(h1, h2), max(h3, h4)) + 4.0);
-        }
-        let minLift = 5.5 + min(12.0, orbitR * 0.45);
-        let lift = minLift + hashToFloat01(pcg32(h1 ^ 0x2222u)) * 16.0;
-        spawnY = (clearFloor + lift) - f32(buildParams.chunkCoord.y) * CHUNK_WORLD_SIZE;
+    // Fast upper-bound pre-filter avoids Voronoi cell hash on >96% of vertices!
+    if (rAmb < 0.032 * densityScale) {
+      let inWaterZone = wyM < SEA_LEVEL - 3.5 && wyM > SEA_LEVEL - 22.0;
+      let laneRoll = hashToFloat01(pcg32(hAmb ^ 0x294A6B8Cu));
+
+      var chosenNiche: u32 = 0u;
+      var chosenSalt: u32 = 0x27D4EB2Fu;
+      var isWaterPick: bool = false;
+      var laneScale: f32 = 1.0;
+
+      if (inWaterZone && waterCount > 0u && laneRoll < 0.45) {
+        chosenNiche = waterNiche;
+        chosenSalt = 0x165667B1u;
+        isWaterPick = true;
+        laneScale = 0.068;
+      } else if (moteCount > 0u && (airCount == 0u || laneRoll >= 0.52)) {
+        chosenNiche = moteNiche;
+        chosenSalt = 0x9E3779B9u;
+        laneScale = 0.055;
+      } else if (airCount > 0u) {
+        chosenNiche = airNiche;
+        chosenSalt = 0x27D4EB2Fu;
+        laneScale = 0.055;
       }
 
-      if (validSpawn) {
-        let iSlot = atomicAdd(&slotCounters[slot].instCount, 1u);
-        if (iSlot < MAX_INSTANCES_PER_SLOT) {
-          let scale = mix(rule.params.y, rule.params.z, hashToFloat01(h1));
-          let yaw = hashToFloat01(h2) * 6.2831853;
-          let speed = rule.colorA.w;
-          let orbitR = u32(clamp(rule.colorB.w, 0.0, 255.0));
-          let col = mix(rule.colorA.rgb, rule.colorB.rgb, hashToFloat01(pcg32(h2)));
-          let meshId = rule.ruleMeta.x;
-          let animMode = rule.ruleMeta.z;
-          let packedMeta = (meshId & 0xFFu) | ((animMode & 0xFFu) << 8u) | ((orbitR & 0xFFu) << 16u);
+      let activeCount = (chosenNiche >> 16u) & 0xFFu;
+      if (activeCount > 0u) {
+        if (isRegionMode && !hasRegionKey) {
+          regionKey = evalPrimaryBiomeCellHash(wxM, wzM, seed);
+          hasRegionKey = true;
+        }
+        let rulePick = pickNicheRuleIndex(chosenNiche, bio.meta0.x, chosenSalt, regionKey, hAmb, isRegionMode);
+        let rule = scatterRules[rulePick];
+        let isWaterHabit = isWaterPick || ((rule.ruleMeta.w & 2u) != 0u);
+        if (rAmb < rule.params.x * laneScale * densityScale) {
+          let h1 = pcg32(hAmb ^ 0x13572468u);
+          let h2 = pcg32(h1 ^ 0x86427531u);
+          var validSpawn = true;
+          var spawnY = pos.y;
+          if (isWaterHabit) {
+            // Spawn glowing pelagic swimmers & medusas in open shallow/mid water visible from above the surface
+            let waterDepth = SEA_LEVEL - wyM;
+            if (waterDepth < 3.5 || waterDepth > 22.0) {
+              validSpawn = false;
+            } else {
+              let swimR = max(5.0, clamp(rule.colorB.w, 0.0, 255.0)) * 0.72;
+              let blP = evalBiomeBlend(wxM + swimR, wzM, seed, biomeCount);
+              let hP1 = evalMacroHeightWithParams(wxM + swimR, wzM, blendTerrain(blP), seed);
+              let blM = evalBiomeBlend(wxM - swimR, wzM, seed, biomeCount);
+              let hP2 = evalMacroHeightWithParams(wxM - swimR, wzM, blendTerrain(blM), seed);
+              let blZ1 = evalBiomeBlend(wxM, wzM + swimR, seed, biomeCount);
+              let hP3 = evalMacroHeightWithParams(wxM, wzM + swimR, blendTerrain(blZ1), seed);
+              let blZ2 = evalBiomeBlend(wxM, wzM - swimR, seed, biomeCount);
+              let hP4 = evalMacroHeightWithParams(wxM, wzM - swimR, blendTerrain(blZ2), seed);
+              let maxFloor = max(wyM, max(max(hP1, hP2), max(hP3, hP4)));
+              if (maxFloor > SEA_LEVEL - 2.6) {
+                validSpawn = false;
+              } else {
+                let safeWaterDepth = SEA_LEVEL - maxFloor;
+                let depthFrac = 0.22 + hashToFloat01(pcg32(h1 ^ 0x2222u)) * 0.45;
+                let targetWorldY = min(SEA_LEVEL - 1.6, maxFloor + safeWaterDepth * depthFrac);
+                spawnY = targetWorldY - f32(buildParams.chunkCoord.y) * CHUNK_WORLD_SIZE;
+              }
+            }
+          } else {
+            // Keep airborne ambient life cleanly above both terrain slopes across its entire orbit ring and ocean surface
+            let orbitR = clamp(rule.colorB.w, 0.0, 255.0);
+            var clearFloor = max(wyM, SEA_LEVEL + 1.5);
+            if (orbitR >= 8.0) {
+              let rChk = orbitR;
+              let h1 = evalMacroHeightWithParams(wxM + rChk, wzM, blendTerrain(evalBiomeBlend(wxM + rChk, wzM, seed, biomeCount)), seed);
+              let h2 = evalMacroHeightWithParams(wxM - rChk, wzM, blendTerrain(evalBiomeBlend(wxM - rChk, wzM, seed, biomeCount)), seed);
+              let h3 = evalMacroHeightWithParams(wxM, wzM + rChk, blendTerrain(evalBiomeBlend(wxM, wzM + rChk, seed, biomeCount)), seed);
+              let h4 = evalMacroHeightWithParams(wxM, wzM - rChk, blendTerrain(evalBiomeBlend(wxM, wzM - rChk, seed, biomeCount)), seed);
+              clearFloor = max(clearFloor, max(max(h1, h2), max(h3, h4)) + 4.0);
+            }
+            let minLift = 5.5 + min(14.0, orbitR * 0.45);
+            let lift = minLift + hashToFloat01(pcg32(h1 ^ 0x2222u)) * 16.0;
+            spawnY = (clearFloor + lift) - f32(buildParams.chunkCoord.y) * CHUNK_WORLD_SIZE;
+          }
 
-          let spawnPos = vec3<f32>(pos.x, spawnY, pos.z);
-          slotInstances[slot * MAX_INSTANCES_PER_SLOT + iSlot] = InstanceGpuData(
-            vec4<f32>(spawnPos, scale),
-            vec4<f32>(yaw, speed, hashToFloat01(h0) * 6.2831853, bitcast<f32>(packedMeta)),
-            vec4<f32>(col, rule.params.w)
-          );
+          if (validSpawn) {
+            let iSlot = atomicAdd(&slotCounters[slot].instCount, 1u);
+            if (iSlot < MAX_INSTANCES_PER_SLOT) {
+              let scale = mix(rule.params.y, rule.params.z, hashToFloat01(h1));
+              let yaw = hashToFloat01(h2) * 6.2831853;
+              let speed = rule.colorA.w;
+              let orbitR = u32(clamp(rule.colorB.w, 0.0, 255.0));
+              let col = mix(rule.colorA.rgb, rule.colorB.rgb, hashToFloat01(pcg32(h2)));
+              let meshId = rule.ruleMeta.x;
+              let animMode = rule.ruleMeta.z;
+              let packedMeta = (meshId & 0xFFu) | ((animMode & 0xFFu) << 8u) | ((orbitR & 0xFFu) << 16u);
+
+              let spawnPos = vec3<f32>(pos.x, spawnY, pos.z);
+              slotInstances[slot * MAX_INSTANCES_PER_SLOT + iSlot] = InstanceGpuData(
+                vec4<f32>(spawnPos, scale),
+                vec4<f32>(yaw, speed, hashToFloat01(h0) * 6.2831853, bitcast<f32>(packedMeta)),
+                vec4<f32>(col, rule.params.w)
+              );
+            }
+          }
         }
       }
     }

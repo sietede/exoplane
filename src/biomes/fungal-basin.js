@@ -1,11 +1,12 @@
 // Biome 0: Bioluminescent Fungal Basin
-// Deep indigo/teal canyons, overhanging shelves, glowing alien fungi, hanging tendrils, jelly-floaters.
+// Deep indigo/teal canyons, overhanging shelves, glowing alien fungi, bladder-trees,
+// lantern vines, pulsing jelly-floaters, aero-nautiluses, and ribbon-wyrms.
 
 export default {
   id: 'fungal-basin',
   name: 'Bioluminescent Fungal Basin',
   accentColor: '#3bf4d1',
-  rarity: 1.05,
+  rarity: 1.02,
 
   terrain: {
     baseHeight: 18.0,
@@ -41,30 +42,53 @@ export default {
     ambientGround: [0.05, 0.11, 0.14],
   },
 
-  // References into src/props/, src/entities/, and src/structures/
-  props: [
-    { id: 'glowFungus',     placement: 'ground',  density: 0.44, scaleMin: 0.8,  scaleMax: 2.7, colorA: [0.08, 0.88, 0.82], colorB: [0.82, 0.18, 0.92], glow: 1.75 },
-    { id: 'alienFrond',     placement: 'ground',  density: 0.28, scaleMin: 1.0,  scaleMax: 2.8, colorA: [0.05, 0.36, 0.36], colorB: [0.14, 0.72, 0.64], glow: 0.35 },
-    { id: 'sporeVent',      placement: 'ground',  density: 0.11, scaleMin: 1.0,  scaleMax: 2.2, colorA: [0.12, 0.20, 0.28], colorB: [0.14, 0.88, 0.82], glow: 1.25 },
-    { id: 'hangingTendril', placement: 'ceiling', density: 0.42, scaleMin: 1.2,  scaleMax: 4.0, colorA: [0.14, 0.86, 0.92], colorB: [0.64, 0.24, 0.96], glow: 1.65 },
-    // Rare storm-scarred / geothermal geological formations independent of weather fronts
-    { id: 'voltaicSpire',   placement: 'ground',  density: 0.036, scaleMin: 1.0, scaleMax: 2.8, colorA: [0.14, 0.18, 0.34], colorB: [0.44, 0.88, 1.00], glow: 2.70 },
-    { id: 'ashCairn',       placement: 'ground',  density: 0.042, scaleMin: 0.85, scaleMax: 2.2, colorA: [0.14, 0.14, 0.18], colorB: [0.96, 0.42, 0.14], glow: 2.00 },
-  ],
+  ecology: {
+    floraA:   [0.05, 0.38, 0.36],
+    floraB:   [0.14, 0.78, 0.72],
+    accentA:  [0.08, 0.90, 0.84],
+    accentB:  [0.84, 0.20, 0.92],
+    critterA: [0.18, 0.92, 0.90],
+    critterB: [0.92, 0.32, 0.88],
+    ventA:    [0.12, 0.20, 0.28],
+    ventB:    [0.14, 0.90, 0.84],
+    glowScale: 1.08,
+  },
 
-  ambientEntities: [
-    { id: 'sporeMote',    density: 0.18, scaleMin: 0.14, scaleMax: 0.30, colorA: [0.25, 1.00, 0.92], colorB: [0.92, 0.36, 1.00], glow: 2.8, speed: 0.45, orbitRadius: 5.0 },
-    { id: 'jellyFloater', density: 0.032, scaleMin: 0.85, scaleMax: 1.85, colorA: [0.22, 0.95, 0.92], colorB: [0.94, 0.32, 0.86], glow: 2.4, speed: 0.55, orbitRadius: 9.0 },
-  ],
+  compatible: {
+    ground: [
+      { id: 'glowFungus',     density: 0.46 },
+      { id: 'bladderTree',    density: 0.34 },
+      { id: 'canopyUmbrella', density: 0.28 },
+      { id: 'alienFrond',     density: 0.34 },
+      { id: 'sporeVent',      density: 0.22 },
+      { id: 'ichorBlister',   density: 0.18 },
+      { id: 'voltaicSpire',   density: 0.09 },
+    ],
+    ceiling: [
+      { id: 'hangingTendril', density: 0.46 },
+      { id: 'lanternVine',    density: 0.48 },
+      { id: 'slimeDrip',      density: 0.32 },
+    ],
+    submerged: [],
+    airCritters: [
+      { id: 'jellyFloater', weight: 1.05 },
+      { id: 'aeroNautilus', weight: 1.00 },
+      { id: 'ribbonWyrm',   weight: 0.85 },
+      { id: 'crystalMoth',  weight: 0.80 },
+    ],
+    waterCritters: [],
+    motes: [
+      { id: 'sporeMote',      density: 0.18 },
+      { id: 'gossamerSprite', density: 0.15 },
+    ],
+    structures: [
+      { id: 'alienObelisk' },
+      { id: 'stoneRing' },
+      { id: 'sunkenRibVault' },
+    ],
+  },
 
-  statefulEntities: [
-    { id: 'jellyFloater', weight: 1.0, colorA: [0.20, 0.95, 0.92], colorB: [0.92, 0.30, 0.88], glow: 2.5 },
-  ],
-
-  structures: [
-    { id: 'alienObelisk', weight: 0.7, colorA: [0.12, 0.18, 0.26], colorB: [0.20, 0.96, 0.88], glow: 2.2 },
-    { id: 'stoneRing',    weight: 0.5, colorA: [0.10, 0.16, 0.24], colorB: [0.75, 0.30, 0.98], glow: 1.8 },
-  ],
+  quotas: { ground: 3, ceiling: 1, submerged: 0, air: 2, water: 0, mote: 1, structure: 2 },
 
   audio: {
     baseFreq: 65.41, // C2

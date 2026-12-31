@@ -25,10 +25,12 @@ import {
 } from './celestial.js';
 import {
   REGISTERED_BIOMES,
+  computeMaxBiomeRuleCount,
   packBiomesForGpu,
   evalBiomeBlend,
   blendAtmosphere,
 } from './biomes/index.js';
+import { ECOLOGY_MODES, ecologyResolver } from './ecology/index.js';
 import {
   REGISTERED_EFFECTS,
   DISTANT_EFFECTS_BUFFER_BYTES,
@@ -41,7 +43,7 @@ import {
 import { MeshRegistry } from './world/mesh-handle.js';
 import { registerAllProps } from './props/index.js';
 import { registerAllEntities, StatefulEntityPool } from './entities/index.js';
-import { registerAllStructures, gatherNearbyStructures } from './structures/index.js';
+import { registerAllStructures, gatherNearbyStructures, resetStructureCache } from './structures/index.js';
 import { ChunkPool } from './world/chunk-pool.js';
 import { FarScatterPool } from './world/far-scatter.js';
 import { FarTerrainClipmap } from './world/far-clipmap.js';
@@ -68,6 +70,14 @@ const UNIFORM_ALIGN = 256;
 const MAX_DYNAMIC_INSTANCES = 1024;
 const MAX_TELEPORT_COORD = 10_000_000;
 
+function readEcologyModeFromUrl() {
+  try {
+    const raw = new URLSearchParams(window.location.search).get('ecology');
+    if (raw === ECOLOGY_MODES.SEED || raw === ECOLOGY_MODES.REGION) return raw;
+  } catch { /* ignore */ }
+  return ECOLOGY_MODES.REGION;
+}
+
 class AlienWorldApp {
   constructor() {
     this.canvas = document.getElementById('gpu-canvas');
@@ -82,6 +92,9 @@ class AlienWorldApp {
     const urlCoords = readCoordsFromUrl(MAX_TELEPORT_COORD);
     this._hasUrlLocation = urlSeed !== null || urlCoords !== null;
     this.worldSeed = urlSeed ?? randomSeed();
+    this.ecologyMode = readEcologyModeFromUrl();
+    ecologyResolver.setSeed(this.worldSeed);
+    ecologyResolver.setMode(this.ecologyMode);
     this._initialSpawn = urlCoords ?? { x: 0, z: 0, y: null };
     this.celestialSystem = createCelestialSystem(this.worldSeed);
     this.celestialTime = 0.0;
@@ -159,8 +172,13 @@ class AlienWorldApp {
     this.meshCount = this.meshRegistry.list.length;
 
     // 2. Pack modular biome + regional effect registries & unified variable-length GPU rule table
-    const packed = packBiomesForGpu(this.meshRegistry);
+    // Allocate ruleGpuBuffer once for the superset of both 'region' and 'seed' ecology modes
+    // so live mode/seed toggles only require lightweight queue.writeBuffer calls.
+    const packed = packBiomesForGpu(this.meshRegistry, this.worldSeed, this.ecologyMode);
     const packedEffects = packEffectsForGpu(this.meshRegistry, packed.ruleCount);
+    const maxBiomeRules = computeMaxBiomeRuleCount(this.meshRegistry);
+    const maxCombinedRuleBytes = Math.max(64, (maxBiomeRules + packedEffects.ruleCount + 4) * 64);
+
     this.biomeCount = packed.biomeCount;
     this.effectCount = packedEffects.effectCount;
     this.ruleCount = packed.ruleCount + packedEffects.ruleCount;
@@ -170,27 +188,17 @@ class AlienWorldApp {
       size: Math.max(192, packed.biomeData.byteLength),
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     });
-    this.device.queue.writeBuffer(this.biomeGpuBuffer, 0, packed.biomeData);
-
     this.effectGpuBuffer = this.device.createBuffer({
       label: 'effect-data-buffer',
       size: Math.max(96, packedEffects.effectData.byteLength),
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     });
-    this.device.queue.writeBuffer(this.effectGpuBuffer, 0, packedEffects.effectData);
-
-    const combinedRuleBytes = packed.ruleData.byteLength + packedEffects.ruleData.byteLength;
-    const combinedRules = new Uint8Array(Math.max(64, combinedRuleBytes));
-    combinedRules.set(packed.ruleData, 0);
-    if (packedEffects.ruleData.byteLength > 0) {
-      combinedRules.set(packedEffects.ruleData, packed.ruleData.byteLength);
-    }
     this.ruleGpuBuffer = this.device.createBuffer({
       label: 'scatter-rule-buffer',
-      size: combinedRules.byteLength,
+      size: Math.max(maxCombinedRuleBytes, packed.ruleData.byteLength + packedEffects.ruleData.byteLength),
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     });
-    this.device.queue.writeBuffer(this.ruleGpuBuffer, 0, combinedRules);
+    this._syncEcologyGpuBuffers();
 
     // 3. Shared uniforms, instance culling buffers, and static samplers
     this._createCoreBuffers();
@@ -747,6 +755,38 @@ class AlienWorldApp {
     });
   }
 
+  _syncEcologyGpuBuffers() {
+    ecologyResolver.setSeed(this.worldSeed);
+    ecologyResolver.setMode(this.ecologyMode);
+    const packed = packBiomesForGpu(this.meshRegistry, this.worldSeed, this.ecologyMode);
+    const packedEffects = packEffectsForGpu(this.meshRegistry, packed.ruleCount);
+    this.biomeCount = packed.biomeCount;
+    this.effectCount = packedEffects.effectCount;
+    this.ruleCount = packed.ruleCount + packedEffects.ruleCount;
+
+    this.device.queue.writeBuffer(this.biomeGpuBuffer, 0, packed.biomeData);
+    this.device.queue.writeBuffer(this.effectGpuBuffer, 0, packedEffects.effectData);
+
+    const biomeRuleBytes = packed.ruleCount * 64;
+    const combinedRules = new Uint8Array(Math.max(64, biomeRuleBytes + packedEffects.ruleData.byteLength));
+    if (biomeRuleBytes > 0) {
+      combinedRules.set(packed.ruleData.subarray(0, biomeRuleBytes), 0);
+    }
+    if (packedEffects.ruleData.byteLength > 0) {
+      combinedRules.set(packedEffects.ruleData, biomeRuleBytes);
+    }
+    this.device.queue.writeBuffer(this.ruleGpuBuffer, 0, combinedRules);
+
+    if (this.chunkPool) {
+      this.chunkPool.ruleCount = this.ruleCount;
+      this.chunkPool.ecologyMode = this.ecologyMode;
+    }
+    if (this.farScatterPool) {
+      this.farScatterPool.ruleCount = this.ruleCount;
+      this.farScatterPool.ecologyMode = this.ecologyMode;
+    }
+  }
+
   _applyQualityResources() {
     const preset = QUALITY_PRESETS[this.qualityKey];
     const viewPreset = VIEW_DISTANCES[this.viewDistanceKey];
@@ -763,7 +803,8 @@ class AlienWorldApp {
       this.biomeCount,
       this.ruleCount,
       this.effectGpuBuffer,
-      this.effectCount
+      this.effectCount,
+      this.ecologyMode
     );
 
     this.farScatterPool = new FarScatterPool(
@@ -775,7 +816,8 @@ class AlienWorldApp {
       this.biomeCount,
       this.ruleCount,
       this.effectGpuBuffer,
-      this.effectCount
+      this.effectCount,
+      this.ecologyMode
     );
 
     this.shadowSize = preset.shadowMapSize;
@@ -1023,6 +1065,8 @@ class AlienWorldApp {
     const viewDistDesc = document.getElementById('view-dist-desc');
     const timeScaleBtns = document.querySelectorAll('[data-timescale]');
     const celestialSummary = document.getElementById('celestial-summary');
+    const ecologyBtns = document.querySelectorAll('[data-ecology-mode]');
+    const ecologyModeDesc = document.getElementById('ecology-mode-desc');
     const autopilotToggle = document.getElementById('autopilot-toggle');
     const muteToggle = document.getElementById('mute-toggle');
     const exploreBtn = document.getElementById('explore-btn');
@@ -1054,6 +1098,34 @@ class AlienWorldApp {
     };
     setActiveTimeScaleBtn();
 
+    const setActiveEcologyBtn = () => {
+      ecologyBtns.forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.ecologyMode === this.ecologyMode);
+      });
+      if (ecologyModeDesc) {
+        ecologyModeDesc.textContent = this.ecologyMode === ECOLOGY_MODES.REGION
+          ? 'Per-Region · unique per biome pocket'
+          : 'Per-Seed · consistent planet-wide';
+      }
+    };
+    setActiveEcologyBtn();
+
+    const applyEcologyMode = (nextMode) => {
+      const normalized = nextMode === ECOLOGY_MODES.SEED ? ECOLOGY_MODES.SEED : ECOLOGY_MODES.REGION;
+      if (normalized === this.ecologyMode) return;
+      this.ecologyMode = normalized;
+      setActiveEcologyBtn();
+      this._syncEcologyGpuBuffers();
+      resetStructureCache();
+      this._cachedStructures = [];
+      this._structTimer = 0;
+      if (this.chunkPool) this.chunkPool.reset();
+      if (this.farScatterPool) this.farScatterPool.reset();
+      if (this.statefulPool) this.statefulPool.clear();
+      this._warmupFrames = 24;
+    };
+    this._applyEcologyMode = applyEcologyMode;
+
     const setActiveQualityBtn = () => {
       qualityBtns.forEach((btn) => {
         btn.classList.toggle('active', btn.dataset.quality === this.qualityKey);
@@ -1081,6 +1153,10 @@ class AlienWorldApp {
       this.celestialSystem = createCelestialSystem(this.worldSeed);
       this.celestialTime = 0.0;
       updateCelestialSummary();
+      this._syncEcologyGpuBuffers();
+      resetStructureCache();
+      this._cachedStructures = [];
+      this._structTimer = 0;
       this.chunkPool.reset();
       if (this.farScatterPool) this.farScatterPool.reset();
       if (this.farClipmap) this.farClipmap.reset();
@@ -1231,6 +1307,12 @@ class AlienWorldApp {
       });
     });
 
+    ecologyBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        applyEcologyMode(btn.dataset.ecologyMode);
+      });
+    });
+
     autopilotToggle.addEventListener('change', () => {
       this.flight.setAutoFlight(autopilotToggle.checked);
     });
@@ -1264,6 +1346,7 @@ class AlienWorldApp {
     window.__alienWorld = {
       getTelemetry: () => ({
         seed: this.worldSeed,
+        ecologyMode: this.ecologyMode,
         quality: this.qualityKey,
         viewDistance: this.viewDistanceKey,
         autoFlight: this.flight.autoFlight,
@@ -1299,6 +1382,7 @@ class AlienWorldApp {
         wakeLockWanted: !!this._wakeLockWanted,
         wakeLockActive: !!(this._wakeLock && !this._wakeLock.released),
       }),
+      setEcologyMode: (mode) => applyEcologyMode(mode),
       getShareUrl: () => this._getShareUrl(),
       teleport: (wx, wz, wy = null) => {
         this._teleportTo(wx, wz, { wy });

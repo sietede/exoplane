@@ -148,7 +148,7 @@ fn evalInstanceTransform(v: VSIn, instIdx: u32, forShadow: bool) -> InstTransfor
     localP.x = localP.x + sw;
     localP.z = localP.z + sw2;
   }
-  // Animation Mode 3: Hovering pulsing jelly-floater (GPU-ambient)
+  // Animation Mode 3: Hovering pulsing jelly-floater / leviathan / underwater reef-medusa (GPU-ambient)
   else if (animMode == 3u) {
     let spd = max(pitch, 0.3);
     let pulse = sin(t * 2.6 * spd + phase);
@@ -156,9 +156,11 @@ fn evalInstanceTransform(v: VSIn, instIdx: u32, forShadow: bool) -> InstTransfor
     localP.z = localP.z * (1.0 + pulse * 0.14 * aw);
     localP.y = localP.y * (1.0 - pulse * 0.08 * aw);
     let ang = t * 0.35 * spd + phase;
+    let baseWorldY = effBasePos.y + f32(u.originChunk.y) * CHUNK_WORLD_SIZE;
+    let bobAmp = select(2.4, 0.55, baseWorldY < SEA_LEVEL);
     worldOffset = vec3<f32>(
       cos(ang) * orbitR * 0.45,
-      sin(t * 1.25 * spd + phase) * 2.4,
+      sin(t * 1.25 * spd + phase) * bobAmp,
       sin(ang * 1.3) * orbitR * 0.45
     );
     pitch = 0.0;

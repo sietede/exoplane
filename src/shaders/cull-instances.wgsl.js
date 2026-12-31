@@ -145,7 +145,7 @@ fn cullChunkInstances(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (!castsShadow) {
       return;
     }
-    let isFlyer = (animMode == 3u || animMode == 4u);
+    let isFlyer = (animMode == 3u || animMode == 4u || animMode == 8u);
     // Flying critters fade their shadows out completely by 135 m in instances.wgsl.js
     if (isFlyer && distSq > 135.0 * 135.0) {
       return;

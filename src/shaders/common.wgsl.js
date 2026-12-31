@@ -640,6 +640,80 @@ fn evalBiomeCellSize(seed: u32) -> f32 {
   return BIOME_CELL_SIZE_MIN + hashToFloat01(h) * (BIOME_CELL_SIZE_MAX - BIOME_CELL_SIZE_MIN);
 }
 
+// Fast geometric Power-Voronoi winning cell hash (zero pickCellBiome calls; exact mirror of JS evalPrimaryBiomeCellHash)
+fn evalPrimaryBiomeCellHash(wx: f32, wz: f32, seed: u32) -> u32 {
+  let cellSize = evalBiomeCellSize(seed);
+  let warpFreq: f32 = 0.3744 / cellSize;
+  let warpAmp: f32 = 0.3558 * cellSize;
+  let px = wx + fbm2D(wx * warpFreq, wz * warpFreq, seed ^ 0x051A7F31u, 2) * warpAmp;
+  let pz = wz + fbm2D(wx * warpFreq + 31.7, wz * warpFreq - 19.3, seed ^ 0x09B2E41Du, 2) * warpAmp;
+
+  let gx = i32(floor(px / cellSize));
+  let gz = i32(floor(pz / cellSize));
+
+  var bestScore: f32 = 1e30;
+  var bestCx: i32 = gx;
+  var bestCz: i32 = gz;
+
+  for (var dz: i32 = -1; dz <= 2; dz = dz + 1) {
+    for (var dx: i32 = -1; dx <= 2; dx = dx + 1) {
+      let cx = gx + dx;
+      let cz = gz + dz;
+      let hA = hash2i(cx, cz, seed ^ 0x13579BDFu);
+      let hB = hash2i(cx, cz, seed ^ 0x2468ACE1u);
+      let hR = hash2i(cx, cz, seed ^ 0x7F4A7C15u);
+
+      let sx = (f32(cx) + 0.15 + 0.70 * hashToFloat01(hA)) * cellSize;
+      let sz = (f32(cz) + 0.15 + 0.70 * hashToFloat01(hB)) * cellSize;
+      let rr = pow(max(1e-5, hashToFloat01(hR)), 1.35) * 0.58 * cellSize;
+      let ddx = px - sx;
+      let ddz = pz - sz;
+      let sc = ddx * ddx + ddz * ddz - rr * rr;
+      if (sc < bestScore) {
+        bestScore = sc;
+        bestCx = cx;
+        bestCz = cz;
+      }
+    }
+  }
+  return hash2i(bestCx, bestCz, seed ^ 0x5A3C9E17u);
+}
+
+// Deterministic unbiased partial Fisher-Yates pick without replacement (exact mirror of JS pickSubsetIndices)
+fn pickSubsetIndex(count: u32, pickIndex: u32, regionSeed: u32) -> u32 {
+  if (count <= 1u) {
+    return 0u;
+  }
+  var pool = array<u32, 16>(0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u, 11u, 12u, 13u, 14u, 15u);
+  let n = min(count, 16u);
+  let steps = min(pickIndex + 1u, n);
+  var h = regionSeed;
+  for (var i: u32 = 0u; i < steps; i = i + 1u) {
+    h = pcg32(h ^ (0x9E3779B9u + i * 0x85EBCA6Bu));
+    let j = i + (h % (n - i));
+    let tmp = pool[i];
+    pool[i] = pool[j];
+    pool[j] = tmp;
+  }
+  return pool[min(pickIndex, n - 1u)];
+}
+
+// Pick an active scatter rule index from a packed niche header (start:16 | count:8 | quota:8)
+fn pickNicheRuleIndex(packedNiche: u32, biomeIdHash: u32, nicheSalt: u32, regionKey: u32, localHash: u32, isRegionMode: bool) -> u32 {
+  let start = packedNiche & 0xFFFFu;
+  let count = (packedNiche >> 16u) & 0xFFu;
+  let quota = max(1u, min(count, (packedNiche >> 24u) & 0xFFu));
+  if (count <= 1u) {
+    return start;
+  }
+  if (!isRegionMode || quota >= count) {
+    return start + (localHash % count);
+  }
+  let nSeed = pcg32((regionKey ^ biomeIdHash) ^ nicheSalt);
+  let slotIdx = localHash % quota;
+  return start + pickSubsetIndex(count, slotIdx, nSeed);
+}
+
 fn evalBiomeBlend(wx: f32, wz: f32, seed: u32, biomeCount: u32) -> BiomeBlend {
   let cellSize = evalBiomeCellSize(seed);
   let warpFreq: f32 = 0.3744 / cellSize;

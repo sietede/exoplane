@@ -1,5 +1,6 @@
 // Biome 3: Veridian Overhangs
-// Layered jade limestone cliffs, misty valleys, swaying alien canopy fronds, gliding sky-rays.
+// Layered jade limestone cliffs, misty valleys, towering canopy umbrellas, swaying fronds,
+// lantern vines, gliding sky-rays, plume-gliders, and sinuous ribbon-wyrms.
 
 export default {
   id: 'veridian-mist',
@@ -41,29 +42,52 @@ export default {
     ambientGround: [0.06, 0.16, 0.11],
   },
 
-  props: [
-    { id: 'alienFrond',     placement: 'ground',  density: 0.60, scaleMin: 1.2,  scaleMax: 3.6, colorA: [0.06, 0.36, 0.18], colorB: [0.22, 0.76, 0.38], glow: 0.35 },
-    { id: 'glowFungus',     placement: 'ground',  density: 0.23, scaleMin: 0.7,  scaleMax: 2.1, colorA: [0.18, 0.82, 0.44], colorB: [0.76, 0.88, 0.20], glow: 1.35 },
-    { id: 'hangingTendril', placement: 'ceiling', density: 0.52, scaleMin: 1.5,  scaleMax: 4.5, colorA: [0.12, 0.64, 0.32], colorB: [0.42, 0.92, 0.50], glow: 1.25 },
-    // Rare storm-scarred / geothermal geological formations independent of weather fronts
-    { id: 'voltaicSpire',   placement: 'ground',  density: 0.032, scaleMin: 1.0, scaleMax: 2.7, colorA: [0.16, 0.22, 0.32], colorB: [0.54, 0.88, 0.98], glow: 2.60 },
-    { id: 'ashCairn',       placement: 'ground',  density: 0.038, scaleMin: 0.85, scaleMax: 2.2, colorA: [0.16, 0.18, 0.16], colorB: [0.98, 0.42, 0.12], glow: 2.00 },
-  ],
+  ecology: {
+    floraA:   [0.06, 0.38, 0.18],
+    floraB:   [0.24, 0.80, 0.40],
+    accentA:  [0.22, 0.86, 0.48],
+    accentB:  [0.78, 0.94, 0.26],
+    critterA: [0.12, 0.52, 0.42],
+    critterB: [0.38, 0.96, 0.68],
+    ventA:    [0.14, 0.20, 0.18],
+    ventB:    [0.42, 0.96, 0.54],
+    glowScale: 1.00,
+  },
 
-  ambientEntities: [
-    { id: 'skyRay',    density: 0.036, scaleMin: 0.90, scaleMax: 1.65, colorA: [0.08, 0.36, 0.30], colorB: [0.24, 0.82, 0.60], glow: 1.1, speed: 0.75, orbitRadius: 24.0 },
-    { id: 'sporeMote', density: 0.16,  scaleMin: 0.12, scaleMax: 0.26, colorA: [0.40, 0.96, 0.58], colorB: [0.85, 0.96, 0.36], glow: 2.0, speed: 0.40, orbitRadius: 5.5 },
-  ],
+  compatible: {
+    ground: [
+      { id: 'canopyUmbrella', density: 0.36 },
+      { id: 'alienFrond',     density: 0.58 },
+      { id: 'crimsonCycad',   density: 0.40 },
+      { id: 'featherReed',    density: 0.46 },
+      { id: 'glowFungus',     density: 0.30 },
+      { id: 'bladderTree',    density: 0.26 },
+    ],
+    ceiling: [
+      { id: 'lanternVine',    density: 0.54 },
+      { id: 'hangingTendril', density: 0.52 },
+    ],
+    submerged: [],
+    airCritters: [
+      { id: 'skyRay',       weight: 1.00 },
+      { id: 'plumeGlider',  weight: 0.95 },
+      { id: 'ribbonWyrm',   weight: 0.90 },
+      { id: 'aeroNautilus', weight: 0.80 },
+      { id: 'jellyFloater', weight: 0.70 },
+    ],
+    waterCritters: [],
+    motes: [
+      { id: 'gossamerSprite', density: 0.16 },
+      { id: 'sporeMote',      density: 0.16 },
+    ],
+    structures: [
+      { id: 'alienObelisk' },
+      { id: 'stoneRing' },
+      { id: 'triSpireCairn' },
+    ],
+  },
 
-  statefulEntities: [
-    { id: 'skyRay',       weight: 1.0, colorA: [0.18, 0.66, 0.50], colorB: [0.52, 1.00, 0.76], glow: 1.5 },
-    { id: 'jellyFloater', weight: 0.35, colorA: [0.30, 0.96, 0.68], colorB: [0.85, 1.00, 0.45], glow: 2.0 },
-  ],
-
-  structures: [
-    { id: 'alienObelisk', weight: 0.8, colorA: [0.12, 0.24, 0.20], colorB: [0.40, 1.00, 0.65], glow: 2.1 },
-    { id: 'stoneRing',    weight: 0.6, colorA: [0.14, 0.28, 0.22], colorB: [0.70, 1.00, 0.45], glow: 1.7 },
-  ],
+  quotas: { ground: 3, ceiling: 1, submerged: 0, air: 2, water: 0, mote: 1, structure: 2 },
 
   audio: {
     baseFreq: 61.74, // B1

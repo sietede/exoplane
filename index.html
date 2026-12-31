@@ -162,6 +162,7 @@
     .move-btn:hover { background: rgba(76, 242, 214, 0.28); border-color: var(--accent); }
 
     .seg-group { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+    .seg-group-2 { grid-template-columns: repeat(2, 1fr); }
     .seg-btn {
       padding: 8px 0; border-radius: 9px; cursor: pointer;
       background: rgba(255, 255, 255, 0.06); border: 1px solid var(--border-glass);
@@ -478,6 +479,17 @@
           <button class="seg-btn" data-timescale="0">Pause</button>
           <button class="seg-btn active" data-timescale="1">1×</button>
           <button class="seg-btn" data-timescale="10">10×</button>
+        </div>
+      </div>
+
+      <div class="field">
+        <div class="field-label">
+          <span>Biome Ecology</span>
+          <span id="ecology-mode-desc">Per-Region · unique per biome pocket</span>
+        </div>
+        <div class="seg-group seg-group-2">
+          <button class="seg-btn active" data-ecology-mode="region">Per-Region</button>
+          <button class="seg-btn" data-ecology-mode="seed">Per-Seed</button>
         </div>
       </div>
 

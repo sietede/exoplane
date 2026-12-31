@@ -34,7 +34,7 @@ function aabbInFrustum(planes, minX, minY, minZ, maxX, maxY, maxZ) {
 }
 
 export class FarScatterPool {
-  constructor(device, qualityPreset, viewDistPreset, biomeGpuBuffer, ruleGpuBuffer, biomeCount, ruleCount, effectGpuBuffer, effectCount) {
+  constructor(device, qualityPreset, viewDistPreset, biomeGpuBuffer, ruleGpuBuffer, biomeCount, ruleCount, effectGpuBuffer, effectCount, ecologyMode = 'region') {
     this.device = device;
     this.biomeGpuBuffer = biomeGpuBuffer;
     this.ruleGpuBuffer = ruleGpuBuffer;
@@ -42,6 +42,7 @@ export class FarScatterPool {
     this.ruleCount = ruleCount;
     this.effectGpuBuffer = effectGpuBuffer;
     this.effectCount = effectCount;
+    this.ecologyMode = ecologyMode;
 
     this.maxTiles = viewDistPreset.farScatterMaxTiles;
     this.voxelEdge = viewDistPreset.fogEnd;
@@ -335,6 +336,7 @@ export class FarScatterPool {
       this._buildU32[base + 6] = this.ruleCount >>> 0;
       this._buildU32[base + 7] = this.effectCount >>> 0;
       this._buildF32[base + 8] = this.scatterDensityScale;
+      this._buildF32[base + 9] = this.ecologyMode === 'region' ? 1.0 : 0.0;
     }
     this.device.queue.writeBuffer(
       this.buildParamsBuffer,

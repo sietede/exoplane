@@ -16,9 +16,19 @@ import ashDrifter from './ash-drifter.js';
 import dustWisp from './dust-wisp.js';
 import cinderEmber from './cinder-ember.js';
 import voltaicBolt from './voltaic-bolt.js';
+import skyLeviathan from './sky-leviathan.js';
+import ribbonWyrm from './ribbon-wyrm.js';
+import prismKite from './prism-kite.js';
+import lanternScarab from './lantern-scarab.js';
+import aeroNautilus from './aero-nautilus.js';
+import plumeGlider from './plume-glider.js';
+import abyssalEel from './abyssal-eel.js';
+import reefMedusa from './reef-medusa.js';
+import gossamerSprite from './gossamer-sprite.js';
 
 import { REGISTERED_BIOMES, evalBiomeBlend } from '../biomes/index.js';
 import { REGISTERED_EFFECTS, evalEffectBlend } from '../effects/index.js';
+import { ecologyResolver } from '../ecology/index.js';
 import { evalDensity, evalDensityNormal, evalMacroHeight } from '../world/density.js';
 
 export const REGISTERED_ENTITIES = [
@@ -34,6 +44,15 @@ export const REGISTERED_ENTITIES = [
   dustWisp,
   cinderEmber,
   voltaicBolt,
+  skyLeviathan,
+  ribbonWyrm,
+  prismKite,
+  lanternScarab,
+  aeroNautilus,
+  plumeGlider,
+  abyssalEel,
+  reefMedusa,
+  gossamerSprite,
 ];
 
 const ENTITY_MAP = new Map(REGISTERED_ENTITIES.map((e) => [e.id, e]));
@@ -119,9 +138,13 @@ export class StatefulEntityPool {
     const biome = REGISTERED_BIOMES[blend.b0];
     const effBlend = evalEffectBlend(wx, wz, seed, time);
 
-    // Combine biome creatures + biome-independent regional effect creatures at (wx, wz)
+    // Combine biome creatures (resolved deterministically per-region or per-seed) + biome-independent regional effect creatures
+    ecologyResolver.setSeed(seed);
+    const biomeCritters = biome.compatible
+      ? ecologyResolver.getStatefulCrittersAt(biome, wx, wz)
+      : (biome.statefulEntities || []);
     const choices = [];
-    for (const c of (biome.statefulEntities || [])) {
+    for (const c of biomeCritters) {
       choices.push({ spec: c, weight: c.weight ?? 1.0, fromEffect: false });
     }
     const effSlots = [
@@ -161,10 +184,11 @@ export class StatefulEntityPool {
     const handle = this.meshRegistry.get(spec.id);
     if (!plugin || !handle || !plugin.updateStateful) return null;
 
-    // For initial spawns of colossal migrators, keep them gracefully distant so none start right in front of the nose
+    // For initial spawns of colossal creatures, keep them gracefully distant so none start right in front of the nose
     let spawnX = wx;
     let spawnZ = wz;
-    if (initial && plugin.id === 'astralSpindle' && dist < this.voxelEdge * 0.44) {
+    const isGiant = plugin.id === 'astralSpindle' || plugin.id === 'skyLeviathan';
+    if (initial && isGiant && dist < this.voxelEdge * 0.44) {
       const pushDist = this.voxelEdge * 0.48 + Math.random() * (this.fogEnd * 0.85 - this.voxelEdge * 0.48);
       spawnX = playerX + Math.cos(ang) * pushDist;
       spawnZ = playerZ + Math.sin(ang) * pushDist;
@@ -183,10 +207,13 @@ export class StatefulEntityPool {
     } else {
       const floorY = Math.max(height, SEA_LEVEL);
       const isColossal = plugin.id === 'astralSpindle';
+      const isLeviathan = plugin.id === 'skyLeviathan';
       wy = isColossal
         ? floorY + 32.0 + Math.random() * 30.0
-        : floorY + 10.0 + Math.random() * 24.0;
-      const minClear = isColossal ? 12.0 : 4.5;
+        : isLeviathan
+          ? floorY + 22.0 + Math.random() * 26.0
+          : floorY + 10.0 + Math.random() * 24.0;
+      const minClear = isColossal ? 12.0 : isLeviathan ? 8.0 : 4.5;
       for (let tries = 0; tries < 6 && evalDensity(spawnX, wy, spawnZ, seed) < minClear; tries++) {
         wy += 8.0;
       }

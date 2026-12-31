@@ -14,6 +14,7 @@ import { registerAllEntities, REGISTERED_ENTITIES } from '../entities/index.js';
 import { registerAllStructures } from '../structures/index.js';
 import { REGISTERED_BIOMES } from '../biomes/index.js';
 import { REGISTERED_EFFECTS, computeEffectWorldStats } from '../effects/index.js';
+import { ecologyResolver } from '../ecology/index.js';
 
 const ANIM_MODE_NAMES = Object.fromEntries(
   Object.entries(ANIM_MODE).map(([name, val]) => [val, name])
@@ -514,76 +515,102 @@ export function buildObjectCatalog() {
       atmosphere: biome.atmosphere,
     };
 
-    const propCount = (biome.props || []).length;
-    for (const p of (biome.props || [])) {
-      pushRule(p.id, {
-        sourceType: 'biome',
-        kind: 'prop',
-        kindLabel: PLACEMENT_LABELS[p.placement] || p.placement || 'Ground Surface',
-        biome: biomeMeta,
-        source: biomeMeta,
-        sourceWorldShare: biomeWorldShare,
-        biomeWorldShare,
-        placement: p.placement || 'ground',
-        density: p.density ?? 0.2,
-        effectiveChancePerVert: ((p.density ?? 0.2) * 0.12) / Math.max(1, propCount),
-        scaleMin: p.scaleMin ?? 0.8,
-        scaleMax: p.scaleMax ?? 2.0,
-        colorA: p.colorA ?? [0.4, 0.85, 0.8],
-        colorB: p.colorB ?? [0.6, 0.9, 1.0],
-        glow: p.glow ?? 1.0,
-      });
+    const niches = ecologyResolver.getCompatibleNiches(biome);
+
+    const propNiches = [niches.ground, niches.ceil, niches.sub];
+    for (const niche of propNiches) {
+      const count = niche.rules.length;
+      if (count === 0) continue;
+      const quota = Math.max(1, Math.min(count, niche.quota || count));
+      const assignProb = quota / count;
+      for (const p of niche.rules) {
+        pushRule(p.id, {
+          sourceType: 'biome',
+          kind: 'prop',
+          kindLabel: PLACEMENT_LABELS[p.placement] || p.placement || 'Ground Surface',
+          biome: biomeMeta,
+          source: biomeMeta,
+          sourceWorldShare: biomeWorldShare * assignProb,
+          biomeWorldShare: biomeWorldShare * assignProb,
+          placement: p.placement || 'ground',
+          density: p.density ?? 0.2,
+          effectiveChancePerVert: (((p.density ?? 0.2) * 0.12) / quota) * assignProb,
+          scaleMin: p.scaleMin ?? 0.8,
+          scaleMax: p.scaleMax ?? 2.0,
+          colorA: p.colorA ?? [0.4, 0.85, 0.8],
+          colorB: p.colorB ?? [0.6, 0.9, 1.0],
+          glow: p.glow ?? 1.0,
+        });
+      }
     }
 
-    const ambCount = (biome.ambientEntities || []).length;
-    for (const a of (biome.ambientEntities || [])) {
-      const ent = entityPluginMap.get(a.id);
-      const habitat = a.habitat ?? ent?.habitat ?? 'air';
-      pushRule(a.id, {
-        sourceType: 'biome',
-        kind: 'ambient',
-        kindLabel: habitat === 'water' ? 'Ambient Underwater' : 'Ambient Airborne',
-        biome: biomeMeta,
-        source: biomeMeta,
-        sourceWorldShare: biomeWorldShare,
-        biomeWorldShare,
-        habitat,
-        density: a.density ?? 0.05,
-        effectiveChancePerVert: ((a.density ?? 0.05) * 0.055) / Math.max(1, ambCount),
-        scaleMin: a.scaleMin ?? 0.5,
-        scaleMax: a.scaleMax ?? 1.5,
-        speed: a.speed ?? 0.8,
-        orbitRadius: a.orbitRadius ?? 8.0,
-        colorA: a.colorA ?? [0.3, 0.9, 0.9],
-        colorB: a.colorB ?? [0.8, 0.4, 1.0],
-        glow: a.glow ?? 1.5,
-      });
+    const ambNiches = [
+      { niche: niches.air,   baseScale: 0.055, defaultHabitat: 'air' },
+      { niche: niches.water, baseScale: 0.068, defaultHabitat: 'water' },
+      { niche: niches.mote,  baseScale: 0.055, defaultHabitat: 'air' },
+    ];
+    for (const { niche, baseScale, defaultHabitat } of ambNiches) {
+      const count = niche.rules.length;
+      if (count === 0) continue;
+      const quota = Math.max(1, Math.min(count, niche.quota || count));
+      const assignProb = quota / count;
+      for (const a of niche.rules) {
+        const ent = entityPluginMap.get(a.id);
+        const habitat = a.habitat === 'water' || ent?.habitat === 'water' ? 'water' : defaultHabitat;
+        pushRule(a.id, {
+          sourceType: 'biome',
+          kind: 'ambient',
+          kindLabel: habitat === 'water' ? 'Ambient Underwater' : 'Ambient Airborne',
+          biome: biomeMeta,
+          source: biomeMeta,
+          sourceWorldShare: biomeWorldShare * assignProb,
+          biomeWorldShare: biomeWorldShare * assignProb,
+          habitat,
+          density: a.density ?? 0.05,
+          effectiveChancePerVert: (((a.density ?? 0.05) * baseScale) / quota) * assignProb,
+          scaleMin: a.scaleMin ?? 0.5,
+          scaleMax: a.scaleMax ?? 1.5,
+          speed: a.speed ?? 0.8,
+          orbitRadius: a.orbitRadius ?? 8.0,
+          colorA: a.colorA ?? [0.3, 0.9, 0.9],
+          colorB: a.colorB ?? [0.8, 0.4, 1.0],
+          glow: a.glow ?? 1.5,
+        });
+      }
     }
 
-    const statefulList = biome.statefulEntities || [];
+    const statefulList = [...niches.air.rules, ...niches.water.rules].filter((c) => {
+      const ent = entityPluginMap.get(c.id);
+      return (c.weight ?? 0) > 0 && ent && typeof ent.updateStateful === 'function';
+    });
     const totalStatefulWeight = statefulList.reduce((s, x) => s + (x.weight ?? 1.0), 0) || 1.0;
     for (const s of statefulList) {
       const ent = entityPluginMap.get(s.id);
       const habitat = ent?.habitat ?? 'air';
       const weight = s.weight ?? 1.0;
+      const nicheRef = habitat === 'water' ? niches.water : niches.air;
+      const assignProb = nicheRef.rules.length > 0 ? Math.min(1, (nicheRef.quota || 1) / nicheRef.rules.length) : 1;
       pushRule(s.id, {
         sourceType: 'biome',
         kind: 'stateful',
         kindLabel: habitat === 'water' ? 'Stateful AI Swimmer' : 'Stateful AI Flier',
         biome: biomeMeta,
         source: biomeMeta,
-        sourceWorldShare: biomeWorldShare,
-        biomeWorldShare,
+        sourceWorldShare: biomeWorldShare * assignProb,
+        biomeWorldShare: biomeWorldShare * assignProb,
         habitat,
         weight,
-        biomeWeightShare: weight / totalStatefulWeight,
+        biomeWeightShare: (weight / totalStatefulWeight) * assignProb,
         colorA: s.colorA ?? [0.3, 0.9, 0.9],
         colorB: s.colorB ?? [0.8, 0.4, 1.0],
         glow: s.glow ?? 1.8,
       });
     }
 
-    const structList = biome.structures || [];
+    const structList = niches.structure.rules;
+    const structCount = structList.length;
+    const structQuota = Math.max(1, Math.min(structCount, niches.structure.quota || structCount));
+    const structAssignProb = structCount > 0 ? structQuota / structCount : 0;
     const totalStructWeight = structList.reduce((s, x) => s + (x.weight ?? 1.0), 0) || 1.0;
     for (const st of structList) {
       const weight = st.weight ?? 1.0;
@@ -593,12 +620,12 @@ export function buildObjectCatalog() {
         kindLabel: 'POI Landmark',
         biome: biomeMeta,
         source: biomeMeta,
-        sourceWorldShare: biomeWorldShare,
-        biomeWorldShare,
+        sourceWorldShare: biomeWorldShare * structAssignProb,
+        biomeWorldShare: biomeWorldShare * structAssignProb,
         placement: 'ground',
         weight,
-        biomeWeightShare: weight / totalStructWeight,
-        biomeUniformShare: 1.0 / Math.max(1, structList.length),
+        biomeWeightShare: (weight / totalStructWeight) * structAssignProb,
+        biomeUniformShare: (1.0 / Math.max(1, structQuota)) * structAssignProb,
         cellSizeMeters: STRUCTURE_CELL_SIZE,
         cellSpawnChance: STRUCTURE_CELL_SPAWN_CHANCE,
         scaleMin: STRUCTURE_SCALE_MIN,

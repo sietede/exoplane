@@ -47,7 +47,7 @@ function segmentInFrustum(ax, ay, az, bx, by, bz, radius, planes) {
 }
 
 export class ChunkPool {
-  constructor(device, qualityPreset, viewDistPreset, biomeGpuBuffer, ruleGpuBuffer, biomeCount, ruleCount, effectGpuBuffer, effectCount) {
+  constructor(device, qualityPreset, viewDistPreset, biomeGpuBuffer, ruleGpuBuffer, biomeCount, ruleCount, effectGpuBuffer, effectCount, ecologyMode = 'region') {
     this.device = device;
     this.qualityPreset = qualityPreset;
     this.viewDistPreset = viewDistPreset;
@@ -57,6 +57,7 @@ export class ChunkPool {
     this.ruleCount = ruleCount;
     this.effectGpuBuffer = effectGpuBuffer;
     this.effectCount = effectCount;
+    this.ecologyMode = ecologyMode;
 
     this.maxSlots = viewDistPreset.maxSlots;
     this.loadRadius = viewDistPreset.loadRadiusChunks;
@@ -569,6 +570,7 @@ export class ChunkPool {
       this._buildParamsU32[base + 6] = this.ruleCount >>> 0;
       this._buildParamsU32[base + 7] = this.effectCount >>> 0;
       this._buildParamsF32[base + 8] = this.scatterDensityScale;
+      this._buildParamsF32[base + 9] = this.ecologyMode === 'region' ? 1.0 : 0.0;
     }
     this.device.queue.writeBuffer(
       this.buildParamsBuffer,

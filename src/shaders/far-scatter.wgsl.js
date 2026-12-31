@@ -206,13 +206,21 @@ fn scatterFarTile(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
   }
 
-  // 1. Biome Ground & Shore Flora / Crystals / Vents / Spires
-  let propStart = bio.meta0.y;
-  let propCount = bio.meta0.z;
+  // 1. Biome Ground & Shore Flora / Crystals / Vents / Spires via niche-grouped deterministic ecology
+  let isRegionMode = farBuild.scatter.y > 0.5;
+  var regionKey: u32 = seed;
+  var hasRegionKey: bool = false;
   let biomeFloraScale = 1.0 - floraSuppress;
 
-  if (wantGround && propCount > 0u) {
-    let rulePick = propStart + (hash2i(gx, gz, seed ^ 0x1F2E3D4Cu) % propCount);
+  let groundNiche = bitcast<u32>(bio.topCoverColor.w);
+  let groundCount = (groundNiche >> 16u) & 0xFFu;
+  if (wantGround && groundCount > 0u && r0 < 0.72 * densityScale * clumpMult * biomeFloraScale) {
+    if (isRegionMode && !hasRegionKey) {
+      regionKey = evalPrimaryBiomeCellHash(wx, wz, seed);
+      hasRegionKey = true;
+    }
+    let hPick = hash2i(gx, gz, seed ^ 0x1F2E3D4Cu);
+    let rulePick = pickNicheRuleIndex(groundNiche, bio.meta0.x, 0x1B873593u, regionKey, hPick, isRegionMode);
     let rule = scatterRules[rulePick];
     let mode = rule.ruleMeta.y;
     let modeOk = (mode == 0u || mode == 4u);
@@ -241,46 +249,52 @@ fn scatterFarTile(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
   }
 
-  // 2. Airborne Ambient Creatures (sky-rays, jelly-floaters, crystal-moths, tide-gliders; skip tiny motes & swimmers)
-  let ambStart = bio.meta0.w & 0xFFFFu;
-  let ambCount = (bio.meta0.w >> 16u) & 0xFFFFu;
-  if (nrm.y > 0.35 && ambCount > 0u) {
+  // 2. Airborne Ambient Creatures (sky-rays, leviathans, ribbon-wyrms, prism-kites, etc.; skip tiny motes & swimmers)
+  let airNiche = bitcast<u32>(bio.skyHorizon.w);
+  let airCount = (airNiche >> 16u) & 0xFFu;
+  if (nrm.y > 0.35 && airCount > 0u) {
     let hAmb = hash2i(gx, gz, seed ^ 0x71B3D5F7u);
-    let rulePick = ambStart + (hAmb % ambCount);
-    let rule = scatterRules[rulePick];
-    let isWaterHabit = rule.ruleMeta.w == 2u;
-    let animMode = rule.ruleMeta.z;
-    if (!isWaterHabit && animMode != 5u) {
-      let rAmb = hashToFloat01(pcg32(hAmb));
-      if (rAmb < rule.params.x * 0.30 * densityScale) {
-        let iSlot = atomicAdd(&tileCounters[slot].instCount, 1u);
-        if (iSlot < MAX_FAR_INSTANCES_PER_TILE) {
-          let h1 = pcg32(hAmb ^ 0x13572468u);
-          let h2 = pcg32(h1 ^ 0x86427531u);
-          let orbitR = clamp(rule.colorB.w, 0.0, 255.0);
-          var clearFloor = max(macroH, SEA_LEVEL + 1.5);
-          if (orbitR >= 8.0) {
-            let rChk = orbitR;
-            let oh1 = evalMacroHeightWithParams(wx + rChk, wz, blendTerrain(evalBiomeBlend(wx + rChk, wz, seed, biomeCount)), seed);
-            let oh2 = evalMacroHeightWithParams(wx - rChk, wz, blendTerrain(evalBiomeBlend(wx - rChk, wz, seed, biomeCount)), seed);
-            let oh3 = evalMacroHeightWithParams(wx, wz + rChk, blendTerrain(evalBiomeBlend(wx, wz + rChk, seed, biomeCount)), seed);
-            let oh4 = evalMacroHeightWithParams(wx, wz - rChk, blendTerrain(evalBiomeBlend(wx, wz - rChk, seed, biomeCount)), seed);
-            clearFloor = max(clearFloor, max(max(oh1, oh2), max(oh3, oh4)) + 4.5);
+    let rAmb = hashToFloat01(pcg32(hAmb));
+    if (rAmb < 0.045 * densityScale) {
+      if (isRegionMode && !hasRegionKey) {
+        regionKey = evalPrimaryBiomeCellHash(wx, wz, seed);
+        hasRegionKey = true;
+      }
+      let rulePick = pickNicheRuleIndex(airNiche, bio.meta0.x, 0x27D4EB2Fu, regionKey, hAmb, isRegionMode);
+      let rule = scatterRules[rulePick];
+      let isWaterHabit = (rule.ruleMeta.w & 2u) != 0u;
+      let animMode = rule.ruleMeta.z;
+      if (!isWaterHabit && animMode != 5u) {
+        if (rAmb < rule.params.x * 0.30 * densityScale) {
+          let iSlot = atomicAdd(&tileCounters[slot].instCount, 1u);
+          if (iSlot < MAX_FAR_INSTANCES_PER_TILE) {
+            let h1 = pcg32(hAmb ^ 0x13572468u);
+            let h2 = pcg32(h1 ^ 0x86427531u);
+            let orbitR = clamp(rule.colorB.w, 0.0, 255.0);
+            var clearFloor = max(macroH, SEA_LEVEL + 1.5);
+            if (orbitR >= 8.0) {
+              let rChk = orbitR;
+              let oh1 = evalMacroHeightWithParams(wx + rChk, wz, blendTerrain(evalBiomeBlend(wx + rChk, wz, seed, biomeCount)), seed);
+              let oh2 = evalMacroHeightWithParams(wx - rChk, wz, blendTerrain(evalBiomeBlend(wx - rChk, wz, seed, biomeCount)), seed);
+              let oh3 = evalMacroHeightWithParams(wx, wz + rChk, blendTerrain(evalBiomeBlend(wx, wz + rChk, seed, biomeCount)), seed);
+              let oh4 = evalMacroHeightWithParams(wx, wz - rChk, blendTerrain(evalBiomeBlend(wx, wz - rChk, seed, biomeCount)), seed);
+              clearFloor = max(clearFloor, max(max(oh1, oh2), max(oh3, oh4)) + 4.5);
+            }
+            let minLift = 6.0 + min(14.0, orbitR * 0.45);
+            let lift = minLift + hashToFloat01(pcg32(h1 ^ 0x2222u)) * 18.0;
+            let scale = mix(rule.params.y, rule.params.z, hashToFloat01(h1));
+            let yaw = hashToFloat01(h2) * 6.2831853;
+            let speed = rule.colorA.w;
+            let orbitRu = u32(orbitR);
+            let col = mix(rule.colorA.rgb, rule.colorB.rgb, hashToFloat01(pcg32(h2)));
+            let meshId = rule.ruleMeta.x;
+            let packedMeta = (meshId & 0xFFu) | ((animMode & 0xFFu) << 8u) | ((orbitRu & 0xFFu) << 16u) | (farAirFlags << 24u);
+            tileInstances[slot * MAX_FAR_INSTANCES_PER_TILE + iSlot] = InstanceGpuData(
+              vec4<f32>(localX, clearFloor + lift, localZ, scale),
+              vec4<f32>(yaw, speed, hashToFloat01(h0) * 6.2831853, bitcast<f32>(packedMeta)),
+              vec4<f32>(col, rule.params.w)
+            );
           }
-          let minLift = 6.0 + min(12.0, orbitR * 0.45);
-          let lift = minLift + hashToFloat01(pcg32(h1 ^ 0x2222u)) * 18.0;
-          let scale = mix(rule.params.y, rule.params.z, hashToFloat01(h1));
-          let yaw = hashToFloat01(h2) * 6.2831853;
-          let speed = rule.colorA.w;
-          let orbitRu = u32(orbitR);
-          let col = mix(rule.colorA.rgb, rule.colorB.rgb, hashToFloat01(pcg32(h2)));
-          let meshId = rule.ruleMeta.x;
-          let packedMeta = (meshId & 0xFFu) | ((animMode & 0xFFu) << 8u) | ((orbitRu & 0xFFu) << 16u) | (farAirFlags << 24u);
-          tileInstances[slot * MAX_FAR_INSTANCES_PER_TILE + iSlot] = InstanceGpuData(
-            vec4<f32>(localX, clearFloor + lift, localZ, scale),
-            vec4<f32>(yaw, speed, hashToFloat01(h0) * 6.2831853, bitcast<f32>(packedMeta)),
-            vec4<f32>(col, rule.params.w)
-          );
         }
       }
     }

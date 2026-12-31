@@ -6,9 +6,20 @@ import crystalShatter from './crystal-shatter.js';
 import ochreArches from './ochre-arches.js';
 import veridianMist from './veridian-mist.js';
 import abyssalOcean from './abyssal-ocean.js';
+import glacialCryospire from './glacial-cryospire.js';
+import sunkenCenotes from './sunken-cenotes.js';
+import bismuthZiggurats from './bismuth-ziggurats.js';
+import opalineDunes from './opaline-dunes.js';
+import sulfurTerraces from './sulfur-terraces.js';
+import crimsonHighlands from './crimson-highlands.js';
+import alabasterKarst from './alabaster-karst.js';
+import mirrorSalars from './mirror-salars.js';
+import verdigrisBadlands from './verdigris-badlands.js';
+import obsidianTrench from './obsidian-trench.js';
 
 import { BIOME_CELL_SIZE_MIN, BIOME_CELL_SIZE_MAX } from '../config.js';
 import { fnv1a32, pcg32, hash2i, hash3i, hashToFloat01, fbm2D } from '../seed.js';
+import { ecologyResolver } from '../ecology/index.js';
 
 // Register all biome plugins here — no shader changes required when adding more!
 export const REGISTERED_BIOMES = [
@@ -17,6 +28,16 @@ export const REGISTERED_BIOMES = [
   ochreArches,
   veridianMist,
   abyssalOcean,
+  glacialCryospire,
+  sunkenCenotes,
+  bismuthZiggurats,
+  opalineDunes,
+  sulfurTerraces,
+  crimsonHighlands,
+  alabasterKarst,
+  mirrorSalars,
+  verdigrisBadlands,
+  obsidianTrench,
 ].map((b, index) => ({
   ...b,
   index,
@@ -29,8 +50,32 @@ export const RULE_GPU_STRIDE_FLOATS = 16;  // 64 bytes (4 x vec4)
 
 const PLACEMENT_MAP = { ground: 0, ceiling: 1, air: 2, submerged: 3, shore: 4 };
 
-// Pack all registered biomes + variable-length prop/ambient rule slices for GPU storage buffers.
-export function packBiomesForGpu(meshRegistry) {
+function packNicheHeader(start, count, quota) {
+  return ((start & 0xFFFF) | ((count & 0xFF) << 16) | ((quota & 0xFF) << 24)) >>> 0;
+}
+
+// Maximum possible biome scatter rules across both 'region' and 'seed' ecology modes
+export function computeMaxBiomeRuleCount(meshRegistry) {
+  let total = 0;
+  for (let i = 0; i < REGISTERED_BIOMES.length; i++) {
+    const b = REGISTERED_BIOMES[i];
+    const niches = ecologyResolver.getCompatibleNiches(b);
+    const lists = [niches.ground.rules, niches.ceil.rules, niches.sub.rules, niches.air.rules, niches.water.rules, niches.mote.rules];
+    for (const list of lists) {
+      for (const r of list) {
+        if (meshRegistry.get(r.id)) total++;
+      }
+    }
+  }
+  return Math.max(1, total);
+}
+
+// Pack all registered biomes + variable-length niche prop/ambient rule slices for GPU storage buffers.
+// Honors ecologyResolver.mode ('region' = pack full compatible pools + quotas; 'seed' = pack pre-selected subset).
+export function packBiomesForGpu(meshRegistry, worldSeed = null, ecologyMode = null) {
+  if (worldSeed !== null) ecologyResolver.setSeed(worldSeed);
+  if (ecologyMode !== null) ecologyResolver.setMode(ecologyMode);
+
   const biomes = REGISTERED_BIOMES;
   const rules = [];
 
@@ -38,10 +83,9 @@ export function packBiomesForGpu(meshRegistry) {
   const f32 = new Float32Array(biomeBuf);
   const u32 = new Uint32Array(biomeBuf);
 
-  for (let i = 0; i < biomes.length; i++) {
-    const b = biomes[i];
-    const propStart = rules.length;
-    for (const p of (b.props || [])) {
+  const pushPropRules = (list) => {
+    const start = rules.length;
+    for (const p of (list || [])) {
       const handle = meshRegistry.get(p.id);
       if (!handle) continue;
       rules.push({
@@ -59,18 +103,20 @@ export function packBiomesForGpu(meshRegistry) {
         orbitRadius: p.orbitRadius ?? 0.0,
       });
     }
-    const propCount = rules.length - propStart;
+    return { start, count: rules.length - start };
+  };
 
-    const ambientStart = rules.length;
-    for (const a of (b.ambientEntities || [])) {
+  const pushAmbientRules = (list, isWater = false) => {
+    const start = rules.length;
+    for (const a of (list || [])) {
       const handle = meshRegistry.get(a.id);
       if (!handle) continue;
-      const isWater = a.habitat === 'water';
+      const waterFlag = isWater || a.habitat === 'water';
       rules.push({
         meshId: handle.meshId,
         placementMode: 2, // air or water ambient
         animMode: handle.animMode,
-        flags: isWater ? 2 : 1,
+        flags: waterFlag ? 2 : 1,
         density: a.density ?? 0.05,
         scaleMin: a.scaleMin ?? 0.5,
         scaleMax: a.scaleMax ?? 1.5,
@@ -81,14 +127,29 @@ export function packBiomesForGpu(meshRegistry) {
         orbitRadius: a.orbitRadius ?? 8.0,
       });
     }
-    const ambientCount = rules.length - ambientStart;
+    return { start, count: rules.length - start };
+  };
+
+  for (let i = 0; i < biomes.length; i++) {
+    const b = biomes[i];
+    const niches = ecologyResolver.getNichesForGpu(b);
+
+    const propStart = rules.length;
+    const gSlice = pushPropRules(niches.ground.rules);
+    const cSlice = pushPropRules(niches.ceil.rules);
+    const sSlice = pushPropRules(niches.sub.rules);
+    const propCount = rules.length - propStart;
+
+    const aSlice = pushAmbientRules(niches.air.rules, false);
+    const wSlice = pushAmbientRules(niches.water.rules, true);
+    const mSlice = pushAmbientRules(niches.mote.rules, false);
 
     const o = i * BIOME_GPU_STRIDE_FLOATS;
     // meta0: vec4<u32>
     u32[o + 0] = b.idHash >>> 0;
     u32[o + 1] = propStart >>> 0;
     u32[o + 2] = propCount >>> 0;
-    u32[o + 3] = ((ambientStart & 0xFFFF) | ((ambientCount & 0xFFFF) << 16)) >>> 0;
+    u32[o + 3] = packNicheHeader(mSlice.start, mSlice.count, Math.min(mSlice.count, niches.mote.quota));
 
     // meta1: vec4<f32>
     f32[o + 4] = b.rarity;
@@ -126,35 +187,35 @@ export function packBiomesForGpu(meshRegistry) {
     f32[o + 26] = b.material.creviceColor[2];
     f32[o + 27] = b.atmosphere.fogDensity;
 
-    // topCoverColor
+    // topCoverColor.rgb + packed ground niche header (u32 bitcast in scatter WGSL)
     f32[o + 28] = b.material.topCoverColor[0];
     f32[o + 29] = b.material.topCoverColor[1];
     f32[o + 30] = b.material.topCoverColor[2];
-    f32[o + 31] = 0.0;
+    u32[o + 31] = packNicheHeader(gSlice.start, gSlice.count, Math.min(gSlice.count, niches.ground.quota));
 
-    // emissiveColor
+    // emissiveColor.rgb + packed ceiling niche header
     f32[o + 32] = b.material.emissiveColor[0];
     f32[o + 33] = b.material.emissiveColor[1];
     f32[o + 34] = b.material.emissiveColor[2];
-    f32[o + 35] = 0.0;
+    u32[o + 35] = packNicheHeader(cSlice.start, cSlice.count, Math.min(cSlice.count, niches.ceil.quota));
 
-    // skyZenith
+    // skyZenith.rgb + packed submerged niche header
     f32[o + 36] = b.atmosphere.skyZenith[0];
     f32[o + 37] = b.atmosphere.skyZenith[1];
     f32[o + 38] = b.atmosphere.skyZenith[2];
-    f32[o + 39] = 0.0;
+    u32[o + 39] = packNicheHeader(sSlice.start, sSlice.count, Math.min(sSlice.count, niches.sub.quota));
 
-    // skyHorizon
+    // skyHorizon.rgb + packed airborne critter niche header
     f32[o + 40] = b.atmosphere.skyHorizon[0];
     f32[o + 41] = b.atmosphere.skyHorizon[1];
     f32[o + 42] = b.atmosphere.skyHorizon[2];
-    f32[o + 43] = 0.0;
+    u32[o + 43] = packNicheHeader(aSlice.start, aSlice.count, Math.min(aSlice.count, niches.air.quota));
 
-    // fogColor
+    // fogColor.rgb + packed aquatic critter niche header
     f32[o + 44] = b.atmosphere.fogColor[0];
     f32[o + 45] = b.atmosphere.fogColor[1];
     f32[o + 46] = b.atmosphere.fogColor[2];
-    f32[o + 47] = 0.0;
+    u32[o + 47] = packNicheHeader(wSlice.start, wSlice.count, Math.min(wSlice.count, niches.water.quota));
   }
 
   // Ensure non-empty rule buffer (at least 1 dummy entry for WebGPU min binding size)

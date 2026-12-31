@@ -6,12 +6,18 @@ import { MeshBuilder, ANIM_MODE } from '../world/mesh-handle.js';
 import { STRUCTURE_CELL_SIZE, SEA_LEVEL } from '../config.js';
 import { hash2i, hash3i, hashToFloat01 } from '../seed.js';
 import { REGISTERED_BIOMES, evalBiomeBlend } from '../biomes/index.js';
+import { ecologyResolver } from '../ecology/index.js';
 import { evalMacroHeight, evalDensity, findSurfaceY } from '../world/density.js';
 
 const MAX_PLACEMENT_ATTEMPTS = 8;
 const CELL_CACHE_LIMIT = 512;
 let cachedSeed = null;
+let cachedEcologyMode = null;
 const cellPlacementCache = new Map();
+
+export function resetStructureCache() {
+  cellPlacementCache.clear();
+}
 
 function buildAlienObelisk() {
   const m = new MeshBuilder();
@@ -172,6 +178,136 @@ function buildTidalArchway() {
   return m.build();
 }
 
+function buildTriSpireCairn() {
+  const m = new MeshBuilder();
+  // Three inward-leaning fluted alien towers framing a central luminous levitating core crystal
+  const baseR = 3.2;
+  for (let i = 0; i < 3; i++) {
+    const a = (i / 3) * Math.PI * 2;
+    const ca = Math.cos(a), sa = Math.sin(a);
+    const ox = ca * baseR, oz = sa * baseR;
+    m.addPrism(ox, -3.2, oz, 1.15, 16.5, 1.05, 5, -ca * 2.1, -sa * 2.1, 0.92, 0.06, 0.0);
+  }
+  // Stepped central anchor dais
+  m.addLathe([
+    { y: -3.2, r: 2.8, glow: 0.02, anim: 0.0 },
+    { y:  0.4, r: 2.4, glow: 0.08, anim: 0.0 },
+    { y:  1.2, r: 1.7, glow: 0.30, anim: 0.0 },
+    { y:  1.8, r: 0.9, glow: 0.65, anim: 0.0 },
+  ], 6);
+  // Central suspended glowing octahedron beacon
+  m.addLathe([
+    { y:  6.4, r: 0.04, glow: 0.96, anim: 0.0 },
+    { y:  8.5, r: 1.35, glow: 1.00, anim: 0.0 },
+    { y: 10.8, r: 0.04, glow: 0.98, anim: 0.0 },
+  ], 6);
+  return m.build();
+}
+
+function buildSunkenRibVault() {
+  const m = new MeshBuilder();
+  // Monumental curved ancient rib-arch colonnade (3 sequential vaulted ribs spanning ~11 m)
+  const ribZ = [-4.6, 0.0, 4.6];
+  const archR = 5.4;
+  const tubeR = 0.72;
+  const segs = 12;
+  const minor = 6;
+  for (let r = 0; r < ribZ.length; r++) {
+    const zOff = ribZ[r];
+    const hScale = r === 1 ? 1.18 : 0.94;
+    // Deep buried piers on both sides so it anchors cleanly on slopes
+    m.addLathe([
+      { y: -3.4, r: 1.15, ox: -archR, oz: zOff, glow: 0.02, anim: 0.0 },
+      { y:  1.4, r: 0.85, ox: -archR, oz: zOff, glow: 0.14, anim: 0.0 },
+    ], 6);
+    m.addLathe([
+      { y: -3.4, r: 1.15, ox:  archR, oz: zOff, glow: 0.02, anim: 0.0 },
+      { y:  1.4, r: 0.85, ox:  archR, oz: zOff, glow: 0.14, anim: 0.0 },
+    ], 6);
+
+    for (let i = 0; i < segs; i++) {
+      const a0 = (i / segs) * Math.PI;
+      const a1 = ((i + 1) / segs) * Math.PI;
+      const c0 = Math.cos(a0), s0 = Math.sin(a0);
+      const c1 = Math.cos(a1), s1 = Math.sin(a1);
+      const glow = (i === 5 || i === 6) ? 0.98 : ((i % 2 === 0) ? 0.42 : 0.14);
+
+      const base0 = m.verts.length / 8;
+      for (let j = 0; j < minor; j++) {
+        const b = (j / minor) * Math.PI * 2;
+        const cb = Math.cos(b), sb = Math.sin(b);
+        const r0 = archR + cb * tubeR;
+        m.addVertex(c0 * r0, 1.2 + s0 * r0 * hScale, zOff + sb * tubeR, c0 * cb, s0 * cb, sb, glow, 0.0);
+      }
+      const base1 = m.verts.length / 8;
+      for (let j = 0; j < minor; j++) {
+        const b = (j / minor) * Math.PI * 2;
+        const cb = Math.cos(b), sb = Math.sin(b);
+        const r1 = archR + cb * tubeR;
+        m.addVertex(c1 * r1, 1.2 + s1 * r1 * hScale, zOff + sb * tubeR, c1 * cb, s1 * cb, sb, glow, 0.0);
+      }
+      for (let j = 0; j < minor; j++) {
+        const jn = (j + 1) % minor;
+        m.addQuad(base0 + j, base0 + jn, base1 + jn, base1 + j);
+      }
+    }
+  }
+  return m.build();
+}
+
+function buildHarmonicSundial() {
+  const m = new MeshBuilder();
+  // Stepped astronomical plinth + tilted concentric astrolabe rings + central gnomon needle
+  m.addLathe([
+    { y: -3.2, r: 3.1, glow: 0.02, anim: 0.0 },
+    { y:  0.6, r: 2.7, glow: 0.08, anim: 0.0 },
+    { y:  1.4, r: 2.0, glow: 0.22, anim: 0.0 },
+    { y:  2.2, r: 1.3, glow: 0.45, anim: 0.0 },
+  ], 8);
+  // Central inclined gnomon needle
+  m.addPrism(0.0, 1.8, 0.0, 0.42, 13.5, 0.42, 6, 1.6, 0.0, 1.00, 0.35, 0.0);
+
+  // Two concentric tilted astrolabe rings
+  const addTiltedRing = (cy, majR, tubeR, tiltX, tiltZ) => {
+    const cx = Math.cos(tiltX), sx = Math.sin(tiltX);
+    const cz = Math.cos(tiltZ), sz = Math.sin(tiltZ);
+    const maj = 18;
+    const min = 6;
+    for (let i = 0; i < maj; i++) {
+      const a0 = (i / maj) * Math.PI * 2;
+      const a1 = ((i + 1) / maj) * Math.PI * 2;
+      const glow = (i % 3 === 0) ? 0.96 : 0.24;
+      const addSlice = (a) => {
+        const ca = Math.cos(a), sa = Math.sin(a);
+        const start = m.verts.length / 8;
+        for (let j = 0; j < min; j++) {
+          const b = (j / min) * Math.PI * 2;
+          const cb = Math.cos(b), sb = Math.sin(b);
+          const rr = majR + cb * tubeR;
+          const lx = ca * rr;
+          const ly = sb * tubeR;
+          const lz = sa * rr;
+          const y1 = ly * cx - lz * sx;
+          const z1 = ly * sx + lz * cx;
+          const x2 = lx * cz - y1 * sz;
+          const y2 = lx * sz + y1 * cz;
+          m.addVertex(x2, cy + y2, z1, ca * cb, sb, sa * cb, glow, 0.0);
+        }
+        return start;
+      };
+      const base0 = addSlice(a0);
+      const base1 = addSlice(a1);
+      for (let j = 0; j < min; j++) {
+        const jn = (j + 1) % min;
+        m.addQuad(base0 + j, base0 + jn, base1 + jn, base1 + j);
+      }
+    }
+  };
+  addTiltedRing(7.4, 5.2, 0.44, 0.55,  0.22);
+  addTiltedRing(7.4, 3.4, 0.34, -0.45, 0.62);
+  return m.build();
+}
+
 // Collect unique buried vertices from a structure mesh (vertices with localY <= maxLocalY)
 function extractBuriedCheckPoints(meshHandle, maxLocalY) {
   const verts = meshHandle.cpuData.vertices;
@@ -198,12 +334,18 @@ export function registerAllStructures(meshRegistry) {
   const crystal = meshRegistry.register('crystalMonolith', ANIM_MODE.STATIC, buildCrystalMonolith, { cullBack: true });
   const beacon  = meshRegistry.register('seaBeacon',       ANIM_MODE.STATIC, buildSeaBeacon,       { cullBack: true });
   const archway = meshRegistry.register('tidalArchway',    ANIM_MODE.STATIC, buildTidalArchway,    { cullBack: true });
+  const cairn   = meshRegistry.register('triSpireCairn',   ANIM_MODE.STATIC, buildTriSpireCairn,   { cullBack: true });
+  const vault   = meshRegistry.register('sunkenRibVault',  ANIM_MODE.STATIC, buildSunkenRibVault,  { cullBack: true });
+  const sundial = meshRegistry.register('harmonicSundial', ANIM_MODE.STATIC, buildHarmonicSundial, { cullBack: true });
 
   buriedChecksById.set('stoneRing',       extractBuriedCheckPoints(ring,    0.0));
   buriedChecksById.set('alienObelisk',    extractBuriedCheckPoints(obelisk, -0.3));
   buriedChecksById.set('crystalMonolith', extractBuriedCheckPoints(crystal, -0.3));
   buriedChecksById.set('seaBeacon',       extractBuriedCheckPoints(beacon,  -40.0));
   buriedChecksById.set('tidalArchway',    extractBuriedCheckPoints(archway, -40.0));
+  buriedChecksById.set('triSpireCairn',   extractBuriedCheckPoints(cairn,   -0.4));
+  buriedChecksById.set('sunkenRibVault',  extractBuriedCheckPoints(vault,   -0.4));
+  buriedChecksById.set('harmonicSundial', extractBuriedCheckPoints(sundial, -0.4));
 }
 
 // Match WGSL rotY(v, yaw) * scale in src/shaders/instances.wgsl.js
@@ -392,13 +534,58 @@ function tryGroundStructure(specId, wx, wz, baseYaw, scale, seed, macroH) {
     return null;
   }
 
+  if (specId === 'triSpireCairn' || specId === 'harmonicSundial') {
+    const centerH = findSurfaceY(wx, wz, seed, macroH);
+    if (centerH === null || centerH < SEA_LEVEL + 0.4) return null;
+    const footprint = specId === 'triSpireCairn'
+      ? [[0.0, 0.0], [3.5, 0.0], [-1.8, 3.1], [-1.8, -3.1], [2.4, 2.4], [-2.4, 0.0]]
+      : [[0.0, 0.0], [3.2, 0.0], [-3.2, 0.0], [0.0, 3.2], [0.0, -3.2]];
+    const maxSpan = 3.4 * scale;
+    const fp = sampleFootprintHeights(wx, wz, baseYaw, scale, footprint, seed, centerH, maxSpan, SEA_LEVEL + 0.15);
+    if (!fp) return null;
+
+    const wy = fp.minH - 0.65;
+    if (evalDensity(wx, wy + 7.5 * scale, wz, seed) < 1.0) return null;
+    if (buriedPts && !allLocalPointsSolid(wx, wy, wz, fp.cYaw, fp.sYaw, scale, buriedPts, seed, -0.30)) {
+      return null;
+    }
+    return { wy, yaw: baseYaw };
+  }
+
+  if (specId === 'sunkenRibVault') {
+    const centerH = findSurfaceY(wx, wz, seed, macroH);
+    if (centerH === null || centerH < SEA_LEVEL + 0.3) return null;
+    const vaultFootprint = [
+      [-5.4, -4.6], [5.4, -4.6], [-5.4, 0.0], [5.4, 0.0], [-5.4, 4.6], [5.4, 4.6], [0.0, 0.0],
+    ];
+    const yaws = [baseYaw, baseYaw + Math.PI * 0.5];
+    let best = null;
+    const maxSpan = 4.2 * scale;
+    for (let yi = 0; yi < yaws.length; yi++) {
+      const yaw = yaws[yi];
+      const fp = sampleFootprintHeights(wx, wz, yaw, scale, vaultFootprint, seed, centerH, maxSpan, SEA_LEVEL + 0.1);
+      if (!fp) continue;
+      const span = fp.maxH - fp.minH;
+      const wy = fp.minH - 0.70;
+      if (evalDensity(wx, wy + 5.5 * scale, wz, seed) < 1.2) continue;
+      if (buriedPts && !allLocalPointsSolid(wx, wy, wz, fp.cYaw, fp.sYaw, scale, buriedPts, seed, -0.30)) {
+        continue;
+      }
+      if (!best || span < best.span) {
+        best = { wy, yaw, span };
+      }
+    }
+    return best ? { wy: best.wy, yaw: best.yaw } : null;
+  }
+
   return null;
 }
 
-// Resolve a single deterministic POI cell (cached per seed with strict bounded memory)
+// Resolve a single deterministic POI cell (cached per seed & ecology mode with strict bounded memory)
 function resolveCellStructure(cx, cz, seed, meshRegistry) {
-  if (cachedSeed !== seed) {
+  if (cachedSeed !== seed || cachedEcologyMode !== ecologyResolver.mode) {
     cachedSeed = seed;
+    cachedEcologyMode = ecologyResolver.mode;
     cellPlacementCache.clear();
   }
   const key = `${cx},${cz}`;
@@ -428,7 +615,10 @@ function resolveCellStructure(cx, cz, seed, meshRegistry) {
 
       const blend = evalBiomeBlend(wx, wz, seed);
       const biome = REGISTERED_BIOMES[blend.b0];
-      const candidates = biome.structures || [];
+      ecologyResolver.setSeed(seed);
+      const candidates = biome.compatible
+        ? ecologyResolver.getStructuresAt(biome, wx, wz)
+        : (biome.structures || []);
       if (candidates.length === 0) continue;
 
       const hPick = hash2i(cx, cz, (seed ^ 0x4488CC22) >>> 0);
@@ -478,8 +668,9 @@ export function gatherNearbyStructures(
   maxNewCells = Infinity,
   progress = null
 ) {
-  if (cachedSeed !== seed) {
+  if (cachedSeed !== seed || cachedEcologyMode !== ecologyResolver.mode) {
     cachedSeed = seed;
+    cachedEcologyMode = ecologyResolver.mode;
     cellPlacementCache.clear();
   }
   const minCellX = Math.floor((playerWorldX - radiusMeters) / STRUCTURE_CELL_SIZE);
