@@ -1123,6 +1123,9 @@ class AlienWorldApp {
       if (this.farScatterPool) this.farScatterPool.reset();
       if (this.statefulPool) this.statefulPool.clear();
       this._warmupFrames = 24;
+      if (this._hasUrlLocation) {
+        this._syncUrlLocation();
+      }
     };
     this._applyEcologyMode = applyEcologyMode;
 
@@ -1568,6 +1571,7 @@ class AlienWorldApp {
       seed: this.worldSeed,
       x: this.flight.worldX,
       z: this.flight.worldZ,
+      ecology: this.ecologyMode,
     });
   }
 
@@ -1576,6 +1580,7 @@ class AlienWorldApp {
       seed: this.worldSeed,
       x: this.flight.worldX,
       z: this.flight.worldZ,
+      ecology: this.ecologyMode,
     });
   }
 
@@ -2266,7 +2271,7 @@ class AlienWorldApp {
       shadowPass.setPipeline(this.instShadowCullPipeline);
       for (let m = 0; m < this.meshCount; m++) {
         const h = this.meshRegistry.list[m];
-        if (!h.cullBack || h.id === 'sporeMote' || h.id === 'dustWisp' || h.id === 'cinderEmber' || h.id === 'voltaicBolt') continue;
+        if (!h.cullBack || h.id === 'sporeMote' || h.id === 'gossamerSprite' || h.id === 'dustWisp' || h.id === 'cinderEmber' || h.id === 'voltaicBolt') continue;
         shadowPass.setBindGroup(1, this.instMeshBG, [m * UNIFORM_ALIGN]);
         shadowPass.setVertexBuffer(0, h.vertexBuffer);
         shadowPass.setIndexBuffer(h.indexBuffer, 'uint32');
@@ -2275,7 +2280,7 @@ class AlienWorldApp {
       shadowPass.setPipeline(this.instShadowPipeline);
       for (let m = 0; m < this.meshCount; m++) {
         const h = this.meshRegistry.list[m];
-        if (h.cullBack || h.id === 'sporeMote' || h.id === 'dustWisp' || h.id === 'cinderEmber' || h.id === 'voltaicBolt') continue;
+        if (h.cullBack || h.id === 'sporeMote' || h.id === 'gossamerSprite' || h.id === 'dustWisp' || h.id === 'cinderEmber' || h.id === 'voltaicBolt') continue;
         shadowPass.setBindGroup(1, this.instMeshBG, [m * UNIFORM_ALIGN]);
         shadowPass.setVertexBuffer(0, h.vertexBuffer);
         shadowPass.setIndexBuffer(h.indexBuffer, 'uint32');

@@ -435,7 +435,7 @@ function analyzeGeometry(cpuData) {
   };
 }
 
-function classifyRarity(category, worldCoverage, rules, hasOnlyEffects) {
+function classifyRarity(category, worldCoverage, rules, hasOnlyEffects, uniqueBiomeCount = 0, uniqueEffectCount = 0) {
   if (category === 'effect') {
     if (worldCoverage >= 0.08) return { tier: 'Regional Anomaly', code: 'anomaly', score: worldCoverage };
     return { tier: 'Rare Anomaly', code: 'rare', score: worldCoverage };
@@ -457,7 +457,7 @@ function classifyRarity(category, worldCoverage, rules, hasOnlyEffects) {
     const weightedRate = rules.reduce((acc, r) => {
       return acc + r.sourceWorldShare * STRUCTURE_CELL_SPAWN_CHANCE * (r.biomeUniformShare ?? 0.5);
     }, 0);
-    if (weightedRate >= 0.08) return { tier: 'Rare Landmark', code: 'rare', score: weightedRate };
+    if (weightedRate >= 0.025) return { tier: 'Rare Landmark', code: 'rare', score: weightedRate };
     return { tier: 'Very Rare Landmark', code: 'very-rare', score: weightedRate };
   }
 
@@ -469,11 +469,11 @@ function classifyRarity(category, worldCoverage, rules, hasOnlyEffects) {
     return acc;
   }, 0);
 
-  if (worldCoverage < 0.20) {
+  if (uniqueBiomeCount === 1 && uniqueEffectCount === 0) {
     return { tier: maxDensity >= 0.25 ? 'Biome-Exclusive' : 'Rare Exclusive', code: 'exclusive', score: effectiveScore };
   }
-  if (effectiveScore >= 0.16) return { tier: 'Common', code: 'common', score: effectiveScore };
-  if (effectiveScore >= 0.06) return { tier: 'Uncommon', code: 'uncommon', score: effectiveScore };
+  if (effectiveScore >= 0.085 || worldCoverage >= 0.28) return { tier: 'Common', code: 'common', score: effectiveScore };
+  if (effectiveScore >= 0.032 || worldCoverage >= 0.14) return { tier: 'Uncommon', code: 'uncommon', score: effectiveScore };
   return { tier: 'Rare', code: 'rare', score: effectiveScore };
 }
 
@@ -737,17 +737,21 @@ export function buildObjectCatalog() {
     const geometry = analyzeGeometry(handle.cpuData);
 
     const uniqueBiomesMap = new Map();
+    const biomeEffShareMap = new Map();
     const uniqueEffectsMap = new Map();
     for (const r of rules) {
-      if (r.sourceType === 'biome' && r.biome && !uniqueBiomesMap.has(r.biome.id)) {
-        uniqueBiomesMap.set(r.biome.id, r.biome);
+      if (r.sourceType === 'biome' && r.biome) {
+        if (!uniqueBiomesMap.has(r.biome.id)) uniqueBiomesMap.set(r.biome.id, r.biome);
+        const prev = biomeEffShareMap.get(r.biome.id) || 0;
+        const share = r.sourceWorldShare ?? r.biome.worldShare;
+        if (share > prev) biomeEffShareMap.set(r.biome.id, share);
       } else if (r.sourceType === 'effect' && r.effect && !uniqueEffectsMap.has(r.effect.id)) {
         uniqueEffectsMap.set(r.effect.id, r.effect);
       }
     }
     const biomes = Array.from(uniqueBiomesMap.values());
     const effects = Array.from(uniqueEffectsMap.values());
-    const biomeCov = biomes.reduce((sum, b) => sum + b.worldShare, 0);
+    const biomeCov = Array.from(biomeEffShareMap.values()).reduce((sum, s) => sum + s, 0);
     const effectCov = effects.reduce((acc, e) => 1.0 - (1.0 - acc) * (1.0 - e.worldShare), 0.0);
     // Combine independent biome and regional-effect coverage cleanly
     const worldCoverage = 1.0 - (1.0 - Math.min(1.0, biomeCov)) * (1.0 - effectCov);
@@ -790,7 +794,7 @@ export function buildObjectCatalog() {
           defaultColorA[2] * 0.45 + defaultColorB[2] * 0.55,
         ];
 
-    const rarity = classifyRarity(category, worldCoverage, rules, hasOnlyEffects);
+    const rarity = classifyRarity(category, worldCoverage, rules, hasOnlyEffects, biomes.length, effects.length);
     const previewAnimMode = entPlugin?.statefulAnimMode ?? handle.animMode;
 
     return {

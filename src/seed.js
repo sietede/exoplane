@@ -76,7 +76,7 @@ export function readCoordsFromUrl(maxCoord = 10_000_000, search = null) {
   return null;
 }
 
-export function buildShareUrl({ seed, x = 0, z = 0, y = null }, baseHref = null) {
+export function buildShareUrl({ seed, x = 0, z = 0, y = null, ecology = null }, baseHref = null) {
   const href = baseHref !== null ? baseHref : window.location.href;
   const url = new URL(href);
   const normInt = (v) => {
@@ -87,6 +87,7 @@ export function buildShareUrl({ seed, x = 0, z = 0, y = null }, baseHref = null)
   url.searchParams.delete('X');
   url.searchParams.delete('Y');
   url.searchParams.delete('Z');
+  url.searchParams.delete('ECOLOGY');
   url.searchParams.set('seed', String(seed >>> 0));
   url.searchParams.set('x', normInt(x));
   url.searchParams.set('z', normInt(z));
@@ -95,12 +96,17 @@ export function buildShareUrl({ seed, x = 0, z = 0, y = null }, baseHref = null)
   } else {
     url.searchParams.delete('y');
   }
+  if (ecology === 'seed') {
+    url.searchParams.set('ecology', 'seed');
+  } else {
+    url.searchParams.delete('ecology');
+  }
   return url.toString();
 }
 
-export function syncLocationToUrl({ seed, x = 0, z = 0, y = null }) {
+export function syncLocationToUrl({ seed, x = 0, z = 0, y = null, ecology = null }) {
   try {
-    const nextUrl = buildShareUrl({ seed, x, z, y });
+    const nextUrl = buildShareUrl({ seed, x, z, y, ecology });
     window.history.replaceState(null, '', nextUrl);
     return nextUrl;
   } catch {
