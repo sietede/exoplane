@@ -57,6 +57,7 @@ export class FarScatterPool {
     // Active tiles: key -> { tx, tz, slot, fade }
     this.active = new Map();
     this._pendingQueue = [];
+    this._queueStalled = false;
     this._lastQueueKey = '';
     this._lastQueueHx = 0;
     this._lastQueueHz = -1;
@@ -159,6 +160,7 @@ export class FarScatterPool {
     }
     this._lastQueueKey = '';
     this._leadInitialized = false;
+    this._queueStalled = false;
     this.visibleTileCount = 0;
     this.device.queue.writeBuffer(this.tileCountersBuffer, 0, new Uint32Array(this.maxTiles * 4));
   }
@@ -169,34 +171,44 @@ export class FarScatterPool {
     return -0.24 + t * 0.38; // -0.24 (~104 deg half-angle) -> +0.14 (~82 deg half-angle)
   }
 
-  _stealLeastValuableSlot(wx, wz, hx, hz, incomingPrio) {
+  // Canonical tile priority (lower = more valuable / keep, higher = less valuable / steal first).
+  // Shared identically by both queue ordering and slot stealing to guarantee zero thrashing.
+  _tilePriority(tx, tz, wx, wz, dirX, dirZ) {
+    const cx = (tx + 0.5) * FAR_SCATTER_TILE_SIZE;
+    const cz = (tz + 0.5) * FAR_SCATTER_TILE_SIZE;
+    const dx = cx - wx;
+    const dz = cz - wz;
+    const dist = Math.hypot(dx, dz) || 1.0;
+    const ahead = (dx * dirX + dz * dirZ) / dist;
+    const dirWeight = ahead > 0.65 ? 0.25 : (ahead > 0.25 ? 0.62 : 1.35);
+    let score = (dist * dist * 0.0001) * dirWeight;
+
+    const coneMin = this._coneCosMin(dist);
+    const innerLoad = Math.max(0.0, this.voxelEdge - 82.0);
+    const outerLoad = this.instanceEnd + 56.0;
+    if (ahead < coneMin) score += (coneMin - ahead) * 240.0 + 180.0;
+    if (dist < innerLoad) score += 260.0;
+    if (dist > outerLoad) score += 260.0;
+    return score;
+  }
+
+  _stealLeastValuableSlot(wx, wz, hx, hz, incomingPrio, reservedSlots) {
     let bestKey = null;
     let bestEntry = null;
     let bestScore = -1;
 
     for (const [key, entry] of this.active) {
-      const cx = (entry.tx + 0.5) * FAR_SCATTER_TILE_SIZE;
-      const cz = (entry.tz + 0.5) * FAR_SCATTER_TILE_SIZE;
-      const dx = cx - wx;
-      const dz = cz - wz;
-      const dist = Math.hypot(dx, dz) || 1.0;
-      const ahead = (dx * hx + dz * hz) / dist;
-      const coneMin = this._coneCosMin(dist);
+      if (reservedSlots && reservedSlots.has(entry.slot)) continue;
+      const score = this._tilePriority(entry.tx, entry.tz, wx, wz, hx, hz);
 
-      // Strongly prefer stealing tiles outside the forward cone or outside the radial band
-      let penalty = dist * dist * 0.0001;
-      if (ahead < coneMin) penalty += (coneMin - ahead) * 240.0 + 120.0;
-      if (dist < this.voxelEdge - 72.0) penalty += 220.0;
-      if (dist > this.instanceEnd + 56.0) penalty += 220.0;
-
-      if (penalty > bestScore) {
-        bestScore = penalty;
+      if (score > bestScore) {
+        bestScore = score;
         bestKey = key;
         bestEntry = entry;
       }
     }
 
-    if (!bestEntry || bestScore < incomingPrio + 8.0) {
+    if (!bestEntry || bestScore < incomingPrio + 6.0) {
       return -1;
     }
     this.active.delete(bestKey);
@@ -253,8 +265,11 @@ export class FarScatterPool {
     const qKey = `${qx},${qz}`;
     const fwdDot = dirX * this._lastQueueHx + dirZ * this._lastQueueHz;
     const turnedEnough = fwdDot < 0.985;
+    if (qKey !== this._lastQueueKey || turnedEnough || this.freeSlots.length > 0) {
+      this._queueStalled = false;
+    }
 
-    if (qKey !== this._lastQueueKey || turnedEnough || this._pendingQueue.length === 0) {
+    if (qKey !== this._lastQueueKey || turnedEnough || (!this._queueStalled && this._pendingQueue.length === 0)) {
       this._lastQueueKey = qKey;
       this._lastQueueHx = dirX;
       this._lastQueueHz = dirZ;
@@ -282,8 +297,7 @@ export class FarScatterPool {
           if (this.active.has(k)) continue;
 
           // Build tiles dead ahead and closest to the voxel handoff first
-          const dirWeight = ahead > 0.65 ? 0.25 : (ahead > 0.25 ? 0.62 : 1.35);
-          const prio = (dist * dist * 0.0001) * dirWeight;
+          const prio = this._tilePriority(tx, tz, wx, wz, dirX, dirZ);
           queue.push({ tx, tz, key: k, prio });
         }
       }
@@ -295,8 +309,9 @@ export class FarScatterPool {
     const liveCap = turnedEnough ? TURN_TILES_PER_FRAME : LIVE_TILES_PER_FRAME;
     const budget = Math.min(MAX_TILES_PER_FRAME, boostBudget ? MAX_TILES_PER_FRAME : liveCap);
     const toBuild = [];
+    const reservedSlots = new Set();
 
-    while (toBuild.length < budget && this._pendingQueue.length > 0) {
+    while (!this._queueStalled && toBuild.length < budget && this._pendingQueue.length > 0) {
       const item = this._pendingQueue.shift();
       if (this.active.has(item.key)) continue;
 
@@ -304,9 +319,14 @@ export class FarScatterPool {
       if (this.freeSlots.length > 0) {
         slot = this.freeSlots.pop();
       } else {
-        slot = this._stealLeastValuableSlot(wx, wz, dirX, dirZ, item.prio);
-        if (slot < 0) break;
+        const livePrio = this._tilePriority(item.tx, item.tz, wx, wz, dirX, dirZ);
+        slot = this._stealLeastValuableSlot(wx, wz, dirX, dirZ, livePrio, reservedSlots);
+        if (slot < 0) {
+          this._queueStalled = true;
+          break;
+        }
       }
+      reservedSlots.add(slot);
 
       const entry = {
         tx: item.tx,

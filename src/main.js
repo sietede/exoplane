@@ -185,7 +185,7 @@ class AlienWorldApp {
 
     this.biomeGpuBuffer = this.device.createBuffer({
       label: 'biome-data-buffer',
-      size: Math.max(192, packed.biomeData.byteLength),
+      size: Math.max(224, packed.biomeData.byteLength),
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     });
     this.effectGpuBuffer = this.device.createBuffer({

@@ -92,6 +92,7 @@ export class ChunkPool {
     this._leadDirZ = -1;
     this._leadInitialized = false;
     this._pendingQueue = [];
+    this._queueStalled = false;
 
     this._createBuffers();
     this._createPipelines();
@@ -324,6 +325,7 @@ export class ChunkPool {
     this.recycledCount = 0;
     this._lastQueueKey = '';
     this._leadInitialized = false;
+    this._queueStalled = false;
     this._zeroAllSlotHeaders();
   }
 
@@ -377,27 +379,48 @@ export class ChunkPool {
     return { empty: false, hasWater: hMin < 2.5 };
   }
 
-  // Steal the single least-valuable slot (farthest behind the forward-shifted center) when pool is full
-  _stealLeastValuableSlot(centerX, centerZ, playerChunkX, playerChunkZ, hx, hz, incomingPrio) {
+  // Canonical chunk priority (lower = more valuable / keep, higher = less valuable / steal first).
+  // Shared identically by both build queue ordering and slot stealing so the active set has a
+  // strict Lyapunov potential (zero ping-pong thrashing when the pool is full).
+  _chunkPriority(cx, cy, cz, playerChunkX, playerChunkY, playerChunkZ, centerX, centerZ, hx, hz) {
+    const pdx = cx - playerChunkX;
+    const pdz = cz - playerChunkZ;
+    const pd2 = pdx * pdx + pdz * pdz;
+    const pDist = Math.sqrt(pd2) || 1.0;
+    const ahead = (pdx * hx + pdz * hz) / pDist;
+    // Prioritize visible forward cone strongly so mountains ahead are ALWAYS built before entering fog
+    const dirWeight = ahead > 0.35 ? 0.30 : (ahead > -0.10 ? 0.72 : 1.55);
+    const dy = cy - Math.max(MIN_CHUNK_Y, Math.min(MAX_CHUNK_Y, playerChunkY));
+    const cavePenalty = (cy < 0 && playerChunkY >= 0 && pd2 > 9.0) ? 16.0 : 0.0;
+    // Chunks lingering outside loadRadius (in the eviction hysteresis ring) are always recycled first
+    const cdx = cx - centerX;
+    const cdz = cz - centerZ;
+    const cd2 = cdx * cdx + cdz * cdz;
+    const rSq = this.loadRadius * this.loadRadius;
+    const outBonus = cd2 > rSq ? (200.0 + (cd2 - rSq)) : 0.0;
+    return (pd2 + dy * dy * 0.35 + cavePenalty) * dirWeight + outBonus;
+  }
+
+  // Steal the single least-valuable slot (highest priority score) when pool is full.
+  // Never steals immediate player-shell chunks or any slot already reserved in the current frame's build batch.
+  _stealLeastValuableSlot(centerX, centerZ, playerChunkX, playerChunkY, playerChunkZ, hx, hz, incomingPrio, reservedSlots) {
     let bestKey = null;
     let bestEntry = null;
     let bestScore = -1;
 
     for (const [key, entry] of this.active) {
+      if (reservedSlots && reservedSlots.has(entry.slot)) continue;
       const pdx = entry.cx - playerChunkX;
       const pdz = entry.cz - playerChunkZ;
       const pd2 = pdx * pdx + pdz * pdz;
       // Never steal chunks immediately around the player (protects collision & near view)
       if (pd2 < 6.25) continue;
 
-      const cdx = entry.cx - centerX;
-      const cdz = entry.cz - centerZ;
-      const cd2 = cdx * cdx + cdz * cdz;
-      const pDist = Math.sqrt(pd2);
-      const ahead = (pdx * hx + pdz * hz) / pDist;
-      // Strong preference for recycling chunks behind the camera
-      const behindBonus = ahead < 0.0 ? (1.0 - ahead) * 28.0 : 0.0;
-      const score = cd2 + behindBonus;
+      const score = this._chunkPriority(
+        entry.cx, entry.cy, entry.cz,
+        playerChunkX, playerChunkY, playerChunkZ,
+        centerX, centerZ, hx, hz
+      );
 
       if (score > bestScore) {
         bestScore = score;
@@ -406,8 +429,8 @@ export class ChunkPool {
       }
     }
 
-    // Only steal if victim is clearly farther/less relevant than incoming chunk (prevents thrashing)
-    if (!bestEntry || bestScore < incomingPrio + 6.0) {
+    // Only steal if victim is strictly less valuable in the exact same metric (prevents thrashing)
+    if (!bestEntry || bestScore < incomingPrio + 4.0) {
       return -1;
     }
     this.active.delete(bestKey);
@@ -458,8 +481,11 @@ export class ChunkPool {
     const qKey = `${playerChunkX},${playerChunkY},${playerChunkZ}|${Math.round(centerX * 2)},${Math.round(centerZ * 2)}`;
     const fwdDot = hx * this._lastQueueFwdX + hz * this._lastQueueFwdZ;
     const turnedEnough = fwdDot < 0.97;
+    if (qKey !== this._lastQueueKey || turnedEnough || this.freeSlots.length > 0) {
+      this._queueStalled = false;
+    }
 
-    if (qKey !== this._lastQueueKey || turnedEnough || this._pendingQueue.length === 0) {
+    if (qKey !== this._lastQueueKey || turnedEnough || (!this._queueStalled && this._pendingQueue.length === 0)) {
       this._lastQueueKey = qKey;
       this._lastQueueFwdX = hx;
       this._lastQueueFwdZ = hz;
@@ -482,17 +508,13 @@ export class ChunkPool {
           const pdx = cx - playerChunkX;
           const pdz = cz - playerChunkZ;
           const pd2 = pdx * pdx + pdz * pdz;
-          const pDist = Math.sqrt(pd2) || 1.0;
-          const ahead = (pdx * hx + pdz * hz) / pDist;
-          // Prioritize visible forward cone strongly so mountains ahead are ALWAYS built before entering fog
-          const dirWeight = ahead > 0.35 ? 0.30 : (ahead > -0.10 ? 0.72 : 1.55);
 
           for (let cy = MIN_CHUNK_Y; cy <= MAX_CHUNK_Y; cy++) {
             const k = chunkKey(cx, cy, cz);
             if (this.active.has(k) || this.emptySet.has(k)) continue;
-            const dy = cy - Math.max(MIN_CHUNK_Y, Math.min(MAX_CHUNK_Y, playerChunkY));
-            const cavePenalty = (cy < 0 && playerChunkY >= 0 && pd2 > 9.0) ? 16.0 : 0.0;
-            const prio = (pd2 + dy * dy * 0.35 + cavePenalty) * dirWeight;
+            const prio = this._chunkPriority(
+              cx, cy, cz, playerChunkX, playerChunkY, playerChunkZ, centerX, centerZ, hx, hz
+            );
             queue.push({ cx, cy, cz, key: k, prio, d2: pd2 });
           }
         }
@@ -505,8 +527,9 @@ export class ChunkPool {
     const turnCatchup = turnedEnough ? MAX_CHUNKS_PER_FRAME : this.chunksPerFrame;
     const budget = Math.min(MAX_CHUNKS_PER_FRAME, boostBudget ? MAX_CHUNKS_PER_FRAME : turnCatchup);
     const toBuild = [];
+    const reservedSlots = new Set();
 
-    while (toBuild.length < budget && this._pendingQueue.length > 0) {
+    while (!this._queueStalled && toBuild.length < budget && this._pendingQueue.length > 0) {
       const item = this._pendingQueue.shift();
       if (this.active.has(item.key) || this.emptySet.has(item.key)) continue;
 
@@ -520,11 +543,20 @@ export class ChunkPool {
       if (this.freeSlots.length > 0) {
         slot = this.freeSlots.pop();
       } else {
-        slot = this._stealLeastValuableSlot(
-          centerX, centerZ, playerChunkX, playerChunkZ, hx, hz, item.prio
+        const livePrio = this._chunkPriority(
+          item.cx, item.cy, item.cz,
+          playerChunkX, playerChunkY, playerChunkZ,
+          centerX, centerZ, hx, hz
         );
-        if (slot < 0) break;
+        slot = this._stealLeastValuableSlot(
+          centerX, centerZ, playerChunkX, playerChunkY, playerChunkZ, hx, hz, livePrio, reservedSlots
+        );
+        if (slot < 0) {
+          this._queueStalled = true;
+          break;
+        }
       }
+      reservedSlots.add(slot);
 
       if (this._everUsedSlots.has(slot)) {
         this.recycledCount++;

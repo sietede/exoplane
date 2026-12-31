@@ -212,7 +212,7 @@ fn scatterFarTile(@builtin(global_invocation_id) gid: vec3<u32>) {
   var hasRegionKey: bool = false;
   let biomeFloraScale = 1.0 - floraSuppress;
 
-  let groundNiche = bitcast<u32>(bio.topCoverColor.w);
+  let groundNiche = bio.niche0.x;
   let groundCount = (groundNiche >> 16u) & 0xFFu;
   if (wantGround && groundCount > 0u && r0 < 0.72 * densityScale * clumpMult * biomeFloraScale) {
     if (isRegionMode && !hasRegionKey) {
@@ -250,7 +250,7 @@ fn scatterFarTile(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 
   // 2. Airborne Ambient Creatures (sky-rays, leviathans, ribbon-wyrms, prism-kites, etc.; skip tiny motes & swimmers)
-  let airNiche = bitcast<u32>(bio.skyHorizon.w);
+  let airNiche = bio.niche0.w;
   let airCount = (airNiche >> 16u) & 0xFFu;
   if (nrm.y > 0.35 && airCount > 0u) {
     let hAmb = hash2i(gx, gz, seed ^ 0x71B3D5F7u);

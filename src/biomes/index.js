@@ -45,7 +45,7 @@ export const REGISTERED_BIOMES = [
   rarity: b.rarity ?? 1.0,
 }));
 
-export const BIOME_GPU_STRIDE_FLOATS = 48; // 192 bytes (12 x vec4)
+export const BIOME_GPU_STRIDE_FLOATS = 56; // 224 bytes (14 x vec4)
 export const RULE_GPU_STRIDE_FLOATS = 16;  // 64 bytes (4 x vec4)
 
 const PLACEMENT_MAP = { ground: 0, ceiling: 1, air: 2, submerged: 3, shore: 4 };
@@ -149,7 +149,7 @@ export function packBiomesForGpu(meshRegistry, worldSeed = null, ecologyMode = n
     u32[o + 0] = b.idHash >>> 0;
     u32[o + 1] = propStart >>> 0;
     u32[o + 2] = propCount >>> 0;
-    u32[o + 3] = packNicheHeader(mSlice.start, mSlice.count, Math.min(mSlice.count, niches.mote.quota));
+    u32[o + 3] = 0;
 
     // meta1: vec4<f32>
     f32[o + 4] = b.rarity;
@@ -187,35 +187,47 @@ export function packBiomesForGpu(meshRegistry, worldSeed = null, ecologyMode = n
     f32[o + 26] = b.material.creviceColor[2];
     f32[o + 27] = b.atmosphere.fogDensity;
 
-    // topCoverColor.rgb + packed ground niche header (u32 bitcast in scatter WGSL)
+    // topCoverColor.rgb
     f32[o + 28] = b.material.topCoverColor[0];
     f32[o + 29] = b.material.topCoverColor[1];
     f32[o + 30] = b.material.topCoverColor[2];
-    u32[o + 31] = packNicheHeader(gSlice.start, gSlice.count, Math.min(gSlice.count, niches.ground.quota));
+    f32[o + 31] = 0.0;
 
-    // emissiveColor.rgb + packed ceiling niche header
+    // emissiveColor.rgb
     f32[o + 32] = b.material.emissiveColor[0];
     f32[o + 33] = b.material.emissiveColor[1];
     f32[o + 34] = b.material.emissiveColor[2];
-    u32[o + 35] = packNicheHeader(cSlice.start, cSlice.count, Math.min(cSlice.count, niches.ceil.quota));
+    f32[o + 35] = 0.0;
 
-    // skyZenith.rgb + packed submerged niche header
+    // skyZenith.rgb
     f32[o + 36] = b.atmosphere.skyZenith[0];
     f32[o + 37] = b.atmosphere.skyZenith[1];
     f32[o + 38] = b.atmosphere.skyZenith[2];
-    u32[o + 39] = packNicheHeader(sSlice.start, sSlice.count, Math.min(sSlice.count, niches.sub.quota));
+    f32[o + 39] = 0.0;
 
-    // skyHorizon.rgb + packed airborne critter niche header
+    // skyHorizon.rgb
     f32[o + 40] = b.atmosphere.skyHorizon[0];
     f32[o + 41] = b.atmosphere.skyHorizon[1];
     f32[o + 42] = b.atmosphere.skyHorizon[2];
-    u32[o + 43] = packNicheHeader(aSlice.start, aSlice.count, Math.min(aSlice.count, niches.air.quota));
+    f32[o + 43] = 0.0;
 
-    // fogColor.rgb + packed aquatic critter niche header
+    // fogColor.rgb
     f32[o + 44] = b.atmosphere.fogColor[0];
     f32[o + 45] = b.atmosphere.fogColor[1];
     f32[o + 46] = b.atmosphere.fogColor[2];
-    u32[o + 47] = packNicheHeader(wSlice.start, wSlice.count, Math.min(wSlice.count, niches.water.quota));
+    f32[o + 47] = 0.0;
+
+    // niche0: vec4<u32> (ground, ceil, sub, air)
+    u32[o + 48] = packNicheHeader(gSlice.start, gSlice.count, Math.min(gSlice.count, niches.ground.quota));
+    u32[o + 49] = packNicheHeader(cSlice.start, cSlice.count, Math.min(cSlice.count, niches.ceil.quota));
+    u32[o + 50] = packNicheHeader(sSlice.start, sSlice.count, Math.min(sSlice.count, niches.sub.quota));
+    u32[o + 51] = packNicheHeader(aSlice.start, aSlice.count, Math.min(aSlice.count, niches.air.quota));
+
+    // niche1: vec4<u32> (water, mote, 0, 0)
+    u32[o + 52] = packNicheHeader(wSlice.start, wSlice.count, Math.min(wSlice.count, niches.water.quota));
+    u32[o + 53] = packNicheHeader(mSlice.start, mSlice.count, Math.min(mSlice.count, niches.mote.quota));
+    u32[o + 54] = 0;
+    u32[o + 55] = 0;
   }
 
   // Ensure non-empty rule buffer (at least 1 dummy entry for WebGPU min binding size)

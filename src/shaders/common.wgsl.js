@@ -114,7 +114,7 @@ struct DistantEffectsUniforms {
 };
 
 struct BiomeGpuData {
-  meta0: vec4<u32>,         // x = idHash, y = propRuleStart, z = propRuleCount, w = ambientStart | (ambientCount << 16)
+  meta0: vec4<u32>,         // x = idHash, y = propRuleStart, z = propRuleCount, w = unused
   meta1: vec4<f32>,         // x = rarity, y = baseHeight, z = hillAmp, w = hillFreq
   sculpt0: vec4<f32>,       // x = ridgeWeight, y = terraceStrength, z = spireStrength, w = overhangStrength
   sculpt1: vec4<f32>,       // x = archStrength, y = caveDensity, z = warpAmp, w = strataScale
@@ -126,6 +126,8 @@ struct BiomeGpuData {
   skyZenith: vec4<f32>,     // rgb
   skyHorizon: vec4<f32>,    // rgb
   fogColor: vec4<f32>,      // rgb
+  niche0: vec4<u32>,        // x = ground, y = ceil, z = sub, w = air (packed start:16 | count:8 | quota:8)
+  niche1: vec4<u32>,        // x = water, y = mote, z = 0, w = 0
 };
 
 struct EffectGpuData {

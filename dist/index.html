@@ -4116,7 +4116,7 @@ const REGISTERED_BIOMES = [
   idHash: fnv1a32(b.id),
   rarity: b.rarity ?? 1.0,
 }));
-const BIOME_GPU_STRIDE_FLOATS = 48; // 192 bytes (12 x vec4)
+const BIOME_GPU_STRIDE_FLOATS = 56; // 224 bytes (14 x vec4)
 const RULE_GPU_STRIDE_FLOATS = 16;  // 64 bytes (4 x vec4)
 
 const PLACEMENT_MAP = { ground: 0, ceiling: 1, air: 2, submerged: 3, shore: 4 };
@@ -4220,7 +4220,7 @@ function packBiomesForGpu(meshRegistry, worldSeed = null, ecologyMode = null) {
     u32[o + 0] = b.idHash >>> 0;
     u32[o + 1] = propStart >>> 0;
     u32[o + 2] = propCount >>> 0;
-    u32[o + 3] = packNicheHeader(mSlice.start, mSlice.count, Math.min(mSlice.count, niches.mote.quota));
+    u32[o + 3] = 0;
 
     // meta1: vec4<f32>
     f32[o + 4] = b.rarity;
@@ -4258,35 +4258,47 @@ function packBiomesForGpu(meshRegistry, worldSeed = null, ecologyMode = null) {
     f32[o + 26] = b.material.creviceColor[2];
     f32[o + 27] = b.atmosphere.fogDensity;
 
-    // topCoverColor.rgb + packed ground niche header (u32 bitcast in scatter WGSL)
+    // topCoverColor.rgb
     f32[o + 28] = b.material.topCoverColor[0];
     f32[o + 29] = b.material.topCoverColor[1];
     f32[o + 30] = b.material.topCoverColor[2];
-    u32[o + 31] = packNicheHeader(gSlice.start, gSlice.count, Math.min(gSlice.count, niches.ground.quota));
+    f32[o + 31] = 0.0;
 
-    // emissiveColor.rgb + packed ceiling niche header
+    // emissiveColor.rgb
     f32[o + 32] = b.material.emissiveColor[0];
     f32[o + 33] = b.material.emissiveColor[1];
     f32[o + 34] = b.material.emissiveColor[2];
-    u32[o + 35] = packNicheHeader(cSlice.start, cSlice.count, Math.min(cSlice.count, niches.ceil.quota));
+    f32[o + 35] = 0.0;
 
-    // skyZenith.rgb + packed submerged niche header
+    // skyZenith.rgb
     f32[o + 36] = b.atmosphere.skyZenith[0];
     f32[o + 37] = b.atmosphere.skyZenith[1];
     f32[o + 38] = b.atmosphere.skyZenith[2];
-    u32[o + 39] = packNicheHeader(sSlice.start, sSlice.count, Math.min(sSlice.count, niches.sub.quota));
+    f32[o + 39] = 0.0;
 
-    // skyHorizon.rgb + packed airborne critter niche header
+    // skyHorizon.rgb
     f32[o + 40] = b.atmosphere.skyHorizon[0];
     f32[o + 41] = b.atmosphere.skyHorizon[1];
     f32[o + 42] = b.atmosphere.skyHorizon[2];
-    u32[o + 43] = packNicheHeader(aSlice.start, aSlice.count, Math.min(aSlice.count, niches.air.quota));
+    f32[o + 43] = 0.0;
 
-    // fogColor.rgb + packed aquatic critter niche header
+    // fogColor.rgb
     f32[o + 44] = b.atmosphere.fogColor[0];
     f32[o + 45] = b.atmosphere.fogColor[1];
     f32[o + 46] = b.atmosphere.fogColor[2];
-    u32[o + 47] = packNicheHeader(wSlice.start, wSlice.count, Math.min(wSlice.count, niches.water.quota));
+    f32[o + 47] = 0.0;
+
+    // niche0: vec4<u32> (ground, ceil, sub, air)
+    u32[o + 48] = packNicheHeader(gSlice.start, gSlice.count, Math.min(gSlice.count, niches.ground.quota));
+    u32[o + 49] = packNicheHeader(cSlice.start, cSlice.count, Math.min(cSlice.count, niches.ceil.quota));
+    u32[o + 50] = packNicheHeader(sSlice.start, sSlice.count, Math.min(sSlice.count, niches.sub.quota));
+    u32[o + 51] = packNicheHeader(aSlice.start, aSlice.count, Math.min(aSlice.count, niches.air.quota));
+
+    // niche1: vec4<u32> (water, mote, 0, 0)
+    u32[o + 52] = packNicheHeader(wSlice.start, wSlice.count, Math.min(wSlice.count, niches.water.quota));
+    u32[o + 53] = packNicheHeader(mSlice.start, mSlice.count, Math.min(mSlice.count, niches.mote.quota));
+    u32[o + 54] = 0;
+    u32[o + 55] = 0;
   }
 
   // Ensure non-empty rule buffer (at least 1 dummy entry for WebGPU min binding size)
@@ -10547,7 +10559,7 @@ struct DistantEffectsUniforms {
 };
 
 struct BiomeGpuData {
-  meta0: vec4<u32>,         // x = idHash, y = propRuleStart, z = propRuleCount, w = ambientStart | (ambientCount << 16)
+  meta0: vec4<u32>,         // x = idHash, y = propRuleStart, z = propRuleCount, w = unused
   meta1: vec4<f32>,         // x = rarity, y = baseHeight, z = hillAmp, w = hillFreq
   sculpt0: vec4<f32>,       // x = ridgeWeight, y = terraceStrength, z = spireStrength, w = overhangStrength
   sculpt1: vec4<f32>,       // x = archStrength, y = caveDensity, z = warpAmp, w = strataScale
@@ -10559,6 +10571,8 @@ struct BiomeGpuData {
   skyZenith: vec4<f32>,     // rgb
   skyHorizon: vec4<f32>,    // rgb
   fogColor: vec4<f32>,      // rgb
+  niche0: vec4<u32>,        // x = ground, y = ceil, z = sub, w = air (packed start:16 | count:8 | quota:8)
+  niche1: vec4<u32>,        // x = water, y = mote, z = 0, w = 0
 };
 
 struct EffectGpuData {
@@ -12289,13 +12303,13 @@ fn scatterProps(@builtin(global_invocation_id) gid: vec3<u32>) {
   var propSalt: u32 = 0x1B873593u;
   var isSubNiche: bool = false;
   if (isDryGroundVert) {
-    propNiche = bitcast<u32>(bio.topCoverColor.w);
+    propNiche = bio.niche0.x;
     propSalt = 0x1B873593u;
   } else if (isCeilVert) {
-    propNiche = bitcast<u32>(bio.emissiveColor.w);
+    propNiche = bio.niche0.y;
     propSalt = 0x85EBCA6Bu;
   } else if (isSubmergedVert) {
-    propNiche = bitcast<u32>(bio.skyZenith.w);
+    propNiche = bio.niche0.z;
     propSalt = 0xC2B2AE35u;
     isSubNiche = true;
   }
@@ -12351,9 +12365,9 @@ fn scatterProps(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   // 2. Ambient moving creatures & spores (airborne critters, underwater swimmers, or atmospheric motes)
   if (nrm.y > 0.35) {
-    let airNiche = bitcast<u32>(bio.skyHorizon.w);
-    let waterNiche = bitcast<u32>(bio.fogColor.w);
-    let moteNiche = bio.meta0.w;
+    let airNiche = bio.niche0.w;
+    let waterNiche = bio.niche1.x;
+    let moteNiche = bio.niche1.y;
     let airCount = (airNiche >> 16u) & 0xFFu;
     let waterCount = (waterNiche >> 16u) & 0xFFu;
     let moteCount = (moteNiche >> 16u) & 0xFFu;
@@ -12554,6 +12568,7 @@ class ChunkPool {
     this._leadDirZ = -1;
     this._leadInitialized = false;
     this._pendingQueue = [];
+    this._queueStalled = false;
 
     this._createBuffers();
     this._createPipelines();
@@ -12786,6 +12801,7 @@ class ChunkPool {
     this.recycledCount = 0;
     this._lastQueueKey = '';
     this._leadInitialized = false;
+    this._queueStalled = false;
     this._zeroAllSlotHeaders();
   }
 
@@ -12839,27 +12855,48 @@ class ChunkPool {
     return { empty: false, hasWater: hMin < 2.5 };
   }
 
-  // Steal the single least-valuable slot (farthest behind the forward-shifted center) when pool is full
-  _stealLeastValuableSlot(centerX, centerZ, playerChunkX, playerChunkZ, hx, hz, incomingPrio) {
+  // Canonical chunk priority (lower = more valuable / keep, higher = less valuable / steal first).
+  // Shared identically by both build queue ordering and slot stealing so the active set has a
+  // strict Lyapunov potential (zero ping-pong thrashing when the pool is full).
+  _chunkPriority(cx, cy, cz, playerChunkX, playerChunkY, playerChunkZ, centerX, centerZ, hx, hz) {
+    const pdx = cx - playerChunkX;
+    const pdz = cz - playerChunkZ;
+    const pd2 = pdx * pdx + pdz * pdz;
+    const pDist = Math.sqrt(pd2) || 1.0;
+    const ahead = (pdx * hx + pdz * hz) / pDist;
+    // Prioritize visible forward cone strongly so mountains ahead are ALWAYS built before entering fog
+    const dirWeight = ahead > 0.35 ? 0.30 : (ahead > -0.10 ? 0.72 : 1.55);
+    const dy = cy - Math.max(MIN_CHUNK_Y, Math.min(MAX_CHUNK_Y, playerChunkY));
+    const cavePenalty = (cy < 0 && playerChunkY >= 0 && pd2 > 9.0) ? 16.0 : 0.0;
+    // Chunks lingering outside loadRadius (in the eviction hysteresis ring) are always recycled first
+    const cdx = cx - centerX;
+    const cdz = cz - centerZ;
+    const cd2 = cdx * cdx + cdz * cdz;
+    const rSq = this.loadRadius * this.loadRadius;
+    const outBonus = cd2 > rSq ? (200.0 + (cd2 - rSq)) : 0.0;
+    return (pd2 + dy * dy * 0.35 + cavePenalty) * dirWeight + outBonus;
+  }
+
+  // Steal the single least-valuable slot (highest priority score) when pool is full.
+  // Never steals immediate player-shell chunks or any slot already reserved in the current frame's build batch.
+  _stealLeastValuableSlot(centerX, centerZ, playerChunkX, playerChunkY, playerChunkZ, hx, hz, incomingPrio, reservedSlots) {
     let bestKey = null;
     let bestEntry = null;
     let bestScore = -1;
 
     for (const [key, entry] of this.active) {
+      if (reservedSlots && reservedSlots.has(entry.slot)) continue;
       const pdx = entry.cx - playerChunkX;
       const pdz = entry.cz - playerChunkZ;
       const pd2 = pdx * pdx + pdz * pdz;
       // Never steal chunks immediately around the player (protects collision & near view)
       if (pd2 < 6.25) continue;
 
-      const cdx = entry.cx - centerX;
-      const cdz = entry.cz - centerZ;
-      const cd2 = cdx * cdx + cdz * cdz;
-      const pDist = Math.sqrt(pd2);
-      const ahead = (pdx * hx + pdz * hz) / pDist;
-      // Strong preference for recycling chunks behind the camera
-      const behindBonus = ahead < 0.0 ? (1.0 - ahead) * 28.0 : 0.0;
-      const score = cd2 + behindBonus;
+      const score = this._chunkPriority(
+        entry.cx, entry.cy, entry.cz,
+        playerChunkX, playerChunkY, playerChunkZ,
+        centerX, centerZ, hx, hz
+      );
 
       if (score > bestScore) {
         bestScore = score;
@@ -12868,8 +12905,8 @@ class ChunkPool {
       }
     }
 
-    // Only steal if victim is clearly farther/less relevant than incoming chunk (prevents thrashing)
-    if (!bestEntry || bestScore < incomingPrio + 6.0) {
+    // Only steal if victim is strictly less valuable in the exact same metric (prevents thrashing)
+    if (!bestEntry || bestScore < incomingPrio + 4.0) {
       return -1;
     }
     this.active.delete(bestKey);
@@ -12920,8 +12957,11 @@ class ChunkPool {
     const qKey = `${playerChunkX},${playerChunkY},${playerChunkZ}|${Math.round(centerX * 2)},${Math.round(centerZ * 2)}`;
     const fwdDot = hx * this._lastQueueFwdX + hz * this._lastQueueFwdZ;
     const turnedEnough = fwdDot < 0.97;
+    if (qKey !== this._lastQueueKey || turnedEnough || this.freeSlots.length > 0) {
+      this._queueStalled = false;
+    }
 
-    if (qKey !== this._lastQueueKey || turnedEnough || this._pendingQueue.length === 0) {
+    if (qKey !== this._lastQueueKey || turnedEnough || (!this._queueStalled && this._pendingQueue.length === 0)) {
       this._lastQueueKey = qKey;
       this._lastQueueFwdX = hx;
       this._lastQueueFwdZ = hz;
@@ -12944,17 +12984,13 @@ class ChunkPool {
           const pdx = cx - playerChunkX;
           const pdz = cz - playerChunkZ;
           const pd2 = pdx * pdx + pdz * pdz;
-          const pDist = Math.sqrt(pd2) || 1.0;
-          const ahead = (pdx * hx + pdz * hz) / pDist;
-          // Prioritize visible forward cone strongly so mountains ahead are ALWAYS built before entering fog
-          const dirWeight = ahead > 0.35 ? 0.30 : (ahead > -0.10 ? 0.72 : 1.55);
 
           for (let cy = MIN_CHUNK_Y; cy <= MAX_CHUNK_Y; cy++) {
             const k = chunkKey(cx, cy, cz);
             if (this.active.has(k) || this.emptySet.has(k)) continue;
-            const dy = cy - Math.max(MIN_CHUNK_Y, Math.min(MAX_CHUNK_Y, playerChunkY));
-            const cavePenalty = (cy < 0 && playerChunkY >= 0 && pd2 > 9.0) ? 16.0 : 0.0;
-            const prio = (pd2 + dy * dy * 0.35 + cavePenalty) * dirWeight;
+            const prio = this._chunkPriority(
+              cx, cy, cz, playerChunkX, playerChunkY, playerChunkZ, centerX, centerZ, hx, hz
+            );
             queue.push({ cx, cy, cz, key: k, prio, d2: pd2 });
           }
         }
@@ -12967,8 +13003,9 @@ class ChunkPool {
     const turnCatchup = turnedEnough ? MAX_CHUNKS_PER_FRAME : this.chunksPerFrame;
     const budget = Math.min(MAX_CHUNKS_PER_FRAME, boostBudget ? MAX_CHUNKS_PER_FRAME : turnCatchup);
     const toBuild = [];
+    const reservedSlots = new Set();
 
-    while (toBuild.length < budget && this._pendingQueue.length > 0) {
+    while (!this._queueStalled && toBuild.length < budget && this._pendingQueue.length > 0) {
       const item = this._pendingQueue.shift();
       if (this.active.has(item.key) || this.emptySet.has(item.key)) continue;
 
@@ -12982,11 +13019,20 @@ class ChunkPool {
       if (this.freeSlots.length > 0) {
         slot = this.freeSlots.pop();
       } else {
-        slot = this._stealLeastValuableSlot(
-          centerX, centerZ, playerChunkX, playerChunkZ, hx, hz, item.prio
+        const livePrio = this._chunkPriority(
+          item.cx, item.cy, item.cz,
+          playerChunkX, playerChunkY, playerChunkZ,
+          centerX, centerZ, hx, hz
         );
-        if (slot < 0) break;
+        slot = this._stealLeastValuableSlot(
+          centerX, centerZ, playerChunkX, playerChunkY, playerChunkZ, hx, hz, livePrio, reservedSlots
+        );
+        if (slot < 0) {
+          this._queueStalled = true;
+          break;
+        }
       }
+      reservedSlots.add(slot);
 
       if (this._everUsedSlots.has(slot)) {
         this.recycledCount++;
@@ -13474,7 +13520,7 @@ fn scatterFarTile(@builtin(global_invocation_id) gid: vec3<u32>) {
   var hasRegionKey: bool = false;
   let biomeFloraScale = 1.0 - floraSuppress;
 
-  let groundNiche = bitcast<u32>(bio.topCoverColor.w);
+  let groundNiche = bio.niche0.x;
   let groundCount = (groundNiche >> 16u) & 0xFFu;
   if (wantGround && groundCount > 0u && r0 < 0.72 * densityScale * clumpMult * biomeFloraScale) {
     if (isRegionMode && !hasRegionKey) {
@@ -13512,7 +13558,7 @@ fn scatterFarTile(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 
   // 2. Airborne Ambient Creatures (sky-rays, leviathans, ribbon-wyrms, prism-kites, etc.; skip tiny motes & swimmers)
-  let airNiche = bitcast<u32>(bio.skyHorizon.w);
+  let airNiche = bio.niche0.w;
   let airCount = (airNiche >> 16u) & 0xFFu;
   if (nrm.y > 0.35 && airCount > 0u) {
     let hAmb = hash2i(gx, gz, seed ^ 0x71B3D5F7u);
@@ -13619,6 +13665,7 @@ class FarScatterPool {
     // Active tiles: key -> { tx, tz, slot, fade }
     this.active = new Map();
     this._pendingQueue = [];
+    this._queueStalled = false;
     this._lastQueueKey = '';
     this._lastQueueHx = 0;
     this._lastQueueHz = -1;
@@ -13721,6 +13768,7 @@ class FarScatterPool {
     }
     this._lastQueueKey = '';
     this._leadInitialized = false;
+    this._queueStalled = false;
     this.visibleTileCount = 0;
     this.device.queue.writeBuffer(this.tileCountersBuffer, 0, new Uint32Array(this.maxTiles * 4));
   }
@@ -13731,34 +13779,44 @@ class FarScatterPool {
     return -0.24 + t * 0.38; // -0.24 (~104 deg half-angle) -> +0.14 (~82 deg half-angle)
   }
 
-  _stealLeastValuableSlot(wx, wz, hx, hz, incomingPrio) {
+  // Canonical tile priority (lower = more valuable / keep, higher = less valuable / steal first).
+  // Shared identically by both queue ordering and slot stealing to guarantee zero thrashing.
+  _tilePriority(tx, tz, wx, wz, dirX, dirZ) {
+    const cx = (tx + 0.5) * FAR_SCATTER_TILE_SIZE;
+    const cz = (tz + 0.5) * FAR_SCATTER_TILE_SIZE;
+    const dx = cx - wx;
+    const dz = cz - wz;
+    const dist = Math.hypot(dx, dz) || 1.0;
+    const ahead = (dx * dirX + dz * dirZ) / dist;
+    const dirWeight = ahead > 0.65 ? 0.25 : (ahead > 0.25 ? 0.62 : 1.35);
+    let score = (dist * dist * 0.0001) * dirWeight;
+
+    const coneMin = this._coneCosMin(dist);
+    const innerLoad = Math.max(0.0, this.voxelEdge - 82.0);
+    const outerLoad = this.instanceEnd + 56.0;
+    if (ahead < coneMin) score += (coneMin - ahead) * 240.0 + 180.0;
+    if (dist < innerLoad) score += 260.0;
+    if (dist > outerLoad) score += 260.0;
+    return score;
+  }
+
+  _stealLeastValuableSlot(wx, wz, hx, hz, incomingPrio, reservedSlots) {
     let bestKey = null;
     let bestEntry = null;
     let bestScore = -1;
 
     for (const [key, entry] of this.active) {
-      const cx = (entry.tx + 0.5) * FAR_SCATTER_TILE_SIZE;
-      const cz = (entry.tz + 0.5) * FAR_SCATTER_TILE_SIZE;
-      const dx = cx - wx;
-      const dz = cz - wz;
-      const dist = Math.hypot(dx, dz) || 1.0;
-      const ahead = (dx * hx + dz * hz) / dist;
-      const coneMin = this._coneCosMin(dist);
+      if (reservedSlots && reservedSlots.has(entry.slot)) continue;
+      const score = this._tilePriority(entry.tx, entry.tz, wx, wz, hx, hz);
 
-      // Strongly prefer stealing tiles outside the forward cone or outside the radial band
-      let penalty = dist * dist * 0.0001;
-      if (ahead < coneMin) penalty += (coneMin - ahead) * 240.0 + 120.0;
-      if (dist < this.voxelEdge - 72.0) penalty += 220.0;
-      if (dist > this.instanceEnd + 56.0) penalty += 220.0;
-
-      if (penalty > bestScore) {
-        bestScore = penalty;
+      if (score > bestScore) {
+        bestScore = score;
         bestKey = key;
         bestEntry = entry;
       }
     }
 
-    if (!bestEntry || bestScore < incomingPrio + 8.0) {
+    if (!bestEntry || bestScore < incomingPrio + 6.0) {
       return -1;
     }
     this.active.delete(bestKey);
@@ -13815,8 +13873,11 @@ class FarScatterPool {
     const qKey = `${qx},${qz}`;
     const fwdDot = dirX * this._lastQueueHx + dirZ * this._lastQueueHz;
     const turnedEnough = fwdDot < 0.985;
+    if (qKey !== this._lastQueueKey || turnedEnough || this.freeSlots.length > 0) {
+      this._queueStalled = false;
+    }
 
-    if (qKey !== this._lastQueueKey || turnedEnough || this._pendingQueue.length === 0) {
+    if (qKey !== this._lastQueueKey || turnedEnough || (!this._queueStalled && this._pendingQueue.length === 0)) {
       this._lastQueueKey = qKey;
       this._lastQueueHx = dirX;
       this._lastQueueHz = dirZ;
@@ -13844,8 +13905,7 @@ class FarScatterPool {
           if (this.active.has(k)) continue;
 
           // Build tiles dead ahead and closest to the voxel handoff first
-          const dirWeight = ahead > 0.65 ? 0.25 : (ahead > 0.25 ? 0.62 : 1.35);
-          const prio = (dist * dist * 0.0001) * dirWeight;
+          const prio = this._tilePriority(tx, tz, wx, wz, dirX, dirZ);
           queue.push({ tx, tz, key: k, prio });
         }
       }
@@ -13857,8 +13917,9 @@ class FarScatterPool {
     const liveCap = turnedEnough ? TURN_TILES_PER_FRAME : LIVE_TILES_PER_FRAME;
     const budget = Math.min(MAX_TILES_PER_FRAME, boostBudget ? MAX_TILES_PER_FRAME : liveCap);
     const toBuild = [];
+    const reservedSlots = new Set();
 
-    while (toBuild.length < budget && this._pendingQueue.length > 0) {
+    while (!this._queueStalled && toBuild.length < budget && this._pendingQueue.length > 0) {
       const item = this._pendingQueue.shift();
       if (this.active.has(item.key)) continue;
 
@@ -13866,9 +13927,14 @@ class FarScatterPool {
       if (this.freeSlots.length > 0) {
         slot = this.freeSlots.pop();
       } else {
-        slot = this._stealLeastValuableSlot(wx, wz, dirX, dirZ, item.prio);
-        if (slot < 0) break;
+        const livePrio = this._tilePriority(item.tx, item.tz, wx, wz, dirX, dirZ);
+        slot = this._stealLeastValuableSlot(wx, wz, dirX, dirZ, livePrio, reservedSlots);
+        if (slot < 0) {
+          this._queueStalled = true;
+          break;
+        }
       }
+      reservedSlots.add(slot);
 
       const entry = {
         tx: item.tx,
@@ -19470,7 +19536,7 @@ class AlienWorldApp {
 
     this.biomeGpuBuffer = this.device.createBuffer({
       label: 'biome-data-buffer',
-      size: Math.max(192, packed.biomeData.byteLength),
+      size: Math.max(224, packed.biomeData.byteLength),
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     });
     this.effectGpuBuffer = this.device.createBuffer({

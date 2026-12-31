@@ -222,13 +222,13 @@ fn scatterProps(@builtin(global_invocation_id) gid: vec3<u32>) {
   var propSalt: u32 = 0x1B873593u;
   var isSubNiche: bool = false;
   if (isDryGroundVert) {
-    propNiche = bitcast<u32>(bio.topCoverColor.w);
+    propNiche = bio.niche0.x;
     propSalt = 0x1B873593u;
   } else if (isCeilVert) {
-    propNiche = bitcast<u32>(bio.emissiveColor.w);
+    propNiche = bio.niche0.y;
     propSalt = 0x85EBCA6Bu;
   } else if (isSubmergedVert) {
-    propNiche = bitcast<u32>(bio.skyZenith.w);
+    propNiche = bio.niche0.z;
     propSalt = 0xC2B2AE35u;
     isSubNiche = true;
   }
@@ -284,9 +284,9 @@ fn scatterProps(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   // 2. Ambient moving creatures & spores (airborne critters, underwater swimmers, or atmospheric motes)
   if (nrm.y > 0.35) {
-    let airNiche = bitcast<u32>(bio.skyHorizon.w);
-    let waterNiche = bitcast<u32>(bio.fogColor.w);
-    let moteNiche = bio.meta0.w;
+    let airNiche = bio.niche0.w;
+    let waterNiche = bio.niche1.x;
+    let moteNiche = bio.niche1.y;
     let airCount = (airNiche >> 16u) & 0xFFu;
     let waterCount = (waterNiche >> 16u) & 0xFFu;
     let moteCount = (moteNiche >> 16u) & 0xFFu;
