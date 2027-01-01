@@ -252,17 +252,25 @@ fn evalInstanceTransform(v: VSIn, instIdx: u32, forShadow: bool) -> InstTransfor
     pitch = 0.08;
     bankRoll = 0.0;
   }
-  // Animation Mode 12: Anti-gravity hovering boulder bob + lazy 3D tumble
+  // Animation Mode 12: Anti-gravity levitating native flora, formations & landmarks
   else if (animMode == 12u) {
-    let spd = max(pitch, 0.35);
+    let spd = max(pitch, 0.22);
+    let bobAmp = select(clamp(orbitR * 0.45, 0.45, 3.6), 2.2, orbitR < 0.5);
+    let driftAmp = bobAmp * 0.42;
+    let tiltAmp = clamp(0.14 + bobAmp * 0.09, 0.14, 0.44);
+    // Keep subtle organic frond/canopy sway while suspended weightlessly
+    localP.x = localP.x + sin(t * 1.45 + phase) * 0.09 * aw;
+    localP.z = localP.z + cos(t * 1.15 + phase * 1.3) * 0.07 * aw;
     worldOffset = vec3<f32>(
-      sin(t * 0.28 * spd + phase) * 1.4,
-      sin(t * 0.62 * spd + phase * 1.3) * 2.8 + cos(t * 0.31 * spd + phase) * 1.1,
-      cos(t * 0.24 * spd + phase * 1.7) * 1.4
+      sin(t * 0.26 * spd + phase) * driftAmp,
+      sin(t * 0.58 * spd + phase * 1.3) * (bobAmp * 0.72) + cos(t * 0.29 * spd + phase) * (bobAmp * 0.28),
+      cos(t * 0.22 * spd + phase * 1.7) * driftAmp
     );
-    yaw = yaw + t * 0.18 * spd;
-    pitch = sin(t * 0.22 * spd + phase) * 0.35;
-    bankRoll = cos(t * 0.19 * spd + phase * 1.4) * 0.30;
+    yaw = yaw + t * 0.14 * spd;
+    let baseTilt = sin(phase * 3.7) * tiltAmp * 0.65;
+    let baseRoll = cos(phase * 2.9) * tiltAmp * 0.65;
+    pitch = baseTilt + sin(t * 0.24 * spd + phase) * (tiltAmp * 0.55);
+    bankRoll = baseRoll + cos(t * 0.20 * spd + phase * 1.4) * (tiltAmp * 0.50);
   }
   // Animation Mode 13: Helical downward drifting volcanic ash & glowing embers with smooth wrap-fade
   else if (animMode == 13u) {

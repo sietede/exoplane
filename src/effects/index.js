@@ -81,12 +81,11 @@ export function packEffectsForGpu(meshRegistry, ruleOffset = 0) {
         const handle = meshRegistry.get(a.id);
         if (!handle) continue;
         const isWater = a.habitat === 'water';
-        const tintFromBiomeRock = a.id === 'floatingShard';
         rules.push({
           meshId: handle.meshId,
           placementMode: 2,
           animMode: handle.animMode,
-          flags: (isWater ? 2 : 1) | (tintFromBiomeRock ? 4 : 0),
+          flags: isWater ? 2 : 1,
           density: a.density ?? 0.08,
           scaleMin: a.scaleMin ?? 0.5,
           scaleMax: a.scaleMax ?? 1.5,
@@ -102,10 +101,11 @@ export function packEffectsForGpu(meshRegistry, ruleOffset = 0) {
 
     const o = i * EFFECT_GPU_STRIDE_FLOATS;
     // meta0: vec4<u32>
-    // z packs propCount (low 16 bits) | (isDynamic << 16)
+    // z packs propCount (low 16 bits) | (isDynamic << 16) | (gravLiftQ << 24)
+    const gravLiftQ = Math.round(Math.max(0, Math.min(1, e.gravLift ?? 0)) * 255);
     u32[o + 0] = e.idHash >>> 0;
     u32[o + 1] = propStart >>> 0;
-    u32[o + 2] = ((propCount & 0xFFFF) | ((e.dynamic ? 1 : 0) << 16)) >>> 0;
+    u32[o + 2] = ((propCount & 0xFFFF) | ((e.dynamic ? 1 : 0) << 16) | ((gravLiftQ & 0xFF) << 24)) >>> 0;
     u32[o + 3] = ((ambStart & 0xFFFF) | ((ambCount & 0xFFFF) << 16)) >>> 0;
 
     // spatial: vec4<f32>

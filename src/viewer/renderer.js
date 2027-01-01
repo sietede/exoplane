@@ -172,7 +172,7 @@ fn vs_mesh(v: MeshVSIn) -> MeshVSOut {
   } else if (animMode == 12u) {
     // GRAV_FLOAT
     localP.y = localP.y + sin(t * 1.65) * 0.22 * aw;
-    let tilt = sin(t * 0.9) * 0.14;
+    let tilt = sin(t * 0.9) * 0.14 * aw;
     let cx = localP.x * cos(tilt) - localP.y * sin(tilt);
     let cy = localP.x * sin(tilt) + localP.y * cos(tilt);
     localP.x = cx;

@@ -4798,8 +4798,9 @@ __exp.default = {
 },
 /* src/effects/grav-shear.js */
 23: (__req, __exp) => {
-// Regional Effect 3: Grav-Shear Anomaly (Anti-Gravity Debris Field)
-// Localized gravitational rift where fractured rock shards hang suspended mid-air,
+// Regional Effect 3: Grav-Shear Anomaly (Anti-Gravity Levitation Field)
+// Localized gravitational rift where whatever naturally occupies the area — native flora,
+// crystal clusters, geological formations, and even landmarks — tears loose and floats mid-air,
 // crevices glow with pale cyan-silver stress veins, and flight feels buoyantly light.
 __exp.default = {
   id: 'grav-shear',
@@ -4808,7 +4809,7 @@ __exp.default = {
   dynamic: false,
   accentColor: '#8cf5ff',
   description:
-    'A localized gravitational distortion rift where shattered chunks of rock tear loose from the terrain and float lazily in mid-air. Rock crevices crackle with pale cyan-silver shear veins, high-altitude aurora shimmers overhead, and gentle updrafts lift your flight.',
+    'A localized gravitational distortion rift where the native flora, crystal formations, and landmarks of the area break free from the terrain and float lazily in mid-air. Rock crevices crackle with pale cyan-silver shear veins, high-altitude aurora shimmers overhead, and gentle updrafts lift your flight.',
   rarity: 1.35,
 
   // Compact-to-medium eerie rifts (~400 m pockets up to ~1.7 km fields)
@@ -4830,7 +4831,8 @@ __exp.default = {
     emissiveStrength: 1.65,
   },
 
-  floraSuppress: 0.22,
+  floraSuppress: 0.0,
+  gravLift: 1.0,
 
   atmosphere: {
     skyZenith: [0.04, 0.11, 0.26],
@@ -4874,18 +4876,6 @@ __exp.default = {
   props: [],
 
   ambientEntities: [
-    {
-      id: 'floatingShard',
-      habitat: 'air',
-      density: 0.20,
-      scaleMin: 0.65,
-      scaleMax: 2.60,
-      colorA: [0.34, 0.42, 0.52],
-      colorB: [0.58, 0.94, 1.00],
-      glow: 1.65,
-      speed: 0.55,
-      orbitRadius: 4.0,
-    },
     {
       id: 'sporeMote',
       habitat: 'air',
@@ -5201,12 +5191,11 @@ function packEffectsForGpu(meshRegistry, ruleOffset = 0) {
         const handle = meshRegistry.get(a.id);
         if (!handle) continue;
         const isWater = a.habitat === 'water';
-        const tintFromBiomeRock = a.id === 'floatingShard';
         rules.push({
           meshId: handle.meshId,
           placementMode: 2,
           animMode: handle.animMode,
-          flags: (isWater ? 2 : 1) | (tintFromBiomeRock ? 4 : 0),
+          flags: isWater ? 2 : 1,
           density: a.density ?? 0.08,
           scaleMin: a.scaleMin ?? 0.5,
           scaleMax: a.scaleMax ?? 1.5,
@@ -5222,10 +5211,11 @@ function packEffectsForGpu(meshRegistry, ruleOffset = 0) {
 
     const o = i * EFFECT_GPU_STRIDE_FLOATS;
     // meta0: vec4<u32>
-    // z packs propCount (low 16 bits) | (isDynamic << 16)
+    // z packs propCount (low 16 bits) | (isDynamic << 16) | (gravLiftQ << 24)
+    const gravLiftQ = Math.round(Math.max(0, Math.min(1, e.gravLift ?? 0)) * 255);
     u32[o + 0] = e.idHash >>> 0;
     u32[o + 1] = propStart >>> 0;
-    u32[o + 2] = ((propCount & 0xFFFF) | ((e.dynamic ? 1 : 0) << 16)) >>> 0;
+    u32[o + 2] = ((propCount & 0xFFFF) | ((e.dynamic ? 1 : 0) << 16) | ((gravLiftQ & 0xFF) << 24)) >>> 0;
     u32[o + 3] = ((ambStart & 0xFFFF) | ((ambCount & 0xFFFF) << 16)) >>> 0;
 
     // spatial: vec4<f32>
@@ -6104,6 +6094,37 @@ class MeshBuilder {
         this.addQuad(a0 + s, a0 + sNext, b0 + sNext, b0 + s);
       }
     }
+
+    // Close open buried root/attachment bases (anim == 0) with a subtle tapered cap
+    // so native props & crystals look solid from underneath when levitating in Grav-Shear rifts.
+    if (rings.length >= 2) {
+      const r0 = rings[0];
+      const r1 = rings[1];
+      if (r0.r > 0.06 && (r0.anim ?? 0.0) === 0.0) {
+        const isGroundBase = r0.y < -0.02 && r1.y > r0.y;
+        const isCeilBase = r0.y > 0.05 && r1.y < r0.y;
+        if (isGroundBase || isCeilBase) {
+          const capSign = isGroundBase ? -1.0 : 1.0;
+          const capDepth = Math.min(0.20, r0.r * 0.24);
+          const ox0 = r0.ox || 0;
+          const oz0 = r0.oz || 0;
+          const centerIdx = this.addVertex(
+            ox0, r0.y + capSign * capDepth, oz0,
+            0.0, capSign, 0.0,
+            r0.glow ?? 0.0, 0.0
+          );
+          const a0 = ringStarts[0];
+          for (let s = 0; s < segments; s++) {
+            const sNext = (s + 1) % segments;
+            if (isGroundBase) {
+              this.addTri(centerIdx, a0 + s, a0 + sNext);
+            } else {
+              this.addTri(centerIdx, a0 + sNext, a0 + s);
+            }
+          }
+        }
+      }
+    }
   }
 
   // Add an oriented box/prism (useful for crystals, monoliths, alien rings)
@@ -6454,28 +6475,6 @@ function buildSlimeDrip() {
       { y: -s.len,        r: 0.02,       ox: s.ox, oz: s.oz, glow: 1.00, anim: 1.00 },
     ], 7);
   }
-  return m.build();
-}
-
-function buildFloatingShard() {
-  const m = new MeshBuilder();
-  // Faceted levitating fractured-rock monolith with luminous grav-shear core seam + orbiting pebble
-  m.addLathe([
-    { y: -1.15, r: 0.04, ox:  0.05, oz: -0.04, glow: 0.85, anim: 1.0 },
-    { y: -0.62, r: 0.56, ox:  0.04, oz: -0.02, glow: 0.28, anim: 1.0 },
-    { y: -0.12, r: 0.82, ox:  0.00, oz:  0.00, glow: 0.12, anim: 1.0 },
-    { y:  0.06, r: 0.78, ox:  0.00, oz:  0.00, glow: 0.96, anim: 1.0 }, // glowing grav-shear fissure seam
-    { y:  0.24, r: 0.86, ox: -0.02, oz:  0.03, glow: 0.14, anim: 1.0 },
-    { y:  0.76, r: 0.52, ox: -0.04, oz:  0.02, glow: 0.22, anim: 1.0 },
-    { y:  1.12, r: 0.05, ox: -0.05, oz:  0.04, glow: 0.65, anim: 1.0 },
-  ], 6);
-
-  // Detached smaller satellite rock fragment hovering beside it
-  m.addLathe([
-    { y:  0.42, r: 0.03, ox: 0.98, oz: 0.36, glow: 0.60, anim: 1.0 },
-    { y:  0.64, r: 0.24, ox: 0.98, oz: 0.36, glow: 0.18, anim: 1.0 },
-    { y:  0.86, r: 0.03, ox: 0.98, oz: 0.36, glow: 0.85, anim: 1.0 },
-  ], 5);
   return m.build();
 }
 
@@ -6879,7 +6878,6 @@ function registerAllProps(meshRegistry) {
   meshRegistry.register('abyssalVent',    ANIM_MODE.STATIC,        buildAbyssalVent,    { cullBack: true });
   meshRegistry.register('ichorBlister',   ANIM_MODE.SURFACE_PULSE, buildIchorBlister,   { cullBack: true });
   meshRegistry.register('slimeDrip',      ANIM_MODE.CEILING_SWAY,  buildSlimeDrip);
-  meshRegistry.register('floatingShard',  ANIM_MODE.GRAV_FLOAT,    buildFloatingShard,  { cullBack: true });
   meshRegistry.register('ashCairn',       ANIM_MODE.STATIC,        buildAshCairn,       { cullBack: true });
   meshRegistry.register('voltaicSpire',   ANIM_MODE.VOLTAIC_ARC,   buildVoltaicSpire);
 
@@ -9749,6 +9747,7 @@ const { MeshBuilder, ANIM_MODE } = __req(27);
 const { STRUCTURE_CELL_SIZE, SEA_LEVEL } = __req(0);
 const { hash2i, hash3i, hashToFloat01 } = __req(1);
 const { REGISTERED_BIOMES, evalBiomeBlend } = __req(19);
+const { REGISTERED_EFFECTS, evalStaticEffectBlend } = __req(26);
 const { ecologyResolver } = __req(18);
 const { evalMacroHeight, evalDensity, findSurfaceY } = __req(50);
 
@@ -10371,19 +10370,48 @@ function resolveCellStructure(cx, cz, seed, meshRegistry) {
       const grounded = tryGroundStructure(spec.id, wx, wz, baseYaw, scale, seed, macroH);
       if (!grounded) continue;
 
+      let wy = grounded.wy;
+      let animMode = handle.animMode;
+      let pitch = 0.0;
+      let orbitRadius = 0;
+      let glow = spec.glow ?? 2.0;
+
+      // Levitate land landmarks inside Grav-Shear Anomalies (skip deep seafloor-anchored ocean pylons)
+      if (spec.id !== 'seaBeacon' && spec.id !== 'tidalArchway') {
+        const stEff = evalStaticEffectBlend(wx, wz, seed);
+        let gravWeight = 0.0;
+        if (stEff.e0 >= 0 && stEff.w0 > 0.01) {
+          gravWeight += (REGISTERED_EFFECTS[stEff.e0]?.gravLift ?? 0.0) * stEff.w0;
+        }
+        if (stEff.e1 >= 0 && stEff.w1 > 0.01) {
+          gravWeight += (REGISTERED_EFFECTS[stEff.e1]?.gravLift ?? 0.0) * stEff.w1;
+        }
+        if (gravWeight > 0.12) {
+          const gravT = Math.min(1.0, Math.max(0.0, (gravWeight - 0.12) / 0.60));
+          const smoothT = gravT * gravT * (3.0 - 2.0 * gravT);
+          const liftRand = hashToFloat01((hPick ^ 0x3377A55A) >>> 0);
+          const liftH = 5.5 + smoothT * (12.5 + liftRand * 9.0);
+          wy += liftH;
+          animMode = ANIM_MODE.GRAV_FLOAT;
+          pitch = 0.22 + hashToFloat01((hPick ^ 0x5511C33C) >>> 0) * 0.14; // stately slow zero-G drift
+          orbitRadius = Math.max(2, Math.min(5, Math.round(2.0 + smoothT * 3.0)));
+          glow += 0.20 * smoothT;
+        }
+      }
+
       result = {
         meshId: handle.meshId,
-        animMode: handle.animMode,
+        animMode,
         wx,
-        wy: grounded.wy,
+        wy,
         wz,
         scale,
         yaw: grounded.yaw,
-        pitch: 0.0,
+        pitch,
         phase: hashToFloat01(hPick) * 6.28,
-        orbitRadius: 0,
+        orbitRadius,
         color: spec.colorB, // Emissive accent tint
-        glow: spec.glow ?? 2.0,
+        glow,
       };
       break;
     }
@@ -10576,7 +10604,7 @@ struct BiomeGpuData {
 };
 
 struct EffectGpuData {
-  meta0: vec4<u32>,         // x = idHash, y = propRuleStart, z = propRuleCount, w = ambStart | (ambCount << 16)
+  meta0: vec4<u32>,         // x = idHash, y = propRuleStart, z = propCount:16 | isDyn:1<<16 | gravLift:8<<24, w = ambStart | (ambCount << 16)
   spatial: vec4<f32>,       // x = rarity, y = scaleMin, z = scaleMax, w = aspectRatio
   shape: vec4<f32>,         // x = coreFrac, y = floraSuppress, z = surfaceMode, w = surfaceStrength
   surfaceColorA: vec4<f32>, // rgb, w = targetRoughness (neg = keep biome)
@@ -12174,19 +12202,27 @@ fn scatterProps(@builtin(global_invocation_id) gid: vec3<u32>) {
   var effId1: u32 = 0u;
   var effW1: f32 = 0.0;
   var floraSuppress: f32 = 0.0;
+  var gravWeight: f32 = 0.0;
   if (effectCount > 0u && pEff != 0u) {
     effId0 = pEff & 0xFFu;
     effW0 = f32((pEff >> 8u) & 0xFFu) * (1.0 / 255.0);
     effId1 = (pEff >> 16u) & 0xFFu;
     effW1 = f32((pEff >> 24u) & 0xFFu) * (1.0 / 255.0);
     if (effId0 > 0u && effW0 > 0.01) {
-      floraSuppress = floraSuppress + effects[min(effId0 - 1u, effectCount - 1u)].shape.y * effW0;
+      let e0 = effects[min(effId0 - 1u, effectCount - 1u)];
+      floraSuppress = floraSuppress + e0.shape.y * effW0;
+      gravWeight = gravWeight + f32((e0.meta0.z >> 24u) & 0xFFu) * (1.0 / 255.0) * effW0;
     }
     if (effId1 > 0u && effW1 > 0.01) {
-      floraSuppress = floraSuppress + effects[min(effId1 - 1u, effectCount - 1u)].shape.y * effW1;
+      let e1 = effects[min(effId1 - 1u, effectCount - 1u)];
+      floraSuppress = floraSuppress + e1.shape.y * effW1;
+      gravWeight = gravWeight + f32((e1.meta0.z >> 24u) & 0xFFu) * (1.0 / 255.0) * effW1;
     }
     floraSuppress = clamp(floraSuppress, 0.0, 0.92);
+    gravWeight = clamp(gravWeight, 0.0, 1.0);
   }
+  let caveFactor = f32((pWts >> 24u) & 0xFFu) * (1.0 / 255.0);
+  let gravT = smoothstep(0.06, 0.72, gravWeight);
 
   let h0 = hash3i(vx, vy, vz, seed ^ 0x5A17C3E9u);
   let r0 = hashToFloat01(h0);
@@ -12204,7 +12240,7 @@ fn scatterProps(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (chosenEffP1 > 0u && chosenEffW > 0.05) {
       let eff = effects[min(chosenEffP1 - 1u, effectCount - 1u)];
 
-      // 0a. Fixed Anomaly Surface Props (ichor blisters, dripping slime)
+      // 0a. Fixed Anomaly Surface Props (ichor blisters, dripping slime; also float if overlapping Grav-Shear)
       let epStart = eff.meta0.y;
       let epCount = eff.meta0.z & 0xFFFFu;
       if ((wantGround || wantCeil) && epCount > 0u) {
@@ -12220,27 +12256,49 @@ fn scatterProps(@builtin(global_invocation_id) gid: vec3<u32>) {
           if (iSlot < MAX_INSTANCES_PER_SLOT) {
             let h1 = pcg32(hEff ^ 0x55AA33CCu);
             let h2 = pcg32(h1 ^ 0x77119933u);
-            let szT = pow(max(1e-4, hashToFloat01(h1)), 1.25);
+            let szT = pow(max(1e-5, hashToFloat01(h1)), 1.25);
             let scale = mix(rule.params.y * 0.82, rule.params.z * 1.12, szT) * (0.65 + 0.35 * chosenEffW);
             let yaw = hashToFloat01(h2) * 6.2831853;
-            let tilt = (hashToFloat01(pcg32(h1 ^ 0x3C3Cu)) - 0.5) * 0.30;
+            var pitchOrSpeed = (hashToFloat01(pcg32(h1 ^ 0x3C3Cu)) - 0.5) * 0.30;
             let phase = hashToFloat01(pcg32(h2 ^ 0x9933u)) * 6.2831853;
             let col = mix(rule.colorA.rgb, rule.colorB.rgb, hashToFloat01(pcg32(h2)));
             let meshId = rule.ruleMeta.x;
-            let animMode = rule.ruleMeta.z;
-            let packedMeta = (meshId & 0xFFu) | ((animMode & 0xFFu) << 8u) | (0u << 16u);
-            let spawnPos = pos - nrm * 0.28;
+            var animMode = rule.ruleMeta.z;
+            var orbitR: u32 = 0u;
+            var spawnPos = pos - nrm * 0.28;
+            var glowVal = rule.params.w;
+
+            let effLiftRoll = hashToFloat01(pcg32(hEff ^ 0xA1B2C3D4u));
+            if (gravWeight > 0.06 && gravT > effLiftRoll * 0.42) {
+              let hLift = hashToFloat01(pcg32(h1 ^ 0x2222u));
+              let caveDamp = mix(1.0, 0.20, smoothstep(0.12, 0.48, caveFactor));
+              var liftH: f32 = 0.0;
+              if (mode == 1u) {
+                liftH = 1.2 + hLift * (2.6 * gravT);
+                spawnPos = vec3<f32>(pos.x, pos.y - liftH, pos.z);
+              } else {
+                liftH = (mix(2.2, 5.5, gravT) + pow(max(1e-5, hLift), 0.85) * mix(6.0, 28.0, gravT)) * caveDamp;
+                spawnPos = vec3<f32>(pos.x, pos.y + liftH, pos.z);
+              }
+              animMode = 12u;
+              let bobMeters = clamp(min(liftH * 0.26, mix(0.85, 3.2, gravT)), 0.45, 3.2);
+              orbitR = u32(clamp(round(bobMeters * 2.0), 1.0, 8.0));
+              pitchOrSpeed = mix(0.30, 0.66, hashToFloat01(pcg32(h2 ^ 0x55AAu)));
+              glowVal = glowVal + 0.18 * gravT;
+            }
+
+            let packedMeta = (meshId & 0xFFu) | ((animMode & 0xFFu) << 8u) | ((orbitR & 0xFFu) << 16u);
             slotInstances[slot * MAX_INSTANCES_PER_SLOT + iSlot] = InstanceGpuData(
               vec4<f32>(spawnPos, scale),
-              vec4<f32>(yaw, tilt, phase, bitcast<f32>(packedMeta)),
-              vec4<f32>(col, rule.params.w)
+              vec4<f32>(yaw, pitchOrSpeed, phase, bitcast<f32>(packedMeta)),
+              vec4<f32>(col, glowVal)
             );
           }
           return;
         }
       }
 
-      // 0b. Effect Ambient Particles, Floating Shards & Storm Sprites (works over land AND ocean)
+      // 0b. Effect Ambient Particles & Storm Sprites (works over land AND ocean)
       let eaStart = eff.meta0.w & 0xFFFFu;
       let eaCount = (eff.meta0.w >> 16u) & 0xFFFFu;
       if (nrm.y > 0.28 && eaCount > 0u) {
@@ -12256,25 +12314,18 @@ fn scatterProps(@builtin(global_invocation_id) gid: vec3<u32>) {
             let h1 = pcg32(hEa ^ 0x13572468u);
             let h2 = pcg32(h1 ^ 0x86427531u);
             let animMode = eaAnimMode;
-            let isShard = (rule.ruleMeta.w & 4u) != 0u;
-            let scale = mix(rule.params.y, rule.params.z, pow(max(1e-4, hashToFloat01(h1)), 1.25));
+            let scale = mix(rule.params.y, rule.params.z, pow(max(1e-5, hashToFloat01(h1)), 1.25));
             let yaw = hashToFloat01(h2) * 6.2831853;
             let speed = rule.colorA.w;
             let orbitR = u32(clamp(rule.colorB.w, 0.0, 255.0));
 
             let clearFloor = max(wyM, SEA_LEVEL + 1.5);
-            let minLift = select(select(5.0, 9.0, isShard), 2.0, animMode == 11u);
-            let liftSpan = select(select(28.0, 34.0, isShard || animMode == 13u), 64.0, animMode == 11u);
+            let minLift = select(5.0, 2.0, animMode == 11u);
+            let liftSpan = select(select(28.0, 34.0, animMode == 13u), 64.0, animMode == 11u);
             let lift = minLift + hashToFloat01(pcg32(h1 ^ 0x2222u)) * liftSpan;
             let spawnY = (clearFloor + lift) - f32(buildParams.chunkCoord.y) * CHUNK_WORLD_SIZE;
 
-            var col = mix(rule.colorA.rgb, rule.colorB.rgb, hashToFloat01(pcg32(h2)));
-            if (isShard) {
-              // Tint floating boulders partly from local biome rock so they look torn from the terrain below
-              let localRock = mix(bio.rockPrimary.rgb, bio.rockSecondary.rgb, hashToFloat01(pcg32(h1 ^ 0x4444u)));
-              col = mix(localRock * 1.35 + vec3<f32>(0.08, 0.14, 0.18), rule.colorB.rgb, 0.34);
-            }
-
+            let col = mix(rule.colorA.rgb, rule.colorB.rgb, hashToFloat01(pcg32(h2)));
             let meshId = rule.ruleMeta.x;
             let packedMeta = (meshId & 0xFFu) | ((animMode & 0xFFu) << 8u) | ((orbitR & 0xFFu) << 16u);
             slotInstances[slot * MAX_INSTANCES_PER_SLOT + iSlot] = InstanceGpuData(
@@ -12337,26 +12388,56 @@ fn scatterProps(@builtin(global_invocation_id) gid: vec3<u32>) {
         let h1 = hash3i(vx, vy, vz, seed ^ 0x99887766u);
         let h2 = hash3i(vx, vy, vz, seed ^ 0x44332211u);
         // Skewed size distribution: many small/medium props + occasional dramatic hero formations
-        let szT = pow(max(1e-4, hashToFloat01(h1)), 1.35);
+        let szT = pow(max(1e-5, hashToFloat01(h1)), 1.35);
         var scale = mix(rule.params.y * 0.8, rule.params.z * 1.15, szT);
-        if (mode == 3u) {
+        let liftRoll = hashToFloat01(pcg32(h0 ^ 0xA1B2C3D4u));
+        let isLevitating = gravWeight > 0.06 && (gravT > liftRoll * 0.42);
+        if (mode == 3u && !isLevitating) {
           // Keep tall submerged kelp & reef props cleanly beneath the water surface
           let subClearance = max(0.32, (SEA_LEVEL - wyM - 0.95) / 4.0);
           scale = min(scale, subClearance);
         }
         let yaw = hashToFloat01(h2) * 6.2831853;
-        let tilt = (hashToFloat01(pcg32(h0 ^ 0x3C3Cu)) - 0.5) * 0.34;
+        var pitchOrSpeed = (hashToFloat01(pcg32(h0 ^ 0x3C3Cu)) - 0.5) * 0.34;
         let phase = hashToFloat01(pcg32(h1)) * 6.2831853;
         let col = mix(rule.colorA.rgb, rule.colorB.rgb, hashToFloat01(pcg32(h2)));
         let meshId = rule.ruleMeta.x;
-        let animMode = rule.ruleMeta.z;
-        let packedMeta = (meshId & 0xFFu) | ((animMode & 0xFFu) << 8u) | (0u << 16u);
+        var animMode = rule.ruleMeta.z;
+        var orbitR: u32 = 0u;
+        var spawnPos = pos - nrm * 0.34;
+        var glowVal = rule.params.w;
 
-        let spawnPos = pos - nrm * 0.34;
+        if (isLevitating) {
+          let hLift = hashToFloat01(pcg32(h1 ^ 0x2222u));
+          let caveDamp = mix(1.0, 0.20, smoothstep(0.12, 0.48, caveFactor));
+          var liftH: f32 = 0.0;
+          if (isCeilVert) {
+            // Detach cave ceiling flora & icicles downward into open cavern air
+            liftH = 1.2 + hLift * (2.6 * gravT);
+            spawnPos = vec3<f32>(pos.x, pos.y - liftH, pos.z);
+          } else if (isSubmergedVert) {
+            // Pull shallow reef kelp, coral & vents out of the water into the anti-gravity sky
+            let clearFloor = max(wyM, SEA_LEVEL + 1.2);
+            liftH = mix(2.0, 5.0, gravT) + pow(max(1e-5, hLift), 0.9) * mix(5.5, 26.0, gravT);
+            let spawnY = (clearFloor + liftH) - f32(buildParams.chunkCoord.y) * CHUNK_WORLD_SIZE;
+            spawnPos = vec3<f32>(pos.x, spawnY, pos.z);
+          } else {
+            // Lift native ground & shore flora, crystals, pillars and formations mid-air
+            liftH = (mix(2.2, 5.5, gravT) + pow(max(1e-5, hLift), 0.85) * mix(6.0, 32.0, gravT)) * caveDamp;
+            spawnPos = vec3<f32>(pos.x, pos.y + liftH, pos.z);
+          }
+          animMode = 12u; // ANIM_MODE.GRAV_FLOAT
+          let bobMeters = clamp(min(liftH * 0.26, mix(0.85, 3.2, gravT)), 0.45, 3.2);
+          orbitR = u32(clamp(round(bobMeters * 2.0), 1.0, 8.0));
+          pitchOrSpeed = mix(0.30, 0.66, hashToFloat01(pcg32(h2 ^ 0x55AAu)));
+          glowVal = glowVal + 0.18 * gravT;
+        }
+
+        let packedMeta = (meshId & 0xFFu) | ((animMode & 0xFFu) << 8u) | ((orbitR & 0xFFu) << 16u);
         slotInstances[slot * MAX_INSTANCES_PER_SLOT + iSlot] = InstanceGpuData(
           vec4<f32>(spawnPos, scale),
-          vec4<f32>(yaw, tilt, phase, bitcast<f32>(packedMeta)),
-          vec4<f32>(col, rule.params.w)
+          vec4<f32>(yaw, pitchOrSpeed, phase, bitcast<f32>(packedMeta)),
+          vec4<f32>(col, glowVal)
         );
       }
       return;
@@ -13404,13 +13485,14 @@ fn scatterFarTile(@builtin(global_invocation_id) gid: vec3<u32>) {
   chosenB = min(chosenB, biomeCount - 1u);
   let bio = biomes[chosenB];
 
-  // Evaluate Fixed Regional Anomalies (Ichor Bloom blisters / flora suppression, Grav-Shear floating boulders)
+  // Evaluate Fixed Regional Anomalies (Ichor Bloom blisters / flora suppression, Grav-Shear native levitation)
   var pEff: u32 = 0u;
   var effId0: u32 = 0u;
   var effW0: f32 = 0.0;
   var effId1: u32 = 0u;
   var effW1: f32 = 0.0;
   var floraSuppress: f32 = 0.0;
+  var gravWeight: f32 = 0.0;
   if (effectCount > 0u) {
     pEff = evalStaticEffectBlendPacked(wx, wz, seed, effectCount);
     if (pEff != 0u) {
@@ -13419,14 +13501,20 @@ fn scatterFarTile(@builtin(global_invocation_id) gid: vec3<u32>) {
       effId1 = (pEff >> 16u) & 0xFFu;
       effW1 = f32((pEff >> 24u) & 0xFFu) * (1.0 / 255.0);
       if (effId0 > 0u && effW0 > 0.01) {
-        floraSuppress = floraSuppress + effects[min(effId0 - 1u, effectCount - 1u)].shape.y * effW0;
+        let e0 = effects[min(effId0 - 1u, effectCount - 1u)];
+        floraSuppress = floraSuppress + e0.shape.y * effW0;
+        gravWeight = gravWeight + f32((e0.meta0.z >> 24u) & 0xFFu) * (1.0 / 255.0) * effW0;
       }
       if (effId1 > 0u && effW1 > 0.01) {
-        floraSuppress = floraSuppress + effects[min(effId1 - 1u, effectCount - 1u)].shape.y * effW1;
+        let e1 = effects[min(effId1 - 1u, effectCount - 1u)];
+        floraSuppress = floraSuppress + e1.shape.y * effW1;
+        gravWeight = gravWeight + f32((e1.meta0.z >> 24u) & 0xFFu) * (1.0 / 255.0) * effW1;
       }
       floraSuppress = clamp(floraSuppress, 0.0, 0.92);
+      gravWeight = clamp(gravWeight, 0.0, 1.0);
     }
   }
+  let gravT = smoothstep(0.06, 0.72, gravWeight);
 
   let h0 = hash2i(gx, gz, seed ^ 0x5A17C3E9u);
   let r0 = hashToFloat01(h0);
@@ -13436,7 +13524,7 @@ fn scatterFarTile(@builtin(global_invocation_id) gid: vec3<u32>) {
   let farGroundFlags: u32 = 2u | 4u | (31u << 3u);
   let farAirFlags: u32 = 2u | (31u << 3u);
 
-  // 0. Regional Anomaly Surface Props (ichor blisters) & Levitating Grav-Shear Shards
+  // 0. Regional Anomaly Surface Props (ichor blisters; also float if overlapping Grav-Shear)
   if (effectCount > 0u && pEff != 0u) {
     let hEff = hash2i(gx, gz, seed ^ 0x4A91E723u);
     let pickSecond = (effId1 > 0u && effW1 > 0.04) && (hashToFloat01(hEff) < effW1 / max(effW0 + effW1, 1e-4));
@@ -13458,54 +13546,37 @@ fn scatterFarTile(@builtin(global_invocation_id) gid: vec3<u32>) {
           if (iSlot < MAX_FAR_INSTANCES_PER_TILE) {
             let h1 = pcg32(hEff ^ 0x55AA33CCu);
             let h2 = pcg32(h1 ^ 0x77119933u);
-            let szT = pow(max(1e-4, hashToFloat01(h1)), 1.05);
+            let szT = pow(max(1e-5, hashToFloat01(h1)), 1.05);
             let scale = mix(rule.params.y * 0.90, rule.params.z * 1.18, szT) * (0.65 + 0.35 * chosenEffW);
             let yaw = hashToFloat01(h2) * 6.2831853;
-            let tilt = (hashToFloat01(pcg32(h1 ^ 0x3C3Cu)) - 0.5) * 0.28;
+            var pitchOrSpeed = (hashToFloat01(pcg32(h1 ^ 0x3C3Cu)) - 0.5) * 0.28;
             let phase = hashToFloat01(pcg32(h2 ^ 0x9933u)) * 6.2831853;
             let col = mix(rule.colorA.rgb, rule.colorB.rgb, hashToFloat01(pcg32(h2)));
             let meshId = rule.ruleMeta.x;
-            let animMode = rule.ruleMeta.z;
-            let packedMeta = (meshId & 0xFFu) | ((animMode & 0xFFu) << 8u) | (0u << 16u) | (farGroundFlags << 24u);
-            tileInstances[slot * MAX_FAR_INSTANCES_PER_TILE + iSlot] = InstanceGpuData(
-              vec4<f32>(localX, macroH - 0.55, localZ, scale),
-              vec4<f32>(yaw, tilt, phase, bitcast<f32>(packedMeta)),
-              vec4<f32>(col, rule.params.w)
-            );
-          }
-          return;
-        }
-      }
+            var animMode = rule.ruleMeta.z;
+            var orbitR: u32 = 0u;
+            var flags: u32 = farGroundFlags;
+            var spawnY: f32 = macroH - 0.55;
+            var glowVal = rule.params.w;
 
-      // Levitating Grav-Shear floating boulders (skip tiny atmospheric motes/streaks at long range)
-      let eaStart = eff.meta0.w & 0xFFFFu;
-      let eaCount = (eff.meta0.w >> 16u) & 0xFFFFu;
-      if (nrm.y > 0.28 && eaCount > 0u) {
-        let hEa = pcg32(hEff ^ 0x61C88647u);
-        let rulePick = eaStart + (hEa % eaCount);
-        let rule = scatterRules[rulePick];
-        let isShard = (rule.ruleMeta.w & 4u) != 0u;
-        let rEa = hashToFloat01(pcg32(hEa));
-        if (isShard && rEa < rule.params.x * 0.48 * densityScale * chosenEffW) {
-          let iSlot = atomicAdd(&tileCounters[slot].instCount, 1u);
-          if (iSlot < MAX_FAR_INSTANCES_PER_TILE) {
-            let h1 = pcg32(hEa ^ 0x13572468u);
-            let h2 = pcg32(h1 ^ 0x86427531u);
-            let scale = mix(rule.params.y, rule.params.z, pow(max(1e-4, hashToFloat01(h1)), 1.15));
-            let yaw = hashToFloat01(h2) * 6.2831853;
-            let speed = rule.colorA.w;
-            let orbitR = u32(clamp(rule.colorB.w, 0.0, 255.0));
-            let clearFloor = max(macroH, SEA_LEVEL + 1.5);
-            let lift = 9.0 + hashToFloat01(pcg32(h1 ^ 0x2222u)) * 34.0;
-            let localRock = mix(bio.rockPrimary.rgb, bio.rockSecondary.rgb, hashToFloat01(pcg32(h1 ^ 0x4444u)));
-            let col = mix(localRock * 1.35 + vec3<f32>(0.08, 0.14, 0.18), rule.colorB.rgb, 0.34);
-            let meshId = rule.ruleMeta.x;
-            let animMode = rule.ruleMeta.z;
-            let packedMeta = (meshId & 0xFFu) | ((animMode & 0xFFu) << 8u) | ((orbitR & 0xFFu) << 16u) | (farAirFlags << 24u);
+            let effLiftRoll = hashToFloat01(pcg32(hEff ^ 0xA1B2C3D4u));
+            if (gravWeight > 0.06 && gravT > effLiftRoll * 0.42) {
+              let hLift = hashToFloat01(pcg32(h1 ^ 0x2222u));
+              let liftH = mix(2.2, 5.5, gravT) + pow(max(1e-5, hLift), 0.85) * mix(6.0, 28.0, gravT);
+              spawnY = macroH + liftH;
+              animMode = 12u;
+              let bobMeters = clamp(min(liftH * 0.26, mix(0.85, 3.2, gravT)), 0.45, 3.2);
+              orbitR = u32(clamp(round(bobMeters * 2.0), 1.0, 8.0));
+              pitchOrSpeed = mix(0.30, 0.66, hashToFloat01(pcg32(h2 ^ 0x55AAu)));
+              flags = farAirFlags;
+              glowVal = glowVal + 0.18 * gravT;
+            }
+
+            let packedMeta = (meshId & 0xFFu) | ((animMode & 0xFFu) << 8u) | ((orbitR & 0xFFu) << 16u) | (flags << 24u);
             tileInstances[slot * MAX_FAR_INSTANCES_PER_TILE + iSlot] = InstanceGpuData(
-              vec4<f32>(localX, clearFloor + lift, localZ, scale),
-              vec4<f32>(yaw, speed, hashToFloat01(hEa) * 6.2831853, bitcast<f32>(packedMeta)),
-              vec4<f32>(col, rule.params.w)
+              vec4<f32>(localX, spawnY, localZ, scale),
+              vec4<f32>(yaw, pitchOrSpeed, phase, bitcast<f32>(packedMeta)),
+              vec4<f32>(col, glowVal)
             );
           }
           return;
@@ -13514,46 +13585,77 @@ fn scatterFarTile(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
   }
 
-  // 1. Biome Ground & Shore Flora / Crystals / Vents / Spires via niche-grouped deterministic ecology
+  // 1. Biome Ground & Shore Flora / Crystals / Vents / Spires (plus levitated shallow reef flora in Grav-Shear rifts)
   let isRegionMode = farBuild.scatter.y > 0.5;
   var regionKey: u32 = seed;
   var hasRegionKey: bool = false;
   let biomeFloraScale = 1.0 - floraSuppress;
 
-  let groundNiche = bio.niche0.x;
-  let groundCount = (groundNiche >> 16u) & 0xFFu;
-  if (wantGround && groundCount > 0u && r0 < 0.72 * densityScale * clumpMult * biomeFloraScale) {
-    if (isRegionMode && !hasRegionKey) {
-      regionKey = evalPrimaryBiomeCellHash(wx, wz, seed);
-      hasRegionKey = true;
-    }
-    let hPick = hash2i(gx, gz, seed ^ 0x1F2E3D4Cu);
-    let rulePick = pickNicheRuleIndex(groundNiche, bio.meta0.x, 0x1B873593u, regionKey, hPick, isRegionMode);
-    let rule = scatterRules[rulePick];
-    let mode = rule.ruleMeta.y;
-    let modeOk = (mode == 0u || mode == 4u);
-    if (modeOk && r0 < rule.params.x * 0.66 * densityScale * clumpMult * biomeFloraScale) {
-      let iSlot = atomicAdd(&tileCounters[slot].instCount, 1u);
-      if (iSlot < MAX_FAR_INSTANCES_PER_TILE) {
-        let h1 = hash2i(gx, gz, seed ^ 0x99887766u);
-        let h2 = hash2i(gx, gz, seed ^ 0x44332211u);
-        let szT = pow(max(1e-4, hashToFloat01(h1)), 1.05);
-        let scale = mix(rule.params.y * 0.90, rule.params.z * 1.18, szT);
-        let yaw = hashToFloat01(h2) * 6.2831853;
-        let tilt = (hashToFloat01(pcg32(h0 ^ 0x3C3Cu)) - 0.5) * 0.30;
-        let phase = hashToFloat01(pcg32(h1)) * 6.2831853;
-        let col = mix(rule.colorA.rgb, rule.colorB.rgb, hashToFloat01(pcg32(h2)));
-        let meshId = rule.ruleMeta.x;
-        let animMode = rule.ruleMeta.z;
-        let packedMeta = (meshId & 0xFFu) | ((animMode & 0xFFu) << 8u) | (0u << 16u) | (farGroundFlags << 24u);
-        // Root slightly deeper (-0.55 m) so plants never float over 12 m / 24 m clipmap chord error
-        tileInstances[slot * MAX_FAR_INSTANCES_PER_TILE + iSlot] = InstanceGpuData(
-          vec4<f32>(localX, macroH - 0.55, localZ, scale),
-          vec4<f32>(yaw, tilt, phase, bitcast<f32>(packedMeta)),
-          vec4<f32>(col, rule.params.w)
-        );
+  let isSubmergedFar = !wantGround && gravWeight > 0.06 && nrm.y > 0.54 && macroH < SEA_LEVEL - 0.6 && macroH > SEA_LEVEL - 18.0;
+  let propNiche = select(bio.niche0.x, bio.niche0.z, isSubmergedFar);
+  let propSalt = select(0x1B873593u, 0xC2B2AE35u, isSubmergedFar);
+  let propCount = (propNiche >> 16u) & 0xFFu;
+  let effFloraScale = select(biomeFloraScale, 1.0, isSubmergedFar);
+  if ((wantGround || isSubmergedFar) && propCount > 0u && r0 < 0.72 * densityScale * clumpMult * effFloraScale) {
+    let liftRoll = hashToFloat01(pcg32(h0 ^ 0xA1B2C3D4u));
+    let isLevitating = gravWeight > 0.06 && (gravT > liftRoll * 0.42);
+    if (!isSubmergedFar || isLevitating) {
+      if (isRegionMode && !hasRegionKey) {
+        regionKey = evalPrimaryBiomeCellHash(wx, wz, seed);
+        hasRegionKey = true;
       }
-      return;
+      let hPick = hash2i(gx, gz, seed ^ 0x1F2E3D4Cu);
+      let rulePick = pickNicheRuleIndex(propNiche, bio.meta0.x, propSalt, regionKey, hPick, isRegionMode);
+      let rule = scatterRules[rulePick];
+      let mode = rule.ruleMeta.y;
+      let modeOk = select((mode == 0u || mode == 4u), mode == 3u, isSubmergedFar);
+      if (modeOk && r0 < rule.params.x * 0.66 * densityScale * clumpMult * effFloraScale) {
+        let iSlot = atomicAdd(&tileCounters[slot].instCount, 1u);
+        if (iSlot < MAX_FAR_INSTANCES_PER_TILE) {
+          let h1 = hash2i(gx, gz, seed ^ 0x99887766u);
+          let h2 = hash2i(gx, gz, seed ^ 0x44332211u);
+          let szT = pow(max(1e-5, hashToFloat01(h1)), 1.05);
+          let scale = mix(rule.params.y * 0.90, rule.params.z * 1.18, szT);
+          let yaw = hashToFloat01(h2) * 6.2831853;
+          var pitchOrSpeed = (hashToFloat01(pcg32(h0 ^ 0x3C3Cu)) - 0.5) * 0.30;
+          let phase = hashToFloat01(pcg32(h1)) * 6.2831853;
+          let col = mix(rule.colorA.rgb, rule.colorB.rgb, hashToFloat01(pcg32(h2)));
+          let meshId = rule.ruleMeta.x;
+          var animMode = rule.ruleMeta.z;
+          var orbitR: u32 = 0u;
+          var flags: u32 = farGroundFlags;
+          // Root slightly deeper (-0.55 m) so plants never float over 12 m / 24 m clipmap chord error
+          var spawnY: f32 = macroH - 0.55;
+          var glowVal = rule.params.w;
+
+          if (isLevitating) {
+            let hLift = hashToFloat01(pcg32(h1 ^ 0x2222u));
+            var liftH: f32 = 0.0;
+            if (isSubmergedFar) {
+              let clearFloor = max(macroH, SEA_LEVEL + 1.2);
+              liftH = mix(2.0, 5.0, gravT) + pow(max(1e-5, hLift), 0.9) * mix(5.5, 26.0, gravT);
+              spawnY = clearFloor + liftH;
+            } else {
+              liftH = mix(2.2, 5.5, gravT) + pow(max(1e-5, hLift), 0.85) * mix(6.0, 32.0, gravT);
+              spawnY = macroH + liftH;
+            }
+            animMode = 12u; // ANIM_MODE.GRAV_FLOAT
+            let bobMeters = clamp(min(liftH * 0.26, mix(0.85, 3.2, gravT)), 0.45, 3.2);
+            orbitR = u32(clamp(round(bobMeters * 2.0), 1.0, 8.0));
+            pitchOrSpeed = mix(0.30, 0.66, hashToFloat01(pcg32(h2 ^ 0x55AAu)));
+            flags = farAirFlags;
+            glowVal = glowVal + 0.18 * gravT;
+          }
+
+          let packedMeta = (meshId & 0xFFu) | ((animMode & 0xFFu) << 8u) | ((orbitR & 0xFFu) << 16u) | (flags << 24u);
+          tileInstances[slot * MAX_FAR_INSTANCES_PER_TILE + iSlot] = InstanceGpuData(
+            vec4<f32>(localX, spawnY, localZ, scale),
+            vec4<f32>(yaw, pitchOrSpeed, phase, bitcast<f32>(packedMeta)),
+            vec4<f32>(col, glowVal)
+          );
+        }
+        return;
+      }
     }
   }
 
@@ -17022,17 +17124,25 @@ fn evalInstanceTransform(v: VSIn, instIdx: u32, forShadow: bool) -> InstTransfor
     pitch = 0.08;
     bankRoll = 0.0;
   }
-  // Animation Mode 12: Anti-gravity hovering boulder bob + lazy 3D tumble
+  // Animation Mode 12: Anti-gravity levitating native flora, formations & landmarks
   else if (animMode == 12u) {
-    let spd = max(pitch, 0.35);
+    let spd = max(pitch, 0.22);
+    let bobAmp = select(clamp(orbitR * 0.45, 0.45, 3.6), 2.2, orbitR < 0.5);
+    let driftAmp = bobAmp * 0.42;
+    let tiltAmp = clamp(0.14 + bobAmp * 0.09, 0.14, 0.44);
+    // Keep subtle organic frond/canopy sway while suspended weightlessly
+    localP.x = localP.x + sin(t * 1.45 + phase) * 0.09 * aw;
+    localP.z = localP.z + cos(t * 1.15 + phase * 1.3) * 0.07 * aw;
     worldOffset = vec3<f32>(
-      sin(t * 0.28 * spd + phase) * 1.4,
-      sin(t * 0.62 * spd + phase * 1.3) * 2.8 + cos(t * 0.31 * spd + phase) * 1.1,
-      cos(t * 0.24 * spd + phase * 1.7) * 1.4
+      sin(t * 0.26 * spd + phase) * driftAmp,
+      sin(t * 0.58 * spd + phase * 1.3) * (bobAmp * 0.72) + cos(t * 0.29 * spd + phase) * (bobAmp * 0.28),
+      cos(t * 0.22 * spd + phase * 1.7) * driftAmp
     );
-    yaw = yaw + t * 0.18 * spd;
-    pitch = sin(t * 0.22 * spd + phase) * 0.35;
-    bankRoll = cos(t * 0.19 * spd + phase * 1.4) * 0.30;
+    yaw = yaw + t * 0.14 * spd;
+    let baseTilt = sin(phase * 3.7) * tiltAmp * 0.65;
+    let baseRoll = cos(phase * 2.9) * tiltAmp * 0.65;
+    pitch = baseTilt + sin(t * 0.24 * spd + phase) * (tiltAmp * 0.55);
+    bankRoll = baseRoll + cos(t * 0.20 * spd + phase * 1.4) * (tiltAmp * 0.50);
   }
   // Animation Mode 13: Helical downward drifting volcanic ash & glowing embers with smooth wrap-fade
   else if (animMode == 13u) {

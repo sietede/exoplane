@@ -131,7 +131,7 @@ struct BiomeGpuData {
 };
 
 struct EffectGpuData {
-  meta0: vec4<u32>,         // x = idHash, y = propRuleStart, z = propRuleCount, w = ambStart | (ambCount << 16)
+  meta0: vec4<u32>,         // x = idHash, y = propRuleStart, z = propCount:16 | isDyn:1<<16 | gravLift:8<<24, w = ambStart | (ambCount << 16)
   spatial: vec4<f32>,       // x = rarity, y = scaleMin, z = scaleMax, w = aspectRatio
   shape: vec4<f32>,         // x = coreFrac, y = floraSuppress, z = surfaceMode, w = surfaceStrength
   surfaceColorA: vec4<f32>, // rgb, w = targetRoughness (neg = keep biome)

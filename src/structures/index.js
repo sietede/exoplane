@@ -6,6 +6,7 @@ import { MeshBuilder, ANIM_MODE } from '../world/mesh-handle.js';
 import { STRUCTURE_CELL_SIZE, SEA_LEVEL } from '../config.js';
 import { hash2i, hash3i, hashToFloat01 } from '../seed.js';
 import { REGISTERED_BIOMES, evalBiomeBlend } from '../biomes/index.js';
+import { REGISTERED_EFFECTS, evalStaticEffectBlend } from '../effects/index.js';
 import { ecologyResolver } from '../ecology/index.js';
 import { evalMacroHeight, evalDensity, findSurfaceY } from '../world/density.js';
 
@@ -630,19 +631,48 @@ function resolveCellStructure(cx, cz, seed, meshRegistry) {
       const grounded = tryGroundStructure(spec.id, wx, wz, baseYaw, scale, seed, macroH);
       if (!grounded) continue;
 
+      let wy = grounded.wy;
+      let animMode = handle.animMode;
+      let pitch = 0.0;
+      let orbitRadius = 0;
+      let glow = spec.glow ?? 2.0;
+
+      // Levitate land landmarks inside Grav-Shear Anomalies (skip deep seafloor-anchored ocean pylons)
+      if (spec.id !== 'seaBeacon' && spec.id !== 'tidalArchway') {
+        const stEff = evalStaticEffectBlend(wx, wz, seed);
+        let gravWeight = 0.0;
+        if (stEff.e0 >= 0 && stEff.w0 > 0.01) {
+          gravWeight += (REGISTERED_EFFECTS[stEff.e0]?.gravLift ?? 0.0) * stEff.w0;
+        }
+        if (stEff.e1 >= 0 && stEff.w1 > 0.01) {
+          gravWeight += (REGISTERED_EFFECTS[stEff.e1]?.gravLift ?? 0.0) * stEff.w1;
+        }
+        if (gravWeight > 0.12) {
+          const gravT = Math.min(1.0, Math.max(0.0, (gravWeight - 0.12) / 0.60));
+          const smoothT = gravT * gravT * (3.0 - 2.0 * gravT);
+          const liftRand = hashToFloat01((hPick ^ 0x3377A55A) >>> 0);
+          const liftH = 5.5 + smoothT * (12.5 + liftRand * 9.0);
+          wy += liftH;
+          animMode = ANIM_MODE.GRAV_FLOAT;
+          pitch = 0.22 + hashToFloat01((hPick ^ 0x5511C33C) >>> 0) * 0.14; // stately slow zero-G drift
+          orbitRadius = Math.max(2, Math.min(5, Math.round(2.0 + smoothT * 3.0)));
+          glow += 0.20 * smoothT;
+        }
+      }
+
       result = {
         meshId: handle.meshId,
-        animMode: handle.animMode,
+        animMode,
         wx,
-        wy: grounded.wy,
+        wy,
         wz,
         scale,
         yaw: grounded.yaw,
-        pitch: 0.0,
+        pitch,
         phase: hashToFloat01(hPick) * 6.28,
-        orbitRadius: 0,
+        orbitRadius,
         color: spec.colorB, // Emissive accent tint
-        glow: spec.glow ?? 2.0,
+        glow,
       };
       break;
     }

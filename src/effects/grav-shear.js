@@ -1,5 +1,6 @@
-// Regional Effect 3: Grav-Shear Anomaly (Anti-Gravity Debris Field)
-// Localized gravitational rift where fractured rock shards hang suspended mid-air,
+// Regional Effect 3: Grav-Shear Anomaly (Anti-Gravity Levitation Field)
+// Localized gravitational rift where whatever naturally occupies the area — native flora,
+// crystal clusters, geological formations, and even landmarks — tears loose and floats mid-air,
 // crevices glow with pale cyan-silver stress veins, and flight feels buoyantly light.
 
 export default {
@@ -9,7 +10,7 @@ export default {
   dynamic: false,
   accentColor: '#8cf5ff',
   description:
-    'A localized gravitational distortion rift where shattered chunks of rock tear loose from the terrain and float lazily in mid-air. Rock crevices crackle with pale cyan-silver shear veins, high-altitude aurora shimmers overhead, and gentle updrafts lift your flight.',
+    'A localized gravitational distortion rift where the native flora, crystal formations, and landmarks of the area break free from the terrain and float lazily in mid-air. Rock crevices crackle with pale cyan-silver shear veins, high-altitude aurora shimmers overhead, and gentle updrafts lift your flight.',
   rarity: 1.35,
 
   // Compact-to-medium eerie rifts (~400 m pockets up to ~1.7 km fields)
@@ -31,7 +32,8 @@ export default {
     emissiveStrength: 1.65,
   },
 
-  floraSuppress: 0.22,
+  floraSuppress: 0.0,
+  gravLift: 1.0,
 
   atmosphere: {
     skyZenith: [0.04, 0.11, 0.26],
@@ -75,18 +77,6 @@ export default {
   props: [],
 
   ambientEntities: [
-    {
-      id: 'floatingShard',
-      habitat: 'air',
-      density: 0.20,
-      scaleMin: 0.65,
-      scaleMax: 2.60,
-      colorA: [0.34, 0.42, 0.52],
-      colorB: [0.58, 0.94, 1.00],
-      glow: 1.65,
-      speed: 0.55,
-      orbitRadius: 4.0,
-    },
     {
       id: 'sporeMote',
       habitat: 'air',

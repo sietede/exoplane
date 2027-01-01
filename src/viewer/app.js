@@ -443,9 +443,11 @@ class ObjectCatalogApp {
     if (atm.dustHaze > 0.2) skyTags.push('Dust haze');
     if (atm.ashHaze > 0.2) skyTags.push('Smoky ash');
 
-    const surfaceSub = eff.floraSuppress > 0.05
-      ? `Suppresses ${fmtPct(eff.floraSuppress, 0)} native flora`
-      : (gm.isDynamic ? 'Live dynamic overlay · clears after front passes' : 'Preserves native biome flora');
+    const surfaceSub = eff.gravLift > 0.05
+      ? 'Levitates native flora, formations & landmarks'
+      : eff.floraSuppress > 0.05
+        ? `Suppresses ${fmtPct(eff.floraSuppress, 0)} native flora`
+        : (gm.isDynamic ? 'Live dynamic overlay · clears after front passes' : 'Preserves native biome flora');
 
     this.elGeometryGrid.innerHTML = `
       <div class="kv-item">

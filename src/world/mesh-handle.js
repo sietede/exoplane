@@ -78,6 +78,37 @@ export class MeshBuilder {
         this.addQuad(a0 + s, a0 + sNext, b0 + sNext, b0 + s);
       }
     }
+
+    // Close open buried root/attachment bases (anim == 0) with a subtle tapered cap
+    // so native props & crystals look solid from underneath when levitating in Grav-Shear rifts.
+    if (rings.length >= 2) {
+      const r0 = rings[0];
+      const r1 = rings[1];
+      if (r0.r > 0.06 && (r0.anim ?? 0.0) === 0.0) {
+        const isGroundBase = r0.y < -0.02 && r1.y > r0.y;
+        const isCeilBase = r0.y > 0.05 && r1.y < r0.y;
+        if (isGroundBase || isCeilBase) {
+          const capSign = isGroundBase ? -1.0 : 1.0;
+          const capDepth = Math.min(0.20, r0.r * 0.24);
+          const ox0 = r0.ox || 0;
+          const oz0 = r0.oz || 0;
+          const centerIdx = this.addVertex(
+            ox0, r0.y + capSign * capDepth, oz0,
+            0.0, capSign, 0.0,
+            r0.glow ?? 0.0, 0.0
+          );
+          const a0 = ringStarts[0];
+          for (let s = 0; s < segments; s++) {
+            const sNext = (s + 1) % segments;
+            if (isGroundBase) {
+              this.addTri(centerIdx, a0 + s, a0 + sNext);
+            } else {
+              this.addTri(centerIdx, a0 + sNext, a0 + s);
+            }
+          }
+        }
+      }
+    }
   }
 
   // Add an oriented box/prism (useful for crystals, monoliths, alien rings)

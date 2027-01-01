@@ -224,27 +224,62 @@ function buildEffectDioramaMesh(effectId) {
   }
 
   if (effectId === 'grav-shear') {
-    // Cracked terrain plinth with a cluster of detached levitating monolith shards
+    // Cracked cyan-veined terrain plinth lifting native alien flora & crystal formations into mid-air
     m.addLathe([
-      { y: 0.00, r: 1.95, glow: 0.06, anim: 0.0 },
-      { y: 0.34, r: 1.65, glow: 0.22, anim: 0.0 },
-      { y: 0.56, r: 1.10, glow: 0.92, anim: 0.0 },
-      { y: 0.42, r: 0.20, glow: 1.00, anim: 0.0 },
+      { y: 0.00, r: 2.05, glow: 0.06, anim: 0.0 },
+      { y: 0.34, r: 1.72, glow: 0.24, anim: 0.0 },
+      { y: 0.56, r: 1.18, glow: 0.92, anim: 0.0 },
+      { y: 0.44, r: 0.24, glow: 1.00, anim: 0.0 },
     ], 8);
-    const shards = [
-      { ox:  0.00, oy: 1.75, oz:  0.00, r: 0.68, h: 1.25 },
-      { ox:  1.15, oy: 2.35, oz:  0.55, r: 0.36, h: 0.82 },
-      { ox: -1.10, oy: 1.45, oz:  0.65, r: 0.40, h: 0.78 },
-      { ox: -0.62, oy: 2.75, oz: -0.95, r: 0.34, h: 0.72 },
-      { ox:  0.88, oy: 1.25, oz: -0.88, r: 0.30, h: 0.64 },
+
+    // Floating native bioluminescent mushroom (center-left)
+    m.addLathe([
+      { y: 1.38, r: 0.04, ox: -0.52, oz:  0.18, glow: 0.32, anim: 1.0 },
+      { y: 1.52, r: 0.16, ox: -0.52, oz:  0.18, glow: 0.12, anim: 1.0 },
+      { y: 2.10, r: 0.11, ox: -0.46, oz:  0.20, glow: 0.24, anim: 1.0 },
+      { y: 2.28, r: 0.70, ox: -0.46, oz:  0.20, glow: 1.00, anim: 1.0 },
+      { y: 2.48, r: 0.54, ox: -0.46, oz:  0.20, glow: 0.52, anim: 1.0 },
+      { y: 2.70, r: 0.04, ox: -0.46, oz:  0.20, glow: 0.22, anim: 1.0 },
+    ], 9);
+
+    // Floating faceted native crystal cluster (right)
+    const crystals = [
+      { ox: 0.78, oy: 1.68, oz:  0.12, r: 0.24, h: 1.48, tx:  0.18, tz:  0.10, segs: 6 },
+      { ox: 1.04, oy: 1.76, oz:  0.28, r: 0.16, h: 1.02, tx:  0.34, tz:  0.22, segs: 5 },
+      { ox: 0.56, oy: 1.74, oz: -0.08, r: 0.15, h: 0.96, tx: -0.22, tz: -0.24, segs: 5 },
     ];
-    for (const s of shards) {
+    for (const c of crystals) {
       m.addLathe([
-        { y: s.oy - s.h * 0.55, r: 0.03,       ox: s.ox, oz: s.oz, glow: 0.90, anim: 1.0 },
-        { y: s.oy - s.h * 0.12, r: s.r,        ox: s.ox, oz: s.oz, glow: 0.22, anim: 1.0 },
-        { y: s.oy + s.h * 0.06, r: s.r * 0.95, ox: s.ox, oz: s.oz, glow: 1.00, anim: 1.0 },
-        { y: s.oy + s.h * 0.55, r: 0.04,       ox: s.ox, oz: s.oz, glow: 0.78, anim: 1.0 },
-      ], 6);
+        { y: c.oy - 0.10,      r: 0.03,      ox: c.ox,                oz: c.oz,                glow: 0.45, anim: 1.0 },
+        { y: c.oy,             r: c.r,       ox: c.ox,                oz: c.oz,                glow: 0.30, anim: 1.0 },
+        { y: c.oy + c.h * 0.78,r: c.r * 0.82,ox: c.ox + c.tx * 0.78,  oz: c.oz + c.tz * 0.78,  glow: 0.88, anim: 1.0 },
+        { y: c.oy + c.h,       r: 0.02,      ox: c.ox + c.tx,         oz: c.oz + c.tz,         glow: 1.00, anim: 1.0 },
+      ], c.segs);
+    }
+
+    // Floating stepped hopper-spire & glowing frond bud (back)
+    m.addLathe([
+      { y: 1.98, r: 0.04, ox: -0.05, oz: -0.88, glow: 0.50, anim: 1.0 },
+      { y: 2.18, r: 0.48, ox: -0.05, oz: -0.88, glow: 0.18, anim: 1.0 },
+      { y: 2.52, r: 0.46, ox: -0.05, oz: -0.88, glow: 0.76, anim: 1.0 },
+      { y: 2.56, r: 0.30, ox: -0.05, oz: -0.88, glow: 0.36, anim: 1.0 },
+      { y: 2.86, r: 0.28, ox: -0.05, oz: -0.88, glow: 0.96, anim: 1.0 },
+      { y: 2.72, r: 0.10, ox: -0.05, oz: -0.88, glow: 1.00, anim: 1.0 },
+    ], 4);
+
+    // Drifting luminous gravitational motes
+    const motes = [
+      [ 0.18, 1.18,  0.66],
+      [-1.08, 2.58, -0.28],
+      [ 0.95, 3.05, -0.45],
+      [-0.22, 3.22,  0.42],
+    ];
+    for (const [mx, my, mz] of motes) {
+      m.addLathe([
+        { y: my - 0.11, r: 0.02, ox: mx, oz: mz, glow: 1.0, anim: 1.0 },
+        { y: my,        r: 0.09, ox: mx, oz: mz, glow: 1.0, anim: 1.0 },
+        { y: my + 0.11, r: 0.02, ox: mx, oz: mz, glow: 1.0, anim: 1.0 },
+      ], 5);
     }
     return { animMode: ANIM_MODE.GRAV_FLOAT, data: m.build() };
   }

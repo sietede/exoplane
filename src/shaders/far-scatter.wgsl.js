@@ -96,13 +96,14 @@ fn scatterFarTile(@builtin(global_invocation_id) gid: vec3<u32>) {
   chosenB = min(chosenB, biomeCount - 1u);
   let bio = biomes[chosenB];
 
-  // Evaluate Fixed Regional Anomalies (Ichor Bloom blisters / flora suppression, Grav-Shear floating boulders)
+  // Evaluate Fixed Regional Anomalies (Ichor Bloom blisters / flora suppression, Grav-Shear native levitation)
   var pEff: u32 = 0u;
   var effId0: u32 = 0u;
   var effW0: f32 = 0.0;
   var effId1: u32 = 0u;
   var effW1: f32 = 0.0;
   var floraSuppress: f32 = 0.0;
+  var gravWeight: f32 = 0.0;
   if (effectCount > 0u) {
     pEff = evalStaticEffectBlendPacked(wx, wz, seed, effectCount);
     if (pEff != 0u) {
@@ -111,14 +112,20 @@ fn scatterFarTile(@builtin(global_invocation_id) gid: vec3<u32>) {
       effId1 = (pEff >> 16u) & 0xFFu;
       effW1 = f32((pEff >> 24u) & 0xFFu) * (1.0 / 255.0);
       if (effId0 > 0u && effW0 > 0.01) {
-        floraSuppress = floraSuppress + effects[min(effId0 - 1u, effectCount - 1u)].shape.y * effW0;
+        let e0 = effects[min(effId0 - 1u, effectCount - 1u)];
+        floraSuppress = floraSuppress + e0.shape.y * effW0;
+        gravWeight = gravWeight + f32((e0.meta0.z >> 24u) & 0xFFu) * (1.0 / 255.0) * effW0;
       }
       if (effId1 > 0u && effW1 > 0.01) {
-        floraSuppress = floraSuppress + effects[min(effId1 - 1u, effectCount - 1u)].shape.y * effW1;
+        let e1 = effects[min(effId1 - 1u, effectCount - 1u)];
+        floraSuppress = floraSuppress + e1.shape.y * effW1;
+        gravWeight = gravWeight + f32((e1.meta0.z >> 24u) & 0xFFu) * (1.0 / 255.0) * effW1;
       }
       floraSuppress = clamp(floraSuppress, 0.0, 0.92);
+      gravWeight = clamp(gravWeight, 0.0, 1.0);
     }
   }
+  let gravT = smoothstep(0.06, 0.72, gravWeight);
 
   let h0 = hash2i(gx, gz, seed ^ 0x5A17C3E9u);
   let r0 = hashToFloat01(h0);
@@ -128,7 +135,7 @@ fn scatterFarTile(@builtin(global_invocation_id) gid: vec3<u32>) {
   let farGroundFlags: u32 = 2u | 4u | (31u << 3u);
   let farAirFlags: u32 = 2u | (31u << 3u);
 
-  // 0. Regional Anomaly Surface Props (ichor blisters) & Levitating Grav-Shear Shards
+  // 0. Regional Anomaly Surface Props (ichor blisters; also float if overlapping Grav-Shear)
   if (effectCount > 0u && pEff != 0u) {
     let hEff = hash2i(gx, gz, seed ^ 0x4A91E723u);
     let pickSecond = (effId1 > 0u && effW1 > 0.04) && (hashToFloat01(hEff) < effW1 / max(effW0 + effW1, 1e-4));
@@ -150,54 +157,37 @@ fn scatterFarTile(@builtin(global_invocation_id) gid: vec3<u32>) {
           if (iSlot < MAX_FAR_INSTANCES_PER_TILE) {
             let h1 = pcg32(hEff ^ 0x55AA33CCu);
             let h2 = pcg32(h1 ^ 0x77119933u);
-            let szT = pow(max(1e-4, hashToFloat01(h1)), 1.05);
+            let szT = pow(max(1e-5, hashToFloat01(h1)), 1.05);
             let scale = mix(rule.params.y * 0.90, rule.params.z * 1.18, szT) * (0.65 + 0.35 * chosenEffW);
             let yaw = hashToFloat01(h2) * 6.2831853;
-            let tilt = (hashToFloat01(pcg32(h1 ^ 0x3C3Cu)) - 0.5) * 0.28;
+            var pitchOrSpeed = (hashToFloat01(pcg32(h1 ^ 0x3C3Cu)) - 0.5) * 0.28;
             let phase = hashToFloat01(pcg32(h2 ^ 0x9933u)) * 6.2831853;
             let col = mix(rule.colorA.rgb, rule.colorB.rgb, hashToFloat01(pcg32(h2)));
             let meshId = rule.ruleMeta.x;
-            let animMode = rule.ruleMeta.z;
-            let packedMeta = (meshId & 0xFFu) | ((animMode & 0xFFu) << 8u) | (0u << 16u) | (farGroundFlags << 24u);
-            tileInstances[slot * MAX_FAR_INSTANCES_PER_TILE + iSlot] = InstanceGpuData(
-              vec4<f32>(localX, macroH - 0.55, localZ, scale),
-              vec4<f32>(yaw, tilt, phase, bitcast<f32>(packedMeta)),
-              vec4<f32>(col, rule.params.w)
-            );
-          }
-          return;
-        }
-      }
+            var animMode = rule.ruleMeta.z;
+            var orbitR: u32 = 0u;
+            var flags: u32 = farGroundFlags;
+            var spawnY: f32 = macroH - 0.55;
+            var glowVal = rule.params.w;
 
-      // Levitating Grav-Shear floating boulders (skip tiny atmospheric motes/streaks at long range)
-      let eaStart = eff.meta0.w & 0xFFFFu;
-      let eaCount = (eff.meta0.w >> 16u) & 0xFFFFu;
-      if (nrm.y > 0.28 && eaCount > 0u) {
-        let hEa = pcg32(hEff ^ 0x61C88647u);
-        let rulePick = eaStart + (hEa % eaCount);
-        let rule = scatterRules[rulePick];
-        let isShard = (rule.ruleMeta.w & 4u) != 0u;
-        let rEa = hashToFloat01(pcg32(hEa));
-        if (isShard && rEa < rule.params.x * 0.48 * densityScale * chosenEffW) {
-          let iSlot = atomicAdd(&tileCounters[slot].instCount, 1u);
-          if (iSlot < MAX_FAR_INSTANCES_PER_TILE) {
-            let h1 = pcg32(hEa ^ 0x13572468u);
-            let h2 = pcg32(h1 ^ 0x86427531u);
-            let scale = mix(rule.params.y, rule.params.z, pow(max(1e-4, hashToFloat01(h1)), 1.15));
-            let yaw = hashToFloat01(h2) * 6.2831853;
-            let speed = rule.colorA.w;
-            let orbitR = u32(clamp(rule.colorB.w, 0.0, 255.0));
-            let clearFloor = max(macroH, SEA_LEVEL + 1.5);
-            let lift = 9.0 + hashToFloat01(pcg32(h1 ^ 0x2222u)) * 34.0;
-            let localRock = mix(bio.rockPrimary.rgb, bio.rockSecondary.rgb, hashToFloat01(pcg32(h1 ^ 0x4444u)));
-            let col = mix(localRock * 1.35 + vec3<f32>(0.08, 0.14, 0.18), rule.colorB.rgb, 0.34);
-            let meshId = rule.ruleMeta.x;
-            let animMode = rule.ruleMeta.z;
-            let packedMeta = (meshId & 0xFFu) | ((animMode & 0xFFu) << 8u) | ((orbitR & 0xFFu) << 16u) | (farAirFlags << 24u);
+            let effLiftRoll = hashToFloat01(pcg32(hEff ^ 0xA1B2C3D4u));
+            if (gravWeight > 0.06 && gravT > effLiftRoll * 0.42) {
+              let hLift = hashToFloat01(pcg32(h1 ^ 0x2222u));
+              let liftH = mix(2.2, 5.5, gravT) + pow(max(1e-5, hLift), 0.85) * mix(6.0, 28.0, gravT);
+              spawnY = macroH + liftH;
+              animMode = 12u;
+              let bobMeters = clamp(min(liftH * 0.26, mix(0.85, 3.2, gravT)), 0.45, 3.2);
+              orbitR = u32(clamp(round(bobMeters * 2.0), 1.0, 8.0));
+              pitchOrSpeed = mix(0.30, 0.66, hashToFloat01(pcg32(h2 ^ 0x55AAu)));
+              flags = farAirFlags;
+              glowVal = glowVal + 0.18 * gravT;
+            }
+
+            let packedMeta = (meshId & 0xFFu) | ((animMode & 0xFFu) << 8u) | ((orbitR & 0xFFu) << 16u) | (flags << 24u);
             tileInstances[slot * MAX_FAR_INSTANCES_PER_TILE + iSlot] = InstanceGpuData(
-              vec4<f32>(localX, clearFloor + lift, localZ, scale),
-              vec4<f32>(yaw, speed, hashToFloat01(hEa) * 6.2831853, bitcast<f32>(packedMeta)),
-              vec4<f32>(col, rule.params.w)
+              vec4<f32>(localX, spawnY, localZ, scale),
+              vec4<f32>(yaw, pitchOrSpeed, phase, bitcast<f32>(packedMeta)),
+              vec4<f32>(col, glowVal)
             );
           }
           return;
@@ -206,46 +196,77 @@ fn scatterFarTile(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
   }
 
-  // 1. Biome Ground & Shore Flora / Crystals / Vents / Spires via niche-grouped deterministic ecology
+  // 1. Biome Ground & Shore Flora / Crystals / Vents / Spires (plus levitated shallow reef flora in Grav-Shear rifts)
   let isRegionMode = farBuild.scatter.y > 0.5;
   var regionKey: u32 = seed;
   var hasRegionKey: bool = false;
   let biomeFloraScale = 1.0 - floraSuppress;
 
-  let groundNiche = bio.niche0.x;
-  let groundCount = (groundNiche >> 16u) & 0xFFu;
-  if (wantGround && groundCount > 0u && r0 < 0.72 * densityScale * clumpMult * biomeFloraScale) {
-    if (isRegionMode && !hasRegionKey) {
-      regionKey = evalPrimaryBiomeCellHash(wx, wz, seed);
-      hasRegionKey = true;
-    }
-    let hPick = hash2i(gx, gz, seed ^ 0x1F2E3D4Cu);
-    let rulePick = pickNicheRuleIndex(groundNiche, bio.meta0.x, 0x1B873593u, regionKey, hPick, isRegionMode);
-    let rule = scatterRules[rulePick];
-    let mode = rule.ruleMeta.y;
-    let modeOk = (mode == 0u || mode == 4u);
-    if (modeOk && r0 < rule.params.x * 0.66 * densityScale * clumpMult * biomeFloraScale) {
-      let iSlot = atomicAdd(&tileCounters[slot].instCount, 1u);
-      if (iSlot < MAX_FAR_INSTANCES_PER_TILE) {
-        let h1 = hash2i(gx, gz, seed ^ 0x99887766u);
-        let h2 = hash2i(gx, gz, seed ^ 0x44332211u);
-        let szT = pow(max(1e-4, hashToFloat01(h1)), 1.05);
-        let scale = mix(rule.params.y * 0.90, rule.params.z * 1.18, szT);
-        let yaw = hashToFloat01(h2) * 6.2831853;
-        let tilt = (hashToFloat01(pcg32(h0 ^ 0x3C3Cu)) - 0.5) * 0.30;
-        let phase = hashToFloat01(pcg32(h1)) * 6.2831853;
-        let col = mix(rule.colorA.rgb, rule.colorB.rgb, hashToFloat01(pcg32(h2)));
-        let meshId = rule.ruleMeta.x;
-        let animMode = rule.ruleMeta.z;
-        let packedMeta = (meshId & 0xFFu) | ((animMode & 0xFFu) << 8u) | (0u << 16u) | (farGroundFlags << 24u);
-        // Root slightly deeper (-0.55 m) so plants never float over 12 m / 24 m clipmap chord error
-        tileInstances[slot * MAX_FAR_INSTANCES_PER_TILE + iSlot] = InstanceGpuData(
-          vec4<f32>(localX, macroH - 0.55, localZ, scale),
-          vec4<f32>(yaw, tilt, phase, bitcast<f32>(packedMeta)),
-          vec4<f32>(col, rule.params.w)
-        );
+  let isSubmergedFar = !wantGround && gravWeight > 0.06 && nrm.y > 0.54 && macroH < SEA_LEVEL - 0.6 && macroH > SEA_LEVEL - 18.0;
+  let propNiche = select(bio.niche0.x, bio.niche0.z, isSubmergedFar);
+  let propSalt = select(0x1B873593u, 0xC2B2AE35u, isSubmergedFar);
+  let propCount = (propNiche >> 16u) & 0xFFu;
+  let effFloraScale = select(biomeFloraScale, 1.0, isSubmergedFar);
+  if ((wantGround || isSubmergedFar) && propCount > 0u && r0 < 0.72 * densityScale * clumpMult * effFloraScale) {
+    let liftRoll = hashToFloat01(pcg32(h0 ^ 0xA1B2C3D4u));
+    let isLevitating = gravWeight > 0.06 && (gravT > liftRoll * 0.42);
+    if (!isSubmergedFar || isLevitating) {
+      if (isRegionMode && !hasRegionKey) {
+        regionKey = evalPrimaryBiomeCellHash(wx, wz, seed);
+        hasRegionKey = true;
       }
-      return;
+      let hPick = hash2i(gx, gz, seed ^ 0x1F2E3D4Cu);
+      let rulePick = pickNicheRuleIndex(propNiche, bio.meta0.x, propSalt, regionKey, hPick, isRegionMode);
+      let rule = scatterRules[rulePick];
+      let mode = rule.ruleMeta.y;
+      let modeOk = select((mode == 0u || mode == 4u), mode == 3u, isSubmergedFar);
+      if (modeOk && r0 < rule.params.x * 0.66 * densityScale * clumpMult * effFloraScale) {
+        let iSlot = atomicAdd(&tileCounters[slot].instCount, 1u);
+        if (iSlot < MAX_FAR_INSTANCES_PER_TILE) {
+          let h1 = hash2i(gx, gz, seed ^ 0x99887766u);
+          let h2 = hash2i(gx, gz, seed ^ 0x44332211u);
+          let szT = pow(max(1e-5, hashToFloat01(h1)), 1.05);
+          let scale = mix(rule.params.y * 0.90, rule.params.z * 1.18, szT);
+          let yaw = hashToFloat01(h2) * 6.2831853;
+          var pitchOrSpeed = (hashToFloat01(pcg32(h0 ^ 0x3C3Cu)) - 0.5) * 0.30;
+          let phase = hashToFloat01(pcg32(h1)) * 6.2831853;
+          let col = mix(rule.colorA.rgb, rule.colorB.rgb, hashToFloat01(pcg32(h2)));
+          let meshId = rule.ruleMeta.x;
+          var animMode = rule.ruleMeta.z;
+          var orbitR: u32 = 0u;
+          var flags: u32 = farGroundFlags;
+          // Root slightly deeper (-0.55 m) so plants never float over 12 m / 24 m clipmap chord error
+          var spawnY: f32 = macroH - 0.55;
+          var glowVal = rule.params.w;
+
+          if (isLevitating) {
+            let hLift = hashToFloat01(pcg32(h1 ^ 0x2222u));
+            var liftH: f32 = 0.0;
+            if (isSubmergedFar) {
+              let clearFloor = max(macroH, SEA_LEVEL + 1.2);
+              liftH = mix(2.0, 5.0, gravT) + pow(max(1e-5, hLift), 0.9) * mix(5.5, 26.0, gravT);
+              spawnY = clearFloor + liftH;
+            } else {
+              liftH = mix(2.2, 5.5, gravT) + pow(max(1e-5, hLift), 0.85) * mix(6.0, 32.0, gravT);
+              spawnY = macroH + liftH;
+            }
+            animMode = 12u; // ANIM_MODE.GRAV_FLOAT
+            let bobMeters = clamp(min(liftH * 0.26, mix(0.85, 3.2, gravT)), 0.45, 3.2);
+            orbitR = u32(clamp(round(bobMeters * 2.0), 1.0, 8.0));
+            pitchOrSpeed = mix(0.30, 0.66, hashToFloat01(pcg32(h2 ^ 0x55AAu)));
+            flags = farAirFlags;
+            glowVal = glowVal + 0.18 * gravT;
+          }
+
+          let packedMeta = (meshId & 0xFFu) | ((animMode & 0xFFu) << 8u) | ((orbitR & 0xFFu) << 16u) | (flags << 24u);
+          tileInstances[slot * MAX_FAR_INSTANCES_PER_TILE + iSlot] = InstanceGpuData(
+            vec4<f32>(localX, spawnY, localZ, scale),
+            vec4<f32>(yaw, pitchOrSpeed, phase, bitcast<f32>(packedMeta)),
+            vec4<f32>(col, glowVal)
+          );
+        }
+        return;
+      }
     }
   }
 

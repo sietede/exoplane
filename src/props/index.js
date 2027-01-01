@@ -235,28 +235,6 @@ function buildSlimeDrip() {
   return m.build();
 }
 
-function buildFloatingShard() {
-  const m = new MeshBuilder();
-  // Faceted levitating fractured-rock monolith with luminous grav-shear core seam + orbiting pebble
-  m.addLathe([
-    { y: -1.15, r: 0.04, ox:  0.05, oz: -0.04, glow: 0.85, anim: 1.0 },
-    { y: -0.62, r: 0.56, ox:  0.04, oz: -0.02, glow: 0.28, anim: 1.0 },
-    { y: -0.12, r: 0.82, ox:  0.00, oz:  0.00, glow: 0.12, anim: 1.0 },
-    { y:  0.06, r: 0.78, ox:  0.00, oz:  0.00, glow: 0.96, anim: 1.0 }, // glowing grav-shear fissure seam
-    { y:  0.24, r: 0.86, ox: -0.02, oz:  0.03, glow: 0.14, anim: 1.0 },
-    { y:  0.76, r: 0.52, ox: -0.04, oz:  0.02, glow: 0.22, anim: 1.0 },
-    { y:  1.12, r: 0.05, ox: -0.05, oz:  0.04, glow: 0.65, anim: 1.0 },
-  ], 6);
-
-  // Detached smaller satellite rock fragment hovering beside it
-  m.addLathe([
-    { y:  0.42, r: 0.03, ox: 0.98, oz: 0.36, glow: 0.60, anim: 1.0 },
-    { y:  0.64, r: 0.24, ox: 0.98, oz: 0.36, glow: 0.18, anim: 1.0 },
-    { y:  0.86, r: 0.03, ox: 0.98, oz: 0.36, glow: 0.85, anim: 1.0 },
-  ], 5);
-  return m.build();
-}
-
 function buildAshCairn() {
   const m = new MeshBuilder();
   // Charred layered volcanic ash cone with glowing molten cinder throat & side vent
@@ -658,7 +636,6 @@ export function registerAllProps(meshRegistry) {
   meshRegistry.register('abyssalVent',    ANIM_MODE.STATIC,        buildAbyssalVent,    { cullBack: true });
   meshRegistry.register('ichorBlister',   ANIM_MODE.SURFACE_PULSE, buildIchorBlister,   { cullBack: true });
   meshRegistry.register('slimeDrip',      ANIM_MODE.CEILING_SWAY,  buildSlimeDrip);
-  meshRegistry.register('floatingShard',  ANIM_MODE.GRAV_FLOAT,    buildFloatingShard,  { cullBack: true });
   meshRegistry.register('ashCairn',       ANIM_MODE.STATIC,        buildAshCairn,       { cullBack: true });
   meshRegistry.register('voltaicSpire',   ANIM_MODE.VOLTAIC_ARC,   buildVoltaicSpire);
 

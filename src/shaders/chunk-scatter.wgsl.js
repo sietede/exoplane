@@ -93,19 +93,27 @@ fn scatterProps(@builtin(global_invocation_id) gid: vec3<u32>) {
   var effId1: u32 = 0u;
   var effW1: f32 = 0.0;
   var floraSuppress: f32 = 0.0;
+  var gravWeight: f32 = 0.0;
   if (effectCount > 0u && pEff != 0u) {
     effId0 = pEff & 0xFFu;
     effW0 = f32((pEff >> 8u) & 0xFFu) * (1.0 / 255.0);
     effId1 = (pEff >> 16u) & 0xFFu;
     effW1 = f32((pEff >> 24u) & 0xFFu) * (1.0 / 255.0);
     if (effId0 > 0u && effW0 > 0.01) {
-      floraSuppress = floraSuppress + effects[min(effId0 - 1u, effectCount - 1u)].shape.y * effW0;
+      let e0 = effects[min(effId0 - 1u, effectCount - 1u)];
+      floraSuppress = floraSuppress + e0.shape.y * effW0;
+      gravWeight = gravWeight + f32((e0.meta0.z >> 24u) & 0xFFu) * (1.0 / 255.0) * effW0;
     }
     if (effId1 > 0u && effW1 > 0.01) {
-      floraSuppress = floraSuppress + effects[min(effId1 - 1u, effectCount - 1u)].shape.y * effW1;
+      let e1 = effects[min(effId1 - 1u, effectCount - 1u)];
+      floraSuppress = floraSuppress + e1.shape.y * effW1;
+      gravWeight = gravWeight + f32((e1.meta0.z >> 24u) & 0xFFu) * (1.0 / 255.0) * effW1;
     }
     floraSuppress = clamp(floraSuppress, 0.0, 0.92);
+    gravWeight = clamp(gravWeight, 0.0, 1.0);
   }
+  let caveFactor = f32((pWts >> 24u) & 0xFFu) * (1.0 / 255.0);
+  let gravT = smoothstep(0.06, 0.72, gravWeight);
 
   let h0 = hash3i(vx, vy, vz, seed ^ 0x5A17C3E9u);
   let r0 = hashToFloat01(h0);
@@ -123,7 +131,7 @@ fn scatterProps(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (chosenEffP1 > 0u && chosenEffW > 0.05) {
       let eff = effects[min(chosenEffP1 - 1u, effectCount - 1u)];
 
-      // 0a. Fixed Anomaly Surface Props (ichor blisters, dripping slime)
+      // 0a. Fixed Anomaly Surface Props (ichor blisters, dripping slime; also float if overlapping Grav-Shear)
       let epStart = eff.meta0.y;
       let epCount = eff.meta0.z & 0xFFFFu;
       if ((wantGround || wantCeil) && epCount > 0u) {
@@ -139,27 +147,49 @@ fn scatterProps(@builtin(global_invocation_id) gid: vec3<u32>) {
           if (iSlot < MAX_INSTANCES_PER_SLOT) {
             let h1 = pcg32(hEff ^ 0x55AA33CCu);
             let h2 = pcg32(h1 ^ 0x77119933u);
-            let szT = pow(max(1e-4, hashToFloat01(h1)), 1.25);
+            let szT = pow(max(1e-5, hashToFloat01(h1)), 1.25);
             let scale = mix(rule.params.y * 0.82, rule.params.z * 1.12, szT) * (0.65 + 0.35 * chosenEffW);
             let yaw = hashToFloat01(h2) * 6.2831853;
-            let tilt = (hashToFloat01(pcg32(h1 ^ 0x3C3Cu)) - 0.5) * 0.30;
+            var pitchOrSpeed = (hashToFloat01(pcg32(h1 ^ 0x3C3Cu)) - 0.5) * 0.30;
             let phase = hashToFloat01(pcg32(h2 ^ 0x9933u)) * 6.2831853;
             let col = mix(rule.colorA.rgb, rule.colorB.rgb, hashToFloat01(pcg32(h2)));
             let meshId = rule.ruleMeta.x;
-            let animMode = rule.ruleMeta.z;
-            let packedMeta = (meshId & 0xFFu) | ((animMode & 0xFFu) << 8u) | (0u << 16u);
-            let spawnPos = pos - nrm * 0.28;
+            var animMode = rule.ruleMeta.z;
+            var orbitR: u32 = 0u;
+            var spawnPos = pos - nrm * 0.28;
+            var glowVal = rule.params.w;
+
+            let effLiftRoll = hashToFloat01(pcg32(hEff ^ 0xA1B2C3D4u));
+            if (gravWeight > 0.06 && gravT > effLiftRoll * 0.42) {
+              let hLift = hashToFloat01(pcg32(h1 ^ 0x2222u));
+              let caveDamp = mix(1.0, 0.20, smoothstep(0.12, 0.48, caveFactor));
+              var liftH: f32 = 0.0;
+              if (mode == 1u) {
+                liftH = 1.2 + hLift * (2.6 * gravT);
+                spawnPos = vec3<f32>(pos.x, pos.y - liftH, pos.z);
+              } else {
+                liftH = (mix(2.2, 5.5, gravT) + pow(max(1e-5, hLift), 0.85) * mix(6.0, 28.0, gravT)) * caveDamp;
+                spawnPos = vec3<f32>(pos.x, pos.y + liftH, pos.z);
+              }
+              animMode = 12u;
+              let bobMeters = clamp(min(liftH * 0.26, mix(0.85, 3.2, gravT)), 0.45, 3.2);
+              orbitR = u32(clamp(round(bobMeters * 2.0), 1.0, 8.0));
+              pitchOrSpeed = mix(0.30, 0.66, hashToFloat01(pcg32(h2 ^ 0x55AAu)));
+              glowVal = glowVal + 0.18 * gravT;
+            }
+
+            let packedMeta = (meshId & 0xFFu) | ((animMode & 0xFFu) << 8u) | ((orbitR & 0xFFu) << 16u);
             slotInstances[slot * MAX_INSTANCES_PER_SLOT + iSlot] = InstanceGpuData(
               vec4<f32>(spawnPos, scale),
-              vec4<f32>(yaw, tilt, phase, bitcast<f32>(packedMeta)),
-              vec4<f32>(col, rule.params.w)
+              vec4<f32>(yaw, pitchOrSpeed, phase, bitcast<f32>(packedMeta)),
+              vec4<f32>(col, glowVal)
             );
           }
           return;
         }
       }
 
-      // 0b. Effect Ambient Particles, Floating Shards & Storm Sprites (works over land AND ocean)
+      // 0b. Effect Ambient Particles & Storm Sprites (works over land AND ocean)
       let eaStart = eff.meta0.w & 0xFFFFu;
       let eaCount = (eff.meta0.w >> 16u) & 0xFFFFu;
       if (nrm.y > 0.28 && eaCount > 0u) {
@@ -175,25 +205,18 @@ fn scatterProps(@builtin(global_invocation_id) gid: vec3<u32>) {
             let h1 = pcg32(hEa ^ 0x13572468u);
             let h2 = pcg32(h1 ^ 0x86427531u);
             let animMode = eaAnimMode;
-            let isShard = (rule.ruleMeta.w & 4u) != 0u;
-            let scale = mix(rule.params.y, rule.params.z, pow(max(1e-4, hashToFloat01(h1)), 1.25));
+            let scale = mix(rule.params.y, rule.params.z, pow(max(1e-5, hashToFloat01(h1)), 1.25));
             let yaw = hashToFloat01(h2) * 6.2831853;
             let speed = rule.colorA.w;
             let orbitR = u32(clamp(rule.colorB.w, 0.0, 255.0));
 
             let clearFloor = max(wyM, SEA_LEVEL + 1.5);
-            let minLift = select(select(5.0, 9.0, isShard), 2.0, animMode == 11u);
-            let liftSpan = select(select(28.0, 34.0, isShard || animMode == 13u), 64.0, animMode == 11u);
+            let minLift = select(5.0, 2.0, animMode == 11u);
+            let liftSpan = select(select(28.0, 34.0, animMode == 13u), 64.0, animMode == 11u);
             let lift = minLift + hashToFloat01(pcg32(h1 ^ 0x2222u)) * liftSpan;
             let spawnY = (clearFloor + lift) - f32(buildParams.chunkCoord.y) * CHUNK_WORLD_SIZE;
 
-            var col = mix(rule.colorA.rgb, rule.colorB.rgb, hashToFloat01(pcg32(h2)));
-            if (isShard) {
-              // Tint floating boulders partly from local biome rock so they look torn from the terrain below
-              let localRock = mix(bio.rockPrimary.rgb, bio.rockSecondary.rgb, hashToFloat01(pcg32(h1 ^ 0x4444u)));
-              col = mix(localRock * 1.35 + vec3<f32>(0.08, 0.14, 0.18), rule.colorB.rgb, 0.34);
-            }
-
+            let col = mix(rule.colorA.rgb, rule.colorB.rgb, hashToFloat01(pcg32(h2)));
             let meshId = rule.ruleMeta.x;
             let packedMeta = (meshId & 0xFFu) | ((animMode & 0xFFu) << 8u) | ((orbitR & 0xFFu) << 16u);
             slotInstances[slot * MAX_INSTANCES_PER_SLOT + iSlot] = InstanceGpuData(
@@ -256,26 +279,56 @@ fn scatterProps(@builtin(global_invocation_id) gid: vec3<u32>) {
         let h1 = hash3i(vx, vy, vz, seed ^ 0x99887766u);
         let h2 = hash3i(vx, vy, vz, seed ^ 0x44332211u);
         // Skewed size distribution: many small/medium props + occasional dramatic hero formations
-        let szT = pow(max(1e-4, hashToFloat01(h1)), 1.35);
+        let szT = pow(max(1e-5, hashToFloat01(h1)), 1.35);
         var scale = mix(rule.params.y * 0.8, rule.params.z * 1.15, szT);
-        if (mode == 3u) {
+        let liftRoll = hashToFloat01(pcg32(h0 ^ 0xA1B2C3D4u));
+        let isLevitating = gravWeight > 0.06 && (gravT > liftRoll * 0.42);
+        if (mode == 3u && !isLevitating) {
           // Keep tall submerged kelp & reef props cleanly beneath the water surface
           let subClearance = max(0.32, (SEA_LEVEL - wyM - 0.95) / 4.0);
           scale = min(scale, subClearance);
         }
         let yaw = hashToFloat01(h2) * 6.2831853;
-        let tilt = (hashToFloat01(pcg32(h0 ^ 0x3C3Cu)) - 0.5) * 0.34;
+        var pitchOrSpeed = (hashToFloat01(pcg32(h0 ^ 0x3C3Cu)) - 0.5) * 0.34;
         let phase = hashToFloat01(pcg32(h1)) * 6.2831853;
         let col = mix(rule.colorA.rgb, rule.colorB.rgb, hashToFloat01(pcg32(h2)));
         let meshId = rule.ruleMeta.x;
-        let animMode = rule.ruleMeta.z;
-        let packedMeta = (meshId & 0xFFu) | ((animMode & 0xFFu) << 8u) | (0u << 16u);
+        var animMode = rule.ruleMeta.z;
+        var orbitR: u32 = 0u;
+        var spawnPos = pos - nrm * 0.34;
+        var glowVal = rule.params.w;
 
-        let spawnPos = pos - nrm * 0.34;
+        if (isLevitating) {
+          let hLift = hashToFloat01(pcg32(h1 ^ 0x2222u));
+          let caveDamp = mix(1.0, 0.20, smoothstep(0.12, 0.48, caveFactor));
+          var liftH: f32 = 0.0;
+          if (isCeilVert) {
+            // Detach cave ceiling flora & icicles downward into open cavern air
+            liftH = 1.2 + hLift * (2.6 * gravT);
+            spawnPos = vec3<f32>(pos.x, pos.y - liftH, pos.z);
+          } else if (isSubmergedVert) {
+            // Pull shallow reef kelp, coral & vents out of the water into the anti-gravity sky
+            let clearFloor = max(wyM, SEA_LEVEL + 1.2);
+            liftH = mix(2.0, 5.0, gravT) + pow(max(1e-5, hLift), 0.9) * mix(5.5, 26.0, gravT);
+            let spawnY = (clearFloor + liftH) - f32(buildParams.chunkCoord.y) * CHUNK_WORLD_SIZE;
+            spawnPos = vec3<f32>(pos.x, spawnY, pos.z);
+          } else {
+            // Lift native ground & shore flora, crystals, pillars and formations mid-air
+            liftH = (mix(2.2, 5.5, gravT) + pow(max(1e-5, hLift), 0.85) * mix(6.0, 32.0, gravT)) * caveDamp;
+            spawnPos = vec3<f32>(pos.x, pos.y + liftH, pos.z);
+          }
+          animMode = 12u; // ANIM_MODE.GRAV_FLOAT
+          let bobMeters = clamp(min(liftH * 0.26, mix(0.85, 3.2, gravT)), 0.45, 3.2);
+          orbitR = u32(clamp(round(bobMeters * 2.0), 1.0, 8.0));
+          pitchOrSpeed = mix(0.30, 0.66, hashToFloat01(pcg32(h2 ^ 0x55AAu)));
+          glowVal = glowVal + 0.18 * gravT;
+        }
+
+        let packedMeta = (meshId & 0xFFu) | ((animMode & 0xFFu) << 8u) | ((orbitR & 0xFFu) << 16u);
         slotInstances[slot * MAX_INSTANCES_PER_SLOT + iSlot] = InstanceGpuData(
           vec4<f32>(spawnPos, scale),
-          vec4<f32>(yaw, tilt, phase, bitcast<f32>(packedMeta)),
-          vec4<f32>(col, rule.params.w)
+          vec4<f32>(yaw, pitchOrSpeed, phase, bitcast<f32>(packedMeta)),
+          vec4<f32>(col, glowVal)
         );
       }
       return;
